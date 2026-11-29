@@ -1,0 +1,120 @@
+"""대화 API 엔드포인트 (#21): 텍스트 한 마디 → 답 한 마디.
+
+서버 스택(#1)이 정해지기 전이라 표준 라이브러리 HTTP 서버로 만든 임시 엔드포인트다. 스택이 정해지면
+요청·응답 모양은 그대로 두고 그 프레임워크로 옮긴다. 음성(#20)은 앞뒤에 STT·TTS를 붙인다.
+
+    python tools/mocks/user_mock.py    # 명세 6·7 (8042)
+    python tools/mocks/todo_mock.py    # 명세 1 (8045)
+    python tools/mocks/alert_mock.py   # 명세 4 (8049)
+    cd server
+    python -m companion.api_server     # http://127.0.0.1:8040
+
+    POST /conversation/turns
+    {"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}   # message_id는 없어도 됨
+    → 200 {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
+
+- handled_by: safety(사기·응급 경고) / usage(오늘 대화 마무리) / todos(할 일 확인) / chat(말벗)
+- action: 앱이 걸어야 할 전화 (call_119 / call_guardian / call_109), 없으면 null
+- 인증은 아직 없다 (#39 회원 가입과 함께). 그래서 기본으로 이 컴퓨터(127.0.0.1)에서만 받는다
+- 요청·응답 본문(대화 원문)은 로그에 남기지 않는다
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .service import BUrls, CompanionSession, build_session
+
+log = logging.getLogger(__name__)
+
+MAX_TEXT = 1000  # 한 마디로 보기엔 너무 긴 입력은 받지 않음
+_USER_ID = re.compile(r"^u_[A-Za-z0-9_-]{1,64}$")
+
+
+class Sessions:
+    """어르신마다 세션 하나 (흐름마다 상태가 있어서). 서버를 다시 켜면 새로 만든다."""
+
+    def __init__(self, factory):
+        self.factory = factory
+        self.lock = threading.Lock()
+        self.by_user: dict[str, CompanionSession] = {}
+
+    def get(self, user_id: str) -> CompanionSession:
+        with self.lock:
+            if user_id not in self.by_user:
+                self.by_user[user_id] = self.factory(user_id)
+            return self.by_user[user_id]
+
+
+def make_handler(sessions: Sessions):
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != "/conversation/turns":
+                return self._error(404, "NOT_FOUND", "없는 주소입니다")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else None
+            except (ValueError, UnicodeDecodeError):
+                body = None
+            if not isinstance(body, dict):
+                return self._error(400, "INVALID_REQUEST", "JSON 객체가 아닙니다")
+            user_id, text, message_id = body.get("user_id"), body.get("text"), body.get("message_id")
+            if not isinstance(user_id, str) or not _USER_ID.match(user_id):
+                return self._error(400, "INVALID_REQUEST", "user_id가 없거나 형식이 다릅니다")
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+                return self._error(400, "INVALID_REQUEST", "text가 없거나 너무 깁니다")
+            if message_id is not None and not isinstance(message_id, str):
+                return self._error(400, "INVALID_REQUEST", "message_id는 문자열입니다")
+            reply = sessions.get(user_id).handle(text.strip(), message_id)
+            self._send(200, {"reply": reply.text, "handled_by": reply.handled_by,
+                             "conversation_id": reply.conversation_id, "action": reply.action})
+
+        def _error(self, status: int, code: str, message: str):
+            self._send(status, {"error": {"code": code, "message": message}})
+
+        def _send(self, status: int, payload: dict):
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, fmt, *args):
+            log.info("%s %s", self.command, self.path)  # 본문은 남기지 않음
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser(description="대화 API (#21)")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8040)
+    ap.add_argument("--log-dir", type=Path, default=Path("../.conversations"), help="대화 기록 폴더 (민감정보)")
+    ap.add_argument("--queue", type=Path, default=Path("../.queue/usage.json"), help="못 보낸 6-2 기록 큐")
+    ap.add_argument("--todos-url", default=BUrls.todos)
+    ap.add_argument("--alerts-url", default=BUrls.alerts)
+    ap.add_argument("--users-url", default=BUrls.users, help="명세 6 사용량·명세 7 사용자 정보")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+
+    urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url)
+    sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_path=args.queue))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(sessions))
+    print(f"대화 API: http://{args.host}:{args.port}/conversation/turns (끝내려면 Ctrl+C)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

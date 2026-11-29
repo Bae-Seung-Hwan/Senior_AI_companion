@@ -224,3 +224,50 @@ B mock(`tools/mocks/user_mock.py --free-limit 2`, PR #69)에 실제 HTTP로 붙�
 - 무료 하루 한도, 날짜 경계 시각, "대화 1회" 길이 상한, 할 일 알림에 답하는 짧은 대답을 셀지 (명세 6 안건 그대로)
 - 남은 횟수를 어르신에게 알릴지 (지금은 알리지 않음. 마지막 1회일 때만 말로 알리는 안도 있음)
 - `UsageGate.flush()`를 언제 부를지 (백그라운드 작업). 서버 스택(#1)이 정해지면 붙입니다
+
+## 말벗 대화 (#21)
+
+안전 감지·사용량·할 일이 답하지 않은 말에 Claude가 말벗으로 답합니다. 대화 한 마디를 받는 임시 API와 대화 기록 저장도 여기 있습니다.
+
+| 파일 | 하는 일 |
+| --- | --- |
+| [`companion/service.py`](companion/service.py) | `CompanionSession`: 어르신 한 분의 세션. `TurnRouter`(안전 → 사용량 → 할 일) 다음에 아무도 답하지 않으면 말벗이 답하고, 양쪽 말을 모두 기록. `build_session()`은 실제 Claude·B에 붙임 |
+| [`companion/chat/engine.py`](companion/chat/engine.py) | 말벗 답 (Claude Haiku 5.5, effort `low`). 이 대화의 모든 말(다른 기능이 한 말 포함)을 맥락으로 보냄 |
+| [`companion/chat/persona.py`](companion/chat/persona.py) | 페르소나 프롬프트와 대화마다 바뀌는 정보 (호칭, 날짜·시각, 연결된 가족, 오늘 앞선 대화 몇 마디) |
+| [`companion/chat/guard.py`](companion/chat/guard.py) | 의료 표현 검사, 음성으로 읽기 좋게 다듬기 (목록·마크다운·이모지 지움) |
+| [`companion/chat/store.py`](companion/chat/store.py) | 대화 기록. 사용자·날짜마다 JSON 파일 하나, **하루 요약 배치(#29)가 읽는 형식 그대로** |
+| [`companion/users.py`](companion/users.py) | 명세 7 `GET /users/{user_id}` (호칭·보호자 관계). 2초, 재시도 없음, 5분 캐시 |
+| [`companion/api_server.py`](companion/api_server.py) | 임시 대화 API `POST /conversation/turns` (표준 라이브러리. 서버 스택 #1이 정해지면 옮김) |
+
+### 지키는 규칙
+
+- **검사를 통과한 답만 내보냅니다.** "치매", "진단", "증상", "보청기", "난청" 같은 진단처럼 들리는 말이 있으면 쓰지 말아야 할 말만 알려 주고 한 번 다시 쓰게 합니다(대화 끝 system 메시지, 나쁜 답은 다시 보내지 않음). 그래도 있으면 "그러셨군요. 조금 더 이야기해 주시겠어요?"로 답합니다. "병원이나 보건소에서 상담해 보세요" 같은 권유는 허용합니다
+- 그래서 스트리밍은 쓰지 않습니다 (검사 전에 읽기 시작하면 막을 수 없음). 음성 연결(#20) 때 문장 단위로 검사하며 읽는 방식을 다시 봅니다
+- API 오류·거절·잘림이면 미리 정한 짧은 말로 답합니다. 잘린 답은 읽지 않습니다
+- 할 일 등록 제안은 말벗이 하지 않습니다 (할 일 흐름이 따로 여쭘, 벤치에서 Haiku가 제안을 되풀이함). 하지 않은 일(등록, 가족에게 알림)을 했다고 말하지 않습니다
+- 호칭은 명세 7 `display_name`을 그대로 씁니다. 조회가 실패하면 "어르신"
+- 대화 기록은 `../.conversations/`(저장소 밖으로 안 나감, `.gitignore`)에 남깁니다. 대화는 시작한 날의 파일에 들어가고, 파일이 깨졌으면 `.broken.json`으로 옮겨 두고 새로 시작합니다. 로그에는 대화 원문을 남기지 않습니다
+
+### 실행
+
+```bash
+python tools/mocks/user_mock.py     # 명세 6·7 (8042)
+python tools/mocks/todo_mock.py     # 명세 1 (8045)
+python tools/mocks/alert_mock.py    # 명세 4 (8049)
+cd server
+python -m companion.chat.demo                        # 터미널에서 글자로
+python -m companion.api_server                       # http://127.0.0.1:8040
+curl -X POST http://127.0.0.1:8040/conversation/turns -H "Content-Type: application/json" \
+     -d '{"user_id": "u_123", "text": "오늘 손주가 다녀갔어요"}'
+# → {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
+
+python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
+```
+
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다.
+
+### 정해야 할 것
+
+- 응답 지연: 지금은 할 일 추출(약 1초)을 마친 뒤 말벗을 불러서 말벗 답이 2~4초 걸립니다. 할 일 추출과 말벗을 동시에 부르는 것을 음성 연결(#20) 때 봅니다
+- 대화 품질: 실제 Claude로 돌려 보면 가끔 4문장 넘게 말하거나 앞 질문을 다시 묻습니다. #17 벤치의 대화 품질 점수처럼 어르신·팀원과 대화 샘플을 읽고 프롬프트를 고칩니다
+- 대화 기록을 DB(#3 스키마)로 옮기는 시점과 보관 기간

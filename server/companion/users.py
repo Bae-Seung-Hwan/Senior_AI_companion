@@ -1,0 +1,72 @@
+"""B 사용자 정보 조회 클라이언트 (명세 7 `GET /users/{user_id}`). 처음에는 B mock(tools/mocks/user_mock.py, :8042).
+
+대화(#21)는 호칭(`display_name`)과 연결된 보호자 관계(`guardians[].relation`)만 쓴다.
+대화를 시작할 때 조회하고 5분 동안 다시 묻지 않는다 (명세 7 "캐시"). 어르신이 기다리므로 2초만 기다리고 재시도하지 않으며,
+실패하면 기본값("어르신")으로 대화를 이어 간다. 404면 None (대화를 막는 일은 명세 6 사용량 확인이 한다).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import time
+from dataclasses import dataclass
+from urllib.parse import quote
+
+from .b_http import BClient, Unavailable
+from .clock import KST
+
+log = logging.getLogger(__name__)
+
+LOOKUP_TIMEOUT = 2.0
+CACHE_FOR = dt.timedelta(minutes=5)  # 임시 (명세 7)
+
+
+@dataclass(frozen=True)
+class UserProfile:
+    user_id: str
+    display_name: str | None = None   # null이면 "어르신"
+    guardian_relations: tuple[str, ...] = ()  # "딸", "아들" (없거나 적지 않았으면 빈 값)
+
+    @property
+    def call_name(self) -> str:
+        return self.display_name or "어르신"
+
+    @classmethod
+    def from_api(cls, body: dict) -> UserProfile:
+        name = body.get("display_name")
+        relations = tuple(
+            g["relation"] for g in body.get("guardians") or ()
+            if isinstance(g, dict) and isinstance(g.get("relation"), str) and g["relation"].strip()
+        )
+        display_name = name.strip() if isinstance(name, str) and name.strip() else None
+        return cls(user_id=body.get("user_id") or "", display_name=display_name, guardian_relations=relations)
+
+
+class UserApi:
+    def __init__(self, base_url: str, *, timeout: float = LOOKUP_TIMEOUT, clock=lambda: dt.datetime.now(KST),
+                 sleep=time.sleep):
+        self.http = BClient(base_url, timeout=timeout, retry_delays=(), sleep=sleep)
+        self.clock = clock
+        self._cache: dict[str, tuple[dt.datetime, UserProfile | None]] = {}
+
+    def profile(self, user_id: str) -> UserProfile | None:
+        """호칭 등. 실패하면 기본값(UserProfile(user_id)), 사용자가 없으면 None. 성공·404만 캐시한다."""
+        now = self.clock()
+        cached = self._cache.get(user_id)
+        if cached is not None and now - cached[0] < CACHE_FOR:
+            return cached[1]
+        try:
+            resp = self.http.get(f"/users/{quote(user_id, safe='')}")
+        except Unavailable:
+            log.warning("사용자 정보 조회 실패, 기본 호칭으로 대화")
+            return UserProfile(user_id)
+        if resp.ok and isinstance(resp.body, dict):
+            found = UserProfile.from_api({"user_id": user_id, **resp.body})
+        elif resp.status == 404 and resp.error_code == "USER_NOT_FOUND":
+            found = None
+        else:
+            log.warning("사용자 정보 조회 거절 (HTTP %s %s), 기본 호칭으로 대화", resp.status, resp.error_code)
+            return UserProfile(user_id)
+        self._cache[user_id] = (now, found)
+        return found
