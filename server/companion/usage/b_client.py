@@ -14,6 +14,7 @@ from urllib.parse import quote
 from ..b_http import RETRY_DELAYS, VOICE_TIMEOUT, BClient, Unavailable
 
 CHECK_TIMEOUT = 2.0  # 명세 6 "B 장애 시": 6-1이 2초(임시) 안에 답이 없으면 대화 허용
+RETRY_LATER = (408, 429)  # 4xx지만 잠깐의 거절 (시간 초과, 요청이 너무 많음)
 
 ALLOWED = "allowed"
 LIMITED = "limited"                 # allowed: false → 마무리
@@ -69,4 +70,6 @@ class UsageApi:
             return UsageResult(RECORDED, body=resp.body)
         if resp.status == 404 and resp.error_code == "USER_NOT_FOUND":
             return UsageResult(USER_NOT_FOUND, error_code=resp.error_code)
+        if resp.status in RETRY_LATER:
+            return UsageResult(UNAVAILABLE, error_code=resp.error_code)  # 버리지 않고 큐에서 다시
         return UsageResult(REJECTED, error_code=resp.error_code)
