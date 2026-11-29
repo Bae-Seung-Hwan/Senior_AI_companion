@@ -22,7 +22,7 @@ from . import speech
 from .b_client import CREATED, DUPLICATE, REJECTED, REPLAYED, USER_NOT_FOUND, TodoApi
 from .extract import ExtractionError
 from .models import KST, TodoDraft
-from .parse import NO, UNKNOWN_TIME, YES, parse_time_answer, parse_yes_no
+from .parse import NO, UNKNOWN_TIME, YES, parse_time_answer, parse_yes_no, says_am_pm
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ class TodoConversation:
         if fixed is not None:
             # "아니, 아침 여섯 시" → 시각만 바로잡은 것. 같은 말에 다른 할 일이 없으면 고친 모양으로 다시 확인
             collected = True
-            if self._collect(text, message_id, skip_title=self.current.title) == 0:
+            if self._collect(text, message_id, skip=self.current) == 0:
                 self.current = fixed
                 self.unclear_count = 0
                 return speech.confirm_question(fixed, self.today)
@@ -129,16 +129,23 @@ class TodoConversation:
         parsed = parse_time_answer(text)
         draft = self.current
         if isinstance(parsed, dt.time):
-            return replace(draft, time=parsed, time_hint=None) if parsed != draft.time else None
+            if parsed == draft.time:
+                return None
+            # "네, 일곱 시요"(오후 7시 할 일)처럼 오전·오후 없이 같은 시각을 말하면 다시 말해 준 것이지 정정이 아니다.
+            # 그대로 읽으면 7~12시는 오전이 되어 복약 시각이 12시간 틀어진다
+            if (draft.time is not None and not says_am_pm(text)
+                    and (parsed.hour % 12, parsed.minute) == (draft.time.hour % 12, draft.time.minute)):
+                return None
+            return replace(draft, time=parsed, time_hint=None)
         changed_hint = draft.time is not None or parsed != draft.time_hint
         if parsed not in (None, UNKNOWN_TIME) and answer != YES and changed_hint:
             return replace(draft, time=None, time_hint=parsed)
         return None
 
-    def _collect(self, text: str, message_id: str | None, skip_title: str | None = None) -> int:
+    def _collect(self, text: str, message_id: str | None, skip: TodoDraft | None = None) -> int:
         """발화에서 할 일을 뽑아 대기열에 넣고, 넣은 개수를 돌려준다. 끝났거나 이미 기다리는 것은 뺀다.
 
-        skip_title: 시각을 바로잡는 말이면 추출기가 같은 할 일을 다시 뽑을 수 있어서, 그 제목은 넣지 않는다.
+        skip: 시각을 바로잡는 말이면 추출기가 같은 할 일을 다시 뽑을 수 있어서, 같은 할 일로 보이는 것은 넣지 않는다.
         """
         try:
             drafts = self.extractor.extract(text, self.today, message_id=message_id, recent=tuple(self.recent))
@@ -149,7 +156,7 @@ class TodoConversation:
             waiting.add(self.current.key)
         added = 0
         for draft in drafts:
-            if draft.title == skip_title:
+            if skip is not None and _same_todo(draft, skip):
                 continue
             if draft.key not in self.settled and draft.key not in waiting:
                 waiting.add(draft.key)
@@ -197,3 +204,10 @@ class TodoConversation:
         if result.status == USER_NOT_FOUND:
             log.error("할 일 등록: 사용자 없음 (%s)", self.user_id)
         return speech.unavailable()
+
+
+def _same_todo(a: TodoDraft, b: TodoDraft) -> bool:
+    """시각을 빼고 같은 할 일로 보이는지. 추출기가 제목을 조금 다르게 뽑아도("혈압약" / "혈압약 먹기") 같은 것으로 본다."""
+    if a.title == b.title or a.title in b.title or b.title in a.title:
+        return True
+    return a.kind == b.kind and a.date == b.date and a.repeat == b.repeat
