@@ -93,6 +93,24 @@ class UsageApiTest(unittest.TestCase):
         self.assertEqual(self.b.received[1:], [{"request_id": "r"}] * 3)
 
 
+class RetryLaterTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.b = StubB(path="/usage", prefix=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.b.server.shutdown()
+
+    def test_408_429는_나중에_다시(self):
+        api = UsageApi(self.b.url, retry_delays=(), sleep=lambda s: None)
+        for status in (429, 408):
+            self.b.responses.append((status, error("TOO_MANY")))
+            self.assertEqual(api.record({"request_id": "r"}).status, UNAVAILABLE, status)
+        self.b.responses.append((400, error("INVALID_REQUEST")))
+        self.assertEqual(api.record({"request_id": "r"}).status, REJECTED)
+
+
 class FakeUsageApi:
     def __init__(self, today=(), record=()):
         self.today_results = list(today)
@@ -217,6 +235,46 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(api.checked), 2)
 
 
+class GateReviewTest(unittest.TestCase):
+    """#78 자체 리뷰: 자정 뒤 기록 날짜, 6-2의 404, 거절은 큐에 넣지 않음, resets_at 시간대."""
+
+    def test_자정_뒤_다시_열면_새_날의_대화로_기록(self):
+        clock = Clock(dt.datetime(2026, 11, 27, 23, 55, tzinfo=KST))
+        api = FakeUsageApi(today=[UsageResult(LIMITED, body=LIMIT_BODY)])
+        g = gate(api, clock)
+        conv, _ = g.next_turn()
+        g.admit(conv)
+        clock.advance(minutes=8)  # 00:03
+        conv, _ = g.next_turn()
+        self.assertEqual(g.admit(conv), OPEN)
+        body, _ = api.recorded[0]
+        self.assertEqual(body["started_at"], "2026-11-28T00:03:00+09:00")  # 어제 23:55가 아님
+        self.assertEqual(body["request_id"], "rid-2")
+
+    def test_6_1을_몰라도_6_2가_사용자_없음이면_시작하지_않음(self):
+        api = FakeUsageApi(today=[UsageResult(UNKNOWN)], record=[UsageResult(USER_NOT_FOUND)])
+        g = gate(api)
+        conv, _ = g.next_turn()
+        self.assertEqual(g.admit(conv), NO_ACCOUNT)
+        self.assertEqual(len(g.queue), 0)
+
+    def test_거절된_기록은_큐에_넣지_않음(self):
+        api = FakeUsageApi(record=[UsageResult(REJECTED, error_code="INVALID_REQUEST")])
+        g = gate(api)
+        conv, _ = g.next_turn()
+        self.assertEqual(g.admit(conv), OPEN)
+        self.assertEqual(len(g.queue), 0)
+
+    def test_resets_at_시간대가_없거나_없으면(self):
+        clock = Clock(dt.datetime(2026, 11, 27, 23, 58, tzinfo=KST))
+        for resets_at in ("2026-11-28T00:00:00", None, "이상한 값"):
+            api = FakeUsageApi(today=[UsageResult(LIMITED, body={**LIMIT_BODY, "resets_at": resets_at})])
+            g = gate(api, Clock(clock.at))
+            conv, _ = g.next_turn()
+            g.admit(conv)
+            self.assertEqual(conv.reopen_at, dt.datetime(2026, 11, 28, tzinfo=KST), resets_at)
+
+
 class FakeSafety:
     def __init__(self, replies=None):
         self.replies = dict(replies or {})
@@ -232,9 +290,11 @@ class FakeSafety:
     def expire(self):
         self.expired += 1
 
+    unsent = 0  # flush()가 돌려줄 "아직 못 보낸 알림 수"
+
     def flush(self):
         self.flushed += 1
-        return 0
+        return self.unsent
 
 
 class FakeTodos:
@@ -250,7 +310,7 @@ class FakeTodos:
 SCAM = "아들이 급하게 돈 보내 달래"
 
 
-def router(api=None, clock=None, safety_replies=None, todo_replies=None):
+def router(api=None, clock=None, safety_replies=None, todo_replies=None, run_later=lambda job: job()):
     made = {"safety": [], "todos": []}
 
     def make_safety(cid):
@@ -264,7 +324,7 @@ def router(api=None, clock=None, safety_replies=None, todo_replies=None):
         return t
 
     g = gate(api, clock)
-    return TurnRouter(usage=g, make_safety=make_safety, make_todos=make_todos), g, made
+    return TurnRouter(usage=g, make_safety=make_safety, make_todos=make_todos, run_later=run_later), g, made
 
 
 class RouterTest(unittest.TestCase):
@@ -319,6 +379,45 @@ class RouterTest(unittest.TestCase):
         api = FakeUsageApi(today=[UsageResult(USER_NOT_FOUND)])
         r, _, _ = router(api)
         self.assertEqual(r.handle("안녕").reply, speech.unavailable_account())
+
+    def test_앞_대화_마무리는_새_대화를_기다리게_하지_않음(self):
+        clock, jobs = Clock(), []
+        r, _, made = router(clock=clock, run_later=jobs.append, safety_replies={SCAM: "잠깐만요."})
+        r.handle("안녕")
+        clock.advance(minutes=11)
+        self.assertEqual(r.handle(SCAM).reply, "잠깐만요.")  # 새 대화의 안전 감지가 먼저
+        first = made["safety"][0][1]
+        self.assertEqual((first.expired, first.flushed, len(jobs)), (0, 0, 1))  # 아직 B를 부르지 않음
+        jobs[0]()
+        self.assertEqual((first.expired, first.flushed), (1, 1))
+
+    def test_못_보낸_긴급_알림은_버리지_않고_다시_보냄(self):
+        clock = Clock()
+        r, _, made = router(clock=clock)
+        r.handle("안녕")
+        made["safety"][0][1].unsent = 1  # B 장애로 4-1을 못 보냄
+        clock.advance(minutes=11)
+        r.handle("또 왔어")
+        first = made["safety"][0][1]
+        self.assertEqual(r.retired, [first])
+        self.assertEqual(r.flush(), 1)  # 아직 B 장애
+        first.unsent = 0
+        self.assertEqual(r.flush(), 0)
+        self.assertEqual((r.retired, first.flushed), ([], 3))
+
+
+class QueueSaveFailureTest(unittest.TestCase):
+    def test_큐_파일을_못_써도_대화는_계속(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q = RecordQueue(Path(tmp) / "q.json")
+
+            def fail():
+                raise PermissionError("잠김")
+
+            q._save = fail
+            with self.assertLogs("companion.usage.queue", "WARNING"):
+                q.add({"request_id": "r1"})
+            self.assertEqual(len(q), 1)
 
 
 class QueueFileTest(unittest.TestCase):

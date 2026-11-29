@@ -13,7 +13,7 @@ import logging
 import threading
 from pathlib import Path
 
-from ..clock import KST
+from ..clock import KST, parse_aware
 from .b_client import RECORDED, REJECTED, USER_NOT_FOUND, UsageApi
 
 log = logging.getLogger(__name__)
@@ -54,7 +54,10 @@ class RecordQueue:
             if any(i["body"].get("request_id") == body.get("request_id") for i in self.items):
                 return
             self.items.append({"body": body, "queued_at": self.clock().isoformat(timespec="seconds")})
-            self._save()
+            try:
+                self._save()
+            except OSError as e:  # 저장 못 해도 대화는 이어 간다 (메모리에는 남음)
+                log.warning("대화 기록 큐 파일을 저장하지 못함: %s", type(e).__name__)
 
     def __len__(self) -> int:
         with self.lock:
@@ -79,14 +82,13 @@ class RecordQueue:
         with self.lock:
             sent = {i["body"].get("request_id") for i in pending} - {i["body"].get("request_id") for i in keep}
             self.items = [i for i in self.items if i["body"].get("request_id") not in sent]
-            self._save()
+            try:
+                self._save()
+            except OSError as e:
+                log.warning("대화 기록 큐 파일을 저장하지 못함: %s", type(e).__name__)
             return len(self.items)
 
 
 def _queued_at(item: dict) -> dt.datetime | None:
     """큐에 넣은 시각. 파일이 손상되어 읽을 수 없으면 None (그 항목은 버림)."""
-    try:
-        at = dt.datetime.fromisoformat(item.get("queued_at"))
-    except (TypeError, ValueError):
-        return None
-    return at if at.tzinfo is not None else at.replace(tzinfo=KST)
+    return parse_aware(item.get("queued_at"))
