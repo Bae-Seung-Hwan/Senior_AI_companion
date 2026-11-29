@@ -22,7 +22,7 @@ def main():
     ap.add_argument("--log-dir", type=Path, default=Path("../.conversations"))
     args = ap.parse_args()
 
-    session = build_session(args.user, log_dir=args.log_dir, queue_path=None)
+    session = build_session(args.user, log_dir=args.log_dir, queue_dir=None)
     print("어르신 역할로 말해 보세요. (예: 오늘 손주가 다녀갔어요 / 내일 세 시에 치과 가야 해)")
     try:
         while True:

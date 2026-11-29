@@ -16,7 +16,8 @@ BANNED = (
     "진단", "증상", "질환", "병명", "처방", "보청기", "난청", "의심됩니다", "의심돼요",
 )
 
-_MARKDOWN = re.compile(r"[*#`>|_~]+")
+# 마크다운 강조·제목·코드 표시만 지운다. "2~3분"의 ~처럼 뜻이 있는 기호는 남긴다
+_MARKDOWN = re.compile(r"\*+|`+|^\s*#+\s*", re.MULTILINE)
 _LIST_HEAD = re.compile(r"^\s*(?:[-•·]|\d+[.)])\s*", re.MULTILINE)
 # 이모지·기호 (TTS가 이상하게 읽음)
 _SYMBOLS = re.compile("[\U0001f000-\U0001faff☀-➿️]")

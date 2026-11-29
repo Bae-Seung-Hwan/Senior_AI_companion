@@ -26,14 +26,17 @@ import json
 import logging
 import re
 import threading
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .llm import voice_client
 from .service import BUrls, CompanionSession, build_session
 
 log = logging.getLogger(__name__)
 
 MAX_TEXT = 1000  # 한 마디로 보기엔 너무 긴 입력은 받지 않음
+MAX_BODY = 16 * 1024  # 요청 본문 (바이트)
 _USER_ID = re.compile(r"^u_[A-Za-z0-9_-]{1,64}$")
 
 
@@ -59,7 +62,12 @@ def make_handler(sessions: Sessions):
                 return self._error(404, "NOT_FOUND", "없는 주소입니다")
             try:
                 length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else None
+            except ValueError:
+                length = -1
+            if not 0 < length <= MAX_BODY:  # 음수면 끝까지 읽느라 멈추고, 너무 크면 메모리를 씀
+                return self._error(400, "INVALID_REQUEST", "본문이 없거나 너무 큽니다")
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
                 body = None
             if not isinstance(body, dict):
@@ -71,7 +79,13 @@ def make_handler(sessions: Sessions):
                 return self._error(400, "INVALID_REQUEST", "text가 없거나 너무 깁니다")
             if message_id is not None and not isinstance(message_id, str):
                 return self._error(400, "INVALID_REQUEST", "message_id는 문자열입니다")
-            reply = sessions.get(user_id).handle(text.strip(), message_id)
+            try:
+                reply = sessions.get(user_id).handle(text.strip(), message_id)
+            except Exception as e:  # noqa: BLE001 - 맨 바깥 처리. 앱이 "다시 말씀해 주세요"라도 들려 드릴 수 있게 JSON으로
+                # 예외 메시지에는 원문이 섞일 수 있어서 종류와 위치만 남긴다
+                log.error("대화 처리 실패 (%s)\n%s", type(e).__name__,
+                          "".join(traceback.format_tb(e.__traceback__)))
+                return self._error(500, "INTERNAL", "대화를 처리하지 못했습니다")
             self._send(200, {"reply": reply.text, "handled_by": reply.handled_by,
                              "conversation_id": reply.conversation_id, "action": reply.action})
 
@@ -97,7 +111,7 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8040)
     ap.add_argument("--log-dir", type=Path, default=Path("../.conversations"), help="대화 기록 폴더 (민감정보)")
-    ap.add_argument("--queue", type=Path, default=Path("../.queue/usage.json"), help="못 보낸 6-2 기록 큐")
+    ap.add_argument("--queue-dir", type=Path, default=Path("../.queue"), help="못 보낸 6-2 기록 큐 (어르신마다 파일)")
     ap.add_argument("--todos-url", default=BUrls.todos)
     ap.add_argument("--alerts-url", default=BUrls.alerts)
     ap.add_argument("--users-url", default=BUrls.users, help="명세 6 사용량·명세 7 사용자 정보")
@@ -105,7 +119,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
     urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url)
-    sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_path=args.queue))
+    client = voice_client()[0]  # 모든 세션이 Claude client 하나(연결 풀)를 같이 씀
+    sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_dir=args.queue_dir,
+                                                  client=client))
     server = ThreadingHTTPServer((args.host, args.port), make_handler(sessions))
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns (끝내려면 Ctrl+C)")
     try:

@@ -21,6 +21,10 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+
+class _Unreadable(Exception):
+    """파일을 지금 읽을 수 없음 (다른 프로그램이 잠금 등). 그 파일은 건드리지 않는다."""
+
 SENIOR = "senior"
 AI = "ai"
 
@@ -35,12 +39,14 @@ class ConversationLog:
 
     def record(self, *, conversation_id: str, started_at: dt.datetime, speaker: str, text: str,
                at: dt.datetime, handled_by: str | None = None):
+        """한 마디를 남긴다. 파일을 읽거나 쓸 수 없으면 경고만 남기고 대화는 계속한다."""
         with self.lock:
-            day = self._index.get(conversation_id)
-            if day is None:
-                day = started_at.date()
-                self._index[conversation_id] = day
-            data = self._day(day)
+            day = self._index.get(conversation_id, started_at.date())
+            try:
+                data = self._day(day)
+            except _Unreadable:
+                return  # 덮어쓰면 그날 기록이 사라지므로 이번 말은 남기지 않음 (다음 말에서 다시 읽어 봄)
+            self._index[conversation_id] = day
             conv = next((c for c in data["conversations"] if c["conversation_id"] == conversation_id), None)
             if conv is None:
                 conv = {"conversation_id": conversation_id,
@@ -50,7 +56,10 @@ class ConversationLog:
             if handled_by:
                 turn["handled_by"] = handled_by
             conv["turns"].append(turn)
-            self._save(day, data)
+            try:
+                self._save(day, data)
+            except OSError as e:
+                log.warning("대화 기록을 저장하지 못함 (%s %s): %s", self.user_id, day, type(e).__name__)
 
     def turns(self, conversation_id: str) -> list[tuple[str, str]]:
         """이 대화에서 오간 말 (말한 사람, 말) 순서대로."""
@@ -58,7 +67,11 @@ class ConversationLog:
             day = self._index.get(conversation_id)
             if day is None:
                 return []
-            for c in self._day(day)["conversations"]:
+            try:
+                conversations = self._day(day)["conversations"]
+            except _Unreadable:
+                return []
+            for c in conversations:
                 if c["conversation_id"] == conversation_id:
                     return [(t["speaker"], t["text"]) for t in c["turns"]]
             return []
@@ -66,8 +79,12 @@ class ConversationLog:
     def earlier_today(self, conversation_id: str, today: dt.date, limit: int = 6) -> list[tuple[str, str]]:
         """오늘 앞선 대화들의 마지막 몇 마디 (맥락용). 지금 대화는 빼고."""
         with self.lock:
+            try:
+                conversations = self._day(today)["conversations"]
+            except _Unreadable:
+                return []
             lines = [(t["speaker"], t["text"])
-                     for c in self._day(today)["conversations"] if c["conversation_id"] != conversation_id
+                     for c in conversations if c["conversation_id"] != conversation_id
                      for t in c["turns"]]
         return lines[-limit:] if limit else []
 
@@ -87,14 +104,25 @@ class ConversationLog:
         if path is None or not path.exists():
             return empty
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw = path.read_text(encoding="utf-8")
+        except OSError as e:
+            # 잠깐 잠긴 것일 수 있다 (백신 검사 등). 멀쩡한 파일을 옮기거나 덮어쓰지 않는다
+            log.warning("대화 기록 파일을 지금 읽을 수 없음 (%s %s): %s", self.user_id, day, type(e).__name__)
+            raise _Unreadable from e
+        try:
+            data = json.loads(raw)
+        except ValueError:
             data = None
         if isinstance(data, dict) and isinstance(data.get("conversations"), list):
             return data
-        # 지우지 않고 옆에 두고 새로 시작한다 (덮어쓰지 않게, 나중에 사람이 살펴볼 수 있게)
-        log.warning("대화 기록 파일을 읽지 못함, 새 파일로 시작 (%s %s)", self.user_id, day)
-        path.replace(path.with_suffix(".broken.json"))
+        # 내용이 깨짐: 지우지 않고 옆에 두고 새로 시작한다. 앞서 옮겨 둔 것을 덮어쓰지 않게 시각을 붙인다
+        broken = path.with_name(f"{path.stem}.broken-{dt.datetime.now():%Y%m%d%H%M%S%f}.json")
+        try:
+            path.replace(broken)
+        except OSError as e:
+            log.warning("깨진 대화 기록 파일을 옮기지 못함 (%s %s): %s", self.user_id, day, type(e).__name__)
+            raise _Unreadable from e
+        log.warning("대화 기록 파일이 깨져서 옮겨 두고 새로 시작 (%s %s)", self.user_id, day)
         return empty
 
     def _save(self, day: dt.date, data: dict):

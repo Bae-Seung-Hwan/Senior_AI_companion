@@ -81,8 +81,12 @@ class BUrls:
 
 
 def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Path(".conversations"),
-                  queue_path: Path | None = Path(".queue/usage.json"), client=None) -> CompanionSession:
-    """실제 Claude와 B에 붙인 세션. ANTHROPIC_API_KEY(또는 ant auth login)가 필요하다."""
+                  queue_dir: Path | None = Path(".queue"), client=None) -> CompanionSession:
+    """실제 Claude와 B에 붙인 세션. ANTHROPIC_API_KEY(또는 ant auth login)가 필요하다.
+
+    client: 여러 어르신의 세션이 Claude client(연결 풀) 하나를 같이 쓰게 넘긴다 (api_server.py).
+    queue_dir: 못 보낸 6-2 기록 큐. 어르신마다 파일이 따로라 서로 덮어쓰지 않는다.
+    """
     from .llm import voice_client
     from .safety.b_client import AlertApi
     from .safety.detect import (
@@ -106,7 +110,7 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     extractor = ClaudeTodoExtractor(client, api_errors=api_errors)
 
     router = TurnRouter(
-        usage=UsageGate(user_id=user_id, api=UsageApi(b.users), queue=RecordQueue(queue_path)),
+        usage=UsageGate(user_id=user_id, api=UsageApi(b.users), queue=RecordQueue(queue_dir / f"usage_{user_id}.json" if queue_dir else None)),
         make_safety=lambda cid: SafetyConversation(user_id=user_id, conversation_id=cid, api=alerts,
                                                    detectors=detectors),
         make_todos=lambda cid: TodoConversation(user_id=user_id, conversation_id=cid, extractor=extractor,

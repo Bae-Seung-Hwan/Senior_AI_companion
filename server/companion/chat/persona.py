@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import datetime as dt
 
+from ..todos.speech import time_phrase
 from ..users import UserProfile
+from .store import SENIOR
 
 _WEEKDAYS = "월화수목금토일"
 
@@ -42,24 +44,12 @@ def context_block(profile: UserProfile, now: dt.datetime, earlier_today: list[tu
     lines = [
         "지금 대화 정보",
         f"- 호칭: {profile.call_name} (부를 때는 이 글자 그대로. 이 대화에서 이미 불렀으면 다시 부르지 않습니다)",
-        f"- 지금: {now.month}월 {now.day}일 {_WEEKDAYS[now.weekday()]}요일 {_time_of_day(now)} {now.hour}시 {now.minute}분",
+        f"- 지금: {now.month}월 {now.day}일 {_WEEKDAYS[now.weekday()]}요일 {time_phrase(now.time().replace(second=0))}",
     ]
     if profile.guardian_relations:
         lines.append(f"- 연결된 가족: {', '.join(profile.guardian_relations)}")
     if earlier_today:
         lines.append("- 오늘 앞서 나눈 이야기 (참고만 하고, 어르신이 먼저 꺼내지 않으면 굳이 말하지 않습니다):")
-        lines.extend(f"  {'어르신' if who == 'senior' else 'AI'}: {text}" for who, text in earlier_today)
+        lines.extend(f"  {'어르신' if who == SENIOR else 'AI'}: {text}" for who, text in earlier_today)
     return "\n".join(lines)
 
-
-def _time_of_day(now: dt.datetime) -> str:
-    h = now.hour
-    if h < 5:
-        return "새벽"
-    if h < 11:
-        return "아침"
-    if h < 14:
-        return "점심 무렵"
-    if h < 18:
-        return "오후"
-    return "저녁"

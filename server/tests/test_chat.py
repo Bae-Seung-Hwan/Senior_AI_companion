@@ -1,4 +1,5 @@
 import datetime as dt
+import http.client
 import json
 import tempfile
 import threading
@@ -94,13 +95,17 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(guard.for_voice("**좋아요!** 😊\n- 산책하기\n- 물 마시기"), "좋아요! 산책하기 물 마시기")
         self.assertEqual(guard.for_voice("1. 첫째\n2) 둘째"), "첫째 둘째")
 
+    def test_뜻이_있는_기호는_남김(self):
+        for text in ("2~3분 정도 쉬어 보세요.", "3~4시쯤 오세요.", "사과_배"):
+            self.assertEqual(guard.for_voice(text), text)
+
 
 class PersonaTest(unittest.TestCase):
     def test_호칭과_가족과_앞선_이야기(self):
         text = context_block(PROFILE, NOW, [(SENIOR, "아침에 약 먹었어"), (AI, "잘하셨어요.")])
         self.assertIn("호칭: 김영자 님", text)
         self.assertIn("연결된 가족: 딸", text)
-        self.assertIn("11월 30일 월요일 오후 15시 20분", text)
+        self.assertIn("11월 30일 월요일 오후 3시 20분", text)
         self.assertIn("어르신: 아침에 약 먹었어", text)
 
     def test_호칭이_없으면_어르신(self):
@@ -179,8 +184,42 @@ class StoreTest(unittest.TestCase):
             path.write_text("{깨짐", encoding="utf-8")
             log = ConversationLog("u_123", Path(tmp))
             log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)
-            self.assertTrue((Path(tmp) / "u_123_2026-11-30.broken.json").exists())
+            self.assertEqual(len(list(Path(tmp).glob("u_123_2026-11-30.broken-*.json"))), 1)
             self.assertEqual(len(json.loads(path.read_text(encoding="utf-8"))["conversations"]), 1)
+
+
+class StoreFailureTest(unittest.TestCase):
+    def test_읽기만_실패하면_파일을_옮기거나_덮어쓰지_않음(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = ConversationLog("u_123", Path(tmp))
+            log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)
+            before = log.path(NOW.date()).read_text(encoding="utf-8")
+            locked = ConversationLog("u_123", Path(tmp))
+            original = Path.read_text
+
+            def fail(self, *a, **kw):
+                raise PermissionError("잠김")
+
+            Path.read_text = fail
+            try:
+                locked.record(conversation_id="c_2", started_at=NOW, speaker=SENIOR, text="또 왔어", at=NOW)
+                self.assertEqual(locked.earlier_today("c_9", NOW.date()), [])
+            finally:
+                Path.read_text = original
+            self.assertEqual(log.path(NOW.date()).read_text(encoding="utf-8"), before)
+            self.assertEqual(list(Path(tmp).glob("*.broken*")), [])
+            # 잠금이 풀리면 이어서 기록
+            locked.record(conversation_id="c_2", started_at=NOW, speaker=SENIOR, text="또 왔어", at=NOW)
+            self.assertEqual(len(ConversationLog("u_123", Path(tmp)).earlier_today("c_9", NOW.date())), 2)
+
+    def test_깨진_파일이_두_번_나와도_앞의_것을_덮어쓰지_않음(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "u_123_2026-11-30.json"
+            for _ in range(2):
+                path.write_text("{깨짐", encoding="utf-8")
+                ConversationLog("u_123", Path(tmp)).record(conversation_id="c_1", started_at=NOW, speaker=SENIOR,
+                                                           text="안녕", at=NOW)
+            self.assertEqual(len(list(Path(tmp).glob("*.broken-*.json"))), 2)
 
 
 class UserApiTest(unittest.TestCase):
@@ -208,9 +247,12 @@ class UserApiTest(unittest.TestCase):
         self.assertEqual(self.api.profile("u_123").display_name, "영자 님")
         self.assertEqual(self.b.requests, [("GET", "/users/u_123")] * 2)
 
-    def test_실패하면_기본_호칭_없으면_None(self):
+    def test_실패하면_기본_호칭_1분_동안_다시_묻지_않음_없으면_None(self):
         self.b.responses += [(500, error("X")), (404, error("USER_NOT_FOUND"))]
         self.assertEqual(self.api.profile("u_123").call_name, "어르신")
+        self.assertEqual(self.api.profile("u_123").call_name, "어르신")  # B 장애 때 매번 2초씩 기다리지 않음
+        self.assertEqual(len(self.b.requests), 1)
+        self.clock.advance(minutes=1)
         self.assertIsNone(self.api.profile("u_123"))
 
 
@@ -301,6 +343,45 @@ class ApiServerTest(unittest.TestCase):
             status, resp = self.post(body)
             self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
         self.assertEqual(self.post({"user_id": "u_1", "text": "안녕"}, path="/x")[0], 404)
+
+    def raw(self, content_length):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=3)
+        conn.putrequest("POST", "/conversation/turns")
+        conn.putheader("Content-Length", content_length)
+        conn.endheaders()
+        try:
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+        finally:
+            conn.close()
+
+    def test_본문_길이가_이상하면_기다리지_않고_거절(self):
+        for length in ("-1", "abc", "2000000000", "0"):
+            status, body = self.raw(length)
+            self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"), length)
+
+
+class ApiServerErrorTest(unittest.TestCase):
+    def test_처리_중_오류는_JSON_500이고_예외_메시지는_남기지_않음(self):
+        secret = "오늘 " + "손주가 왔어요"  # 예외 메시지에 원문이 섞인 경우
+
+        class Broken:
+            def handle(self, text, message_id=None):
+                raise OSError(secret)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Sessions(lambda uid: Broken())))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/conversation/turns",
+                                         data=json.dumps({"user_id": "u_1", "text": "안녕"}).encode(), method="POST")
+            with (self.assertLogs("companion.api_server", "ERROR") as logs,
+                  self.assertRaises(urllib.error.HTTPError) as caught):
+                urllib.request.urlopen(req)
+            self.assertEqual(caught.exception.code, 500)
+            self.assertEqual(json.loads(caught.exception.read())["error"]["code"], "INTERNAL")
+            self.assertNotIn(secret, "".join(logs.output))
+        finally:
+            server.shutdown()
 
 
 if __name__ == "__main__":

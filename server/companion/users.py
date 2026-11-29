@@ -20,6 +20,8 @@ log = logging.getLogger(__name__)
 
 LOOKUP_TIMEOUT = 2.0
 CACHE_FOR = dt.timedelta(minutes=5)  # 임시 (명세 7)
+# 조회가 실패하면 이 동안 기본값으로 답하고 다시 묻지 않는다. B 장애 때 대화마다 2초씩 기다리지 않게
+RETRY_AFTER = dt.timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -48,25 +50,28 @@ class UserApi:
                  sleep=time.sleep):
         self.http = BClient(base_url, timeout=timeout, retry_delays=(), sleep=sleep)
         self.clock = clock
-        self._cache: dict[str, tuple[dt.datetime, UserProfile | None]] = {}
+        self._cache: dict[str, tuple[dt.datetime, UserProfile | None]] = {}  # user_id → (이때까지 씀, 값)
 
     def profile(self, user_id: str) -> UserProfile | None:
-        """호칭 등. 실패하면 기본값(UserProfile(user_id)), 사용자가 없으면 None. 성공·404만 캐시한다."""
+        """호칭 등. 실패하면 기본값(UserProfile(user_id)), 사용자가 없으면 None. 실패는 1분만 캐시한다."""
         now = self.clock()
         cached = self._cache.get(user_id)
-        if cached is not None and now - cached[0] < CACHE_FOR:
+        if cached is not None and now < cached[0]:
             return cached[1]
         try:
             resp = self.http.get(f"/users/{quote(user_id, safe='')}")
         except Unavailable:
             log.warning("사용자 정보 조회 실패, 기본 호칭으로 대화")
-            return UserProfile(user_id)
+            return self._remember(user_id, UserProfile(user_id), now + RETRY_AFTER)
         if resp.ok and isinstance(resp.body, dict):
             found = UserProfile.from_api({"user_id": user_id, **resp.body})
         elif resp.status == 404 and resp.error_code == "USER_NOT_FOUND":
             found = None
         else:
             log.warning("사용자 정보 조회 거절 (HTTP %s %s), 기본 호칭으로 대화", resp.status, resp.error_code)
-            return UserProfile(user_id)
-        self._cache[user_id] = (now, found)
-        return found
+            return self._remember(user_id, UserProfile(user_id), now + RETRY_AFTER)
+        return self._remember(user_id, found, now + CACHE_FOR)
+
+    def _remember(self, user_id: str, profile: UserProfile | None, until: dt.datetime) -> UserProfile | None:
+        self._cache[user_id] = (until, profile)
+        return profile
