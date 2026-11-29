@@ -287,5 +287,61 @@ class SecondReviewTest(unittest.TestCase):
                          "내일 오후 3시 반 치과 예약, 등록해 두었어요. 모레 오후 3시 병원, 등록해 드릴까요?")
 
 
+
+class ThirdReviewTest(unittest.TestCase):
+    """세 번째 코드 리뷰 (#72): 동의하며 같은 시각을 다시 말함, 물음표 붙은 동의, 제목이 조금 다른 같은 할 일."""
+
+    def test_동의하면서_오전오후_없이_같은_시각을_말하면_그대로_등록(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        midnight = TodoDraft("medication", "수면제", "…", date=dt.date(2026, 11, 25), time=dt.time(0, 0))
+        cases = (
+            (evening, "네, 일곱 시요", "19:00"),
+            (evening, "네 7시 맞아요", "19:00"),
+            (evening, "일곱 시", "19:00"),  # 대답이 애매해도 같게
+            (midnight, "네 열두 시", "00:00"),
+            (DENTIST, "네 세 시 반이요", "15:30"),
+        )
+        for draft, text, expected in cases:
+            api = FakeApi()
+            c = conversation(FakeExtractor([draft]), api)
+            c.handle("…")
+            reply = c.handle(text)
+            if api.bodies == []:  # 애매한 대답이면 한 번 더 묻고, 시각은 그대로
+                self.assertIn("네, 아니요로 말씀해 주세요", reply, text)
+                c.handle("네")
+            self.assertEqual(api.bodies[0]["time"], expected, text)
+
+    def test_오전오후를_말하면_같은_숫자라도_바로잡음(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        c = conversation(FakeExtractor([evening]))
+        c.handle("…")
+        self.assertEqual(c.handle("아니 아침 일곱 시"), "내일 오전 7시 혈압약, 등록해 드릴까요?")
+
+    def test_물음표가_붙은_부탁도_동의(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("등록해 줄래?"), "내일 오후 3시 반 치과 예약, 등록해 두었어요.")
+        self.assertEqual(len(api.bodies), 1)
+
+    def test_되물은_뒤_물음표_붙은_동의(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST]), api)
+        c.handle("…")
+        c.handle("네?")
+        self.assertEqual(c.handle("네 등록해 줄래요?"), "내일 오후 3시 반 치과 예약, 등록해 두었어요.")
+
+    def test_바로잡을_때_제목이_조금_달라도_같은_할_일(self):
+        fixed = replace(MEDS, title=MEDS.title + " 꼭", time=dt.time(6, 0))
+        other_title = replace(MEDS, title="약국", time=dt.time(6, 0))  # 제목이 달라도 종류·날짜가 같으면 같은 할 일
+        for again in (fixed, other_title):
+            api = FakeApi()
+            c = conversation(FakeExtractor([MEDS], [again]), api)
+            c.handle("…")
+            self.assertEqual(c.handle("아니 아침 여섯 시"), "내일 오전 6시 약 타러 가기, 등록해 드릴까요?")
+            self.assertEqual(c.handle("네"), "내일 오전 6시 약 타러 가기, 등록해 두었어요.")
+            self.assertEqual(len(api.bodies), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

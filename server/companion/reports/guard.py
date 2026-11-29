@@ -46,8 +46,11 @@ MEDICAL_BANNED = (
     "우울증", "불면증", "고혈압", "당뇨", "관절염", "파킨슨", "뇌졸중", "골다공증",
     "진단", "증상", "질환", "병명", "처방", "보청기", "난청", "의심됩니다",
     # 의료 조언
-    "치료가 필요", "치료를 받", "가 보셔야", "가보셔야", "검사를 받", "검사가 필요",
+    "치료가 필요", "치료를 받", "가 보셔야", "가보셔야", "검사가 필요",
+    "검사를 받아 보", "검사를 받아보", "검사 받아 보", "검사 받아보", "검사를 받으셔야", "검사를 받으시는 게",
 )
+# 의료 표현 검사 전에 지우는 말: 병명이 들어 있지만 할 일 제목으로 흔한 약 이름 ("당뇨약도 잘 챙겨 드셨어요")
+_NOT_MEDICAL = ("당뇨약", "고혈압약")
 
 _COUNT_KO = {1: "한", 2: "두", 3: "세", 4: "네", 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉", 10: "열"}
 
@@ -77,6 +80,8 @@ def mixed_words(name: str, text: str | None) -> list[str]:
 def medical_problems(text: str | None) -> list[str]:
     if not text:
         return []
+    for phrase in _NOT_MEDICAL:
+        text = text.replace(phrase, " ")
     return [w for w in MEDICAL_BANNED if w in text]
 
 

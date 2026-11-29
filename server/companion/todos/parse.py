@@ -19,7 +19,7 @@ _NO_PHRASES = ("아니", "아뇨", "안 해", "안해", "안 할", "안할", "�
                "지 마", "지마", "말아", "말고", "됐어", "됐습니다", "됐다", "됐고", "싫어", "싫다", "필요 없", "필요없",
                "괜찮아", "괜찮습니다", "그만", "나중에", "취소")
 _YES_PATTERNS = re.compile(
-    r"그래(?!도)|좋아|좋습니다|좋지|등록해|해 ?줘|해 ?주|부탁|그렇게|맞아|맞습니다|알려 ?줘|알려 ?주|그럼요"
+    r"그래(?!도)|좋아|좋습니다|좋지|등록해|해 ?줘|해 ?주|해 ?줄래|부탁|그렇게|맞아|맞습니다|알려 ?줘|알려 ?주|알려 ?줄래|그럼요"
 )
 # "네네", "예예", "응응"처럼 겹쳐 말해도 동의
 _YES_FIRST_WORD = re.compile(r"(?:네|예|응|어|넹|넵|그럼)+")
@@ -34,15 +34,27 @@ def _normalize(text: str) -> str:
     return re.sub(r"[.,!?~…]+", " ", text).strip()
 
 
+def _asking_back_words(text: str) -> bool:
+    return any(w in _normalize(text) for w in _ASKING_BACK)
+
+
 def is_asking_back(text: str) -> bool:
-    """"네?", "예? 뭐라고요?"처럼 못 들어서 되묻는 말인지. 이런 대답은 동의로 보지 않는다."""
-    return "?" in text or "？" in text or any(w in _normalize(text) for w in _ASKING_BACK)
+    """"네?", "예? 뭐라고요?"처럼 못 들어서 되묻는 말인지. 이런 대답은 동의로 보지 않는다.
+
+    "뭐라고", "못 들" 같은 낱말은 늘 되묻기. 물음표만 있을 때는 "네?"처럼 대답 낱말뿐일 때만 되묻기로 보고,
+    "등록해 줄래?"처럼 부탁하는 말투의 동의(_YES_PATTERNS)는 되묻기가 아니다 (STT가 말끝을 올리면 물음표를 붙임).
+    """
+    if _asking_back_words(text):
+        return True
+    return ("?" in text or "？" in text) and not _YES_PATTERNS.search(_normalize(text))
 
 
 def parse_yes_no(text: str) -> str | None:
     t = _normalize(text)
     if not t:
         return None
+    if _asking_back_words(text):
+        return None  # "아니 뭐라고요?"의 "아니"는 감탄사 → 거절보다 먼저 보고 다시 읽어 드림
     for phrase in _NOT_REFUSAL:
         t = t.replace(phrase, " ")
     if any(p in t for p in _NO_PHRASES):
@@ -114,6 +126,12 @@ def _minute_number(s: str) -> int | None:
     if value is None:
         value = _native_number(s)
     return value
+
+
+def says_am_pm(text: str) -> bool:
+    """시각에 오전·오후(아침·저녁·밤 같은 때 낱말 포함)를 붙여 말했는지. "일곱 시"만 말하면 False."""
+    m = _TIME_RE.search(_normalize(text))
+    return bool(m and m.group("period"))
 
 
 def parse_time_answer(text: str) -> dt.time | str | None:

@@ -34,6 +34,17 @@ class YesNoTest(unittest.TestCase):
                      "못 들었어요", "네 뭐라고요"):  # 마지막은 STT가 물음표를 빼먹은 경우
             self.assertIsNone(parse_yes_no(text), text)
 
+    def test_물음표가_붙은_부탁은_동의(self):
+        for text in ("등록해 줄래?", "네 그렇게 해 줄래요?", "응 알려 줄래?", "네 등록해 줄래요?", "해 줄래?"):
+            self.assertEqual(parse_yes_no(text), YES, text)
+        for text in ("네?", "예?", "네네?", "등록해 줄래? 뭐라고?"):  # 대답 낱말뿐이거나 되묻는 낱말이 있으면 되묻기
+            self.assertIsNone(parse_yes_no(text), text)
+
+    def test_아니_뭐라고는_되묻기(self):
+        for text in ("아니 뭐라고요?", "아니 잘 안 들려"):
+            self.assertIsNone(parse_yes_no(text), text)
+        self.assertEqual(parse_yes_no("아니요?"), NO)
+
     def test_잊지_말고는_거절이_아님(self):
         for text in ("네 잊지 말고 꼭 알려 줘", "까먹지 말고 알려 줘요", "응 잊지 마"):
             self.assertEqual(parse_yes_no(text), YES, text)

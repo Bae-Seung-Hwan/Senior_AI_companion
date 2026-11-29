@@ -89,7 +89,7 @@ python -m unittest discover -s server/tests -t server
   - B가 받았거나(`accepted`) 이미 보호자에게 보냈으면(`already_sent`) 아무것도 하지 않습니다. 보호자가 실제로 받은 내용의 기록이 지워지지 않습니다
   - `accepted`는 "B가 받음(202)"입니다. 보호자에게 실제로 갔는지는 응답의 `deliveries[].status`를 봅니다 (무료 등급은 `scheduled`라 다음 주에 받음)
   - `already_sent`를 받으면 이번에 보낸 본문은 보호자가 받은 것이 아니라서 기록에 `request`를 남기지 않습니다
-  - B가 응답하지 않았으면(`unavailable`) 요약을 새로 쓰지 않고 **같은 `request_id`로 같은 본문을 다시 보냅니다** (B는 받았는데 응답만 끊긴 경우에도 중복이 생기지 않게). 사용자 없음(`user_not_found`)·거절(`rejected`)도 Claude를 다시 부르지 않고 같은 본문을 다시 보냅니다
+  - B가 응답하지 않았으면(`unavailable`) 요약을 새로 쓰지 않고 **같은 `request_id`로 같은 본문을 다시 보냅니다** (B는 받았는데 응답만 끊긴 경우에도 중복이 생기지 않게). 사용자 없음(`user_not_found`)도 Claude를 다시 부르지 않고 같은 본문을 다시 보냅니다. 거절(`rejected`, 400)은 같은 본문을 보내면 매번 거절되므로 새 `request_id`로 처음부터 다시 씁니다
   - 그 밖(쓰기 실패, 대화 없음)은 처음부터 다시 합니다
 - 입력 파일 하나가 깨져도 다른 사용자는 계속 돌리고, 실패가 있으면 종료 코드 1로 끝납니다
 

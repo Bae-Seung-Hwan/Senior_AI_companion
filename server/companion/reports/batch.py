@@ -13,8 +13,9 @@
   → 보호자가 실제로 받은 내용의 기록이 지워지지 않음
 - B가 응답하지 않았으면(unavailable) 요약을 새로 쓰지 않고 **같은 request_id로 같은 본문을 다시 보낸다**
   (B는 받았는데 응답만 끊긴 경우에도 중복으로 처리되지 않게, 명세 공통 규칙)
-- 사용자 없음(user_not_found)·거절(rejected)도 요약을 다시 쓰지 않고 같은 본문을 다시 보낸다 (Claude를 다시 부르지 않게)
-- 그 밖(쓰기 실패, 대화 없음)은 처음부터 다시 한다
+- 사용자 없음(user_not_found)도 요약을 다시 쓰지 않고 같은 본문을 다시 보낸다 (Claude를 다시 부르지 않게)
+- 그 밖(쓰기 실패, 대화 없음, 거절)은 처음부터 다시 한다. 거절(rejected, 400)은 본문 형식 문제라
+  같은 본문을 다시 보내면 B가 매번 똑같이 거절하고, A 버그를 고쳐도 고장 난 본문이 계속 나간다 → 새 request_id로 다시 씀
 
 상태 accepted는 "B가 받음(202)"이다. 보호자에게 실제로 갔는지는 응답의 deliveries[].status를 본다
 (무료 등급은 scheduled라 다음 주에 받음).
@@ -38,7 +39,6 @@ from ..clock import KST
 from .b_client import (
     ACCEPTED,
     ALREADY_SENT,
-    REJECTED,
     UNAVAILABLE,
     USER_NOT_FOUND,
     ReportApi,
@@ -52,7 +52,7 @@ NO_CONVERSATION = "no_conversation"
 WRITE_FAILED = "write_failed"
 _LEGACY_SENT = "sent"  # 예전 기록 파일의 accepted
 DONE = (ACCEPTED, _LEGACY_SENT, ALREADY_SENT)  # 이 상태면 다시 돌려도 아무것도 하지 않음
-RESEND = (UNAVAILABLE, USER_NOT_FOUND, REJECTED)  # 이 상태면 기록의 본문을 그대로 다시 보냄
+RESEND = (UNAVAILABLE, USER_NOT_FOUND)  # 이 상태면 기록의 본문을 그대로 다시 보냄. rejected는 처음부터 다시
 
 
 @dataclass(frozen=True)
