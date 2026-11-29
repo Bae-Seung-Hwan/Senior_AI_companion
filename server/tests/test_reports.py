@@ -164,6 +164,13 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(guard.mixed_words("mood", "약간 처지셨어요."), [])
         self.assertIn("마트에", guard.mixed_words("mood", "마트에 다녀오시며 즐거워하셨어요."))
 
+    def test_약_이름과_있었던_검사는_의료_표현이_아님(self):
+        for text in ("당뇨약도 잘 챙겨 드셨어요.", "고혈압약을 드셨어요.", "병원에서 혈액 검사를 받고 오셨어요."):
+            self.assertEqual(guard.medical_problems(text), [], text)
+            self.assertEqual(guard.problems("schedule", text), [], text)
+        for text in ("당뇨가 걱정돼요.", "고혈압이 있으세요.", "검사를 받으셔야 할 것 같아요.", "검사 받아 보세요."):
+            self.assertTrue(guard.medical_problems(text), text)
+
     def test_의료_표현(self):
         self.assertEqual(guard.medical_problems("같은 질문을 여러 번 하셨어요."), [])
         self.assertEqual(guard.medical_problems("치매 증상이 보이셨어요."), ["치매", "증상"])
@@ -358,13 +365,22 @@ class RerunTest(unittest.TestCase):
         self.assertEqual((outcome.status, api.bodies, w.write.call_count), (ACCEPTED, [body], 0))
         self.assertEqual(batch.load(self.out, "u_123", "2026-11-24").status, ACCEPTED)
 
-    def test_사용자_없음_거절이면_Claude를_다시_부르지_않고_같은_본문(self):
+    def test_사용자_없음이면_Claude를_다시_부르지_않고_같은_본문(self):
         body = {"request_id": "rid-1", "brief": "처음 쓴 요약"}
-        for status in (USER_NOT_FOUND, REJECTED):
-            batch.save(Outcome("u_123", "2026-11-24", status, request=body), self.out)
-            api, w = FakeApi(), mock.Mock()
-            outcome = run_file(SAMPLE, writer=w, api=api, out_dir=self.out)
-            self.assertEqual((outcome.status, api.bodies, w.write.call_count), (ACCEPTED, [body], 0), status)
+        batch.save(Outcome("u_123", "2026-11-24", USER_NOT_FOUND, request=body), self.out)
+        api, w = FakeApi(), mock.Mock()
+        outcome = run_file(SAMPLE, writer=w, api=api, out_dir=self.out)
+        self.assertEqual((outcome.status, api.bodies, w.write.call_count), (ACCEPTED, [body], 0))
+
+    def test_거절이면_같은_본문을_보내지_않고_새로_씀(self):
+        broken = {"request_id": "rid-1", "brief": "고장 난 본문"}
+        batch.save(Outcome("u_123", "2026-11-24", REJECTED, request=broken), self.out)
+        api = FakeApi()
+        outcome = run_file(SAMPLE, writer=FakeWriter(DailyReport(GOOD["brief"], GOOD["sections"], "good")),
+                           api=api, out_dir=self.out)
+        self.assertEqual((outcome.status, len(api.bodies)), (ACCEPTED, 1))
+        self.assertNotEqual(api.bodies[0]["request_id"], "rid-1")
+        self.assertNotEqual(api.bodies[0], broken)
 
     def test_예전_기록의_sent도_보낸_것으로(self):
         old = Outcome("u_123", "2026-11-24", "sent", request={"request_id": "rid-1"})
