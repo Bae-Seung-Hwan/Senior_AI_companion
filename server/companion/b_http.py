@@ -19,6 +19,8 @@ from dataclasses import dataclass
 log = logging.getLogger(__name__)
 
 RETRY_DELAYS = (1, 3, 10)  # 공통 규칙
+# 4xx지만 잠깐의 거절 (시간 초과, 요청이 너무 많음). 버리지 않고 나중에 같은 request_id로 다시 보낸다
+RETRY_LATER = (408, 429)
 # 대화 턴 안에서 부를 때 (할 일 등록, 긴급 알림): 어르신이 기다리므로 3초 × 2번 + 1초 ≈ 최대 7초
 VOICE_TIMEOUT = 3.0
 VOICE_RETRY_DELAYS = (1,)

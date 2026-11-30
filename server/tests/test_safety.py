@@ -442,6 +442,12 @@ class AlertApiTest(unittest.TestCase):
         self.assertEqual(self.api.create({"request_id": "rid"}).status, UNAVAILABLE)
         self.assertEqual(self.b.received[-2:], [{"request_id": "rid"}, {"request_id": "rid"}])  # 같은 본문으로 재시도
 
+    def test_408_429는_잠깐의_거절이라_나중에_다시_보냄(self):
+        # REJECTED로 보면 flow가 그만둬서(post_gave_up) 보호자가 끝내 알림을 못 받음
+        for status in (408, 429):
+            self.b.responses.append((status, error("TOO_MANY_REQUESTS")))
+            self.assertEqual(self.api.create({"request_id": "rid"}).status, UNAVAILABLE, status)
+
 
 class EvalTest(unittest.TestCase):
     def test_정답대로_답하는_감지기면_100점(self):

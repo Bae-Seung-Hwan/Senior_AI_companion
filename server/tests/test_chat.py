@@ -99,6 +99,10 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(guard.for_voice("**좋아요!** 😊\n- 산책하기\n- 물 마시기"), "좋아요! 산책하기 물 마시기")
         self.assertEqual(guard.for_voice("1. 첫째\n2) 둘째"), "첫째 둘째")
 
+    def test_줄_앞의_숫자는_머리표로_보지_않음(self):
+        for text in ("36.5도면 괜찮으신 거예요.", "-5도래요, 따뜻하게 입으세요.", "1.5리터쯤 드세요."):
+            self.assertEqual(guard.for_voice("그럼요.\n" + text), "그럼요. " + text)
+
     def test_뜻이_있는_기호는_남김(self):
         for text in ("2~3분 정도 쉬어 보세요.", "3~4시쯤 오세요.", "사과_배"):
             self.assertEqual(guard.for_voice(text), text)
@@ -332,12 +336,30 @@ class DuplicateMessageTest(unittest.TestCase):
         s.handle("응", f"m_{REMEMBER_REPLIES}")  # 최근 것은 기억
         self.assertEqual(len(s.router.todos.seen), REMEMBER_REPLIES + 2)
 
-    def test_처리_중_오류면_기억하지_않고_다시_보낼_때_처리(self):
+    def test_할_일을_처리한_뒤_오류여도_답하고_기억해서_다시_처리하지_않음(self):
+        # 리뷰: router가 할 일을 등록한 뒤 기록에서 예외가 나면, 앱이 다시 보낼 때 "네"를 또 처리함
+        s, _, log = session(todo_replies={"네": "치과 예약, 등록해 두었어요."})
+        log.record = lambda **kw: (_ for _ in ()).throw(OSError("x"))
+        with self.assertLogs("companion.service", "ERROR"):
+            first = s.handle("네", "m_1")
+        self.assertEqual((first.text, first.handled_by), ("치과 예약, 등록해 두었어요.", "todos"))
+        self.assertEqual(s.handle("네", "m_1"), first)
+        self.assertEqual(s.router.todos.seen, ["네"])
+
+    def test_말벗이_오류면_다시_말해_달라고_함(self):
         s, chat, _ = session()
-        chat.reply = lambda **kw: (_ for _ in ()).throw(OSError("x"))
+        chat.reply = lambda **kw: (_ for _ in ()).throw(ValueError("x"))
+        with self.assertLogs("companion.service", "ERROR"):
+            reply = s.handle("날씨 좋네", "m_1")
+        self.assertEqual((reply.text, reply.handled_by), (missed(), CHAT))
+
+    def test_router에서_오류면_기억하지_않고_다시_보낼_때_처리(self):
+        s, _, _ = session()
+        handle = s.router.handle
+        s.router.handle = lambda *a: (_ for _ in ()).throw(OSError("x"))
         with self.assertRaises(OSError):
             s.handle("날씨 좋네", "m_1")
-        chat.reply = FakeChat().reply
+        s.router.handle = handle
         self.assertEqual(s.handle("날씨 좋네", "m_1").handled_by, CHAT)
 
 
@@ -383,6 +405,64 @@ class FlushTest(unittest.TestCase):
     def test_대화_전이면_아무것도_안_함(self):
         s, _ = emergency_session(FakeAlertApi())
         self.assertEqual(s.flush(), 0)
+
+    def test_말_처리_중에도_세션_잠금을_기다리지_않음(self):
+        # 리뷰: B 장애 때 flush가 세션 잠금을 잡고 B를 기다리면 그동안 어르신의 말이 멈춤
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        with s.lock:  # 말을 처리하는 중
+            done = threading.Event()
+            threading.Thread(target=lambda: (s.flush(), done.set()), daemon=True).start()
+            self.assertTrue(done.wait(2))
+        self.assertEqual(len(api.created), 2)
+
+    def test_말_처리가_보내고_있는_알림은_건너뜀(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        alert = s.router.safety.alerts[0]
+        with alert.lock:  # 말 처리가 이 알림을 보내는 중
+            self.assertEqual(s.flush(), 1)  # 같은 알림을 두 곳에서 보내지 않음
+        self.assertEqual(len(api.created), 1)
+        self.assertEqual(s.flush(), 0)
+
+    def test_사용량_기록도_다시_보냄(self):
+        s, _ = emergency_session(FakeAlertApi())
+        flushed = []
+        s.router.usage.flush = lambda: flushed.append(1) or 2
+        self.assertEqual(s.flush(), 2)
+        self.assertEqual(flushed, [1])
+
+
+class RouterFlushErrorTest(unittest.TestCase):
+    """리뷰: 뒤에서 도는 _retire가 예외로 끝나면 앞 대화의 못 보낸 알림이 버려짐."""
+
+    def test_앞_대화_마무리가_예외여도_버리지_않고_다시_보냄(self):
+        clock = Clock()
+        r, _, made = router(clock=clock)
+        r.handle("안녕")
+        first = made["safety"][0][1]
+        first.expire = lambda: (_ for _ in ()).throw(ValueError("x"))
+        clock.advance(minutes=11)
+        with self.assertLogs("companion.conversation", "ERROR"):
+            r.handle("또 왔어")
+        self.assertEqual(r.retired, [first])
+        self.assertEqual(r.flush(), 0)  # 다시 보내 보니 다 감
+        self.assertEqual(r.retired, [])
+
+    def test_하나가_예외여도_나머지는_보내고_원문은_남기지_않음(self):
+        secret = "넘어져서 " + "못 일어나겠어"
+        r, _, made = router()
+        r.handle("안녕")
+        current = made["safety"][0][1]
+        current.flush = lambda: (_ for _ in ()).throw(OSError(secret))
+        flushed = []
+        r.usage.flush = lambda: flushed.append(1) or 0
+        with self.assertLogs("companion.conversation", "ERROR") as logs:
+            self.assertEqual(r.flush(), 1)  # 실패한 것은 못 보낸 것으로 셈
+        self.assertEqual(flushed, [1])
+        self.assertNotIn(secret, "".join(logs.output))
 
 
 class SessionsFlushTest(unittest.TestCase):
@@ -465,7 +545,9 @@ class ApiServerTest(unittest.TestCase):
                      {"user_id": "u_1", "text": "가" * 1001}, {"user_id": "u_1", "text": "안녕", "message_id": 3},
                      {"user_id": "u_1", "text": "안녕"}, {"user_id": "u_1", "text": "안녕", "message_id": ""},
                      {"user_id": "u_1", "text": "안녕", "message_id": "m 1"},
-                     {"user_id": "u_1", "text": "안녕", "message_id": "m" * 65}):
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m" * 65},
+                     {"user_id": "u_1\n", "text": "안녕", "message_id": "m_1"},  # 파일 이름에 줄바꿈이 들어감
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m_1\n"}):
             status, resp = self.post(body)
             self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
         self.assertEqual(self.post({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}, path="/x")[0], 404)

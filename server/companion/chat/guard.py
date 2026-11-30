@@ -18,7 +18,8 @@ BANNED = (
 
 # 마크다운 강조·제목·코드 표시만 지운다. "2~3분"의 ~처럼 뜻이 있는 기호는 남긴다
 _MARKDOWN = re.compile(r"\*+|`+|^\s*#+\s*", re.MULTILINE)
-_LIST_HEAD = re.compile(r"^\s*(?:[-•·]|\d+[.)])\s*", re.MULTILINE)
+# 머리표 뒤에는 띄어쓰기가 있어야 한다: "36.5도"의 "36.", "-5도"의 "-"는 숫자의 일부
+_LIST_HEAD = re.compile(r"^\s*(?:[•·]|(?:-|\d+[.)])(?=\s))\s*", re.MULTILINE)
 # 이모지·기호 (TTS가 이상하게 읽음)
 _SYMBOLS = re.compile("[\U0001f000-\U0001faff☀-➿️]")
 _SPACES = re.compile(r"\s+")

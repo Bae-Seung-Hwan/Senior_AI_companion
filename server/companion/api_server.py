@@ -42,8 +42,9 @@ log = logging.getLogger(__name__)
 MAX_TEXT = 1000  # 한 마디로 보기엔 너무 긴 입력은 받지 않음
 MAX_BODY = 16 * 1024  # 요청 본문 (바이트)
 FLUSH_EVERY = 30.0  # 초. 못 보낸 것을 다시 보내는 간격 (임시)
-_USER_ID = re.compile(r"^u_[A-Za-z0-9_-]{1,64}$")
-_MESSAGE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# fullmatch로 검사한다 (match와 $로는 끝에 줄바꿈이 붙은 값도 통과해서 파일 이름에 들어감)
+_USER_ID = re.compile(r"u_[A-Za-z0-9_-]{1,64}")
+_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Sessions:
@@ -100,11 +101,11 @@ def make_handler(sessions: Sessions):
             if not isinstance(body, dict):
                 return self._error(400, "INVALID_REQUEST", "JSON 객체가 아닙니다")
             user_id, text, message_id = body.get("user_id"), body.get("text"), body.get("message_id")
-            if not isinstance(user_id, str) or not _USER_ID.match(user_id):
+            if not isinstance(user_id, str) or not _USER_ID.fullmatch(user_id):
                 return self._error(400, "INVALID_REQUEST", "user_id가 없거나 형식이 다릅니다")
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
                 return self._error(400, "INVALID_REQUEST", "text가 없거나 너무 깁니다")
-            if not isinstance(message_id, str) or not _MESSAGE_ID.match(message_id):
+            if not isinstance(message_id, str) or not _MESSAGE_ID.fullmatch(message_id):
                 return self._error(400, "INVALID_REQUEST", "message_id가 없거나 형식이 다릅니다")
             try:
                 reply = sessions.get(user_id).handle(text.strip(), message_id)

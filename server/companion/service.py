@@ -8,24 +8,30 @@ build_session()은 실제 Claude와 B(또는 B mock)에 붙인 세션을 만든�
 
 - 같은 message_id가 다시 오면(앱이 응답을 못 받아 다시 보냄) 처리하지 않고 같은 답을 돌려준다.
   "네"를 두 번 처리하면 어르신이 동의하지 않은 할 일까지 등록되기 때문 (명세 1 "동의한 뒤에만 호출")
-- flush()는 B에 못 보낸 긴급 알림·선택(명세 4)과 사용량 기록(6-2)을 다시 보낸다. 서버가 주기적으로 부른다
-  (api_server.py). 어르신이 넘어져서 더 말을 못 하셔도 보호자에게 알림이 가야 하기 때문
+- 안전·사용량·할 일 처리(router)가 끝난 뒤 기록이나 말벗에서 예외가 나도 답을 돌려주고 기억한다. 할 일 등록·
+  긴급 알림은 이미 했으므로, 예외로 끝내면 앱이 다시 보낼 때 그 일을 또 하게 된다
+- flush()는 B에 못 보낸 긴급 알림·선택(명세 4)과 사용량 기록(6-2)을 다시 보낸다 (TurnRouter.flush). 서버가
+  주기적으로 부른다 (api_server.py). 어르신이 넘어져서 더 말을 못 하셔도 보호자에게 알림이 가야 하기 때문
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import threading
+import traceback
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .chat.engine import ChatEngine
+from .chat.engine import ChatEngine, missed
 from .chat.store import AI, SENIOR, ConversationLog
 from .clock import KST
 from .conversation import TurnRouter
 from .users import UserApi, UserProfile
+
+log = logging.getLogger(__name__)
 
 CHAT = "chat"
 REMEMBER_REPLIES = 20  # 같은 message_id로 다시 오면 같은 답을 돌려주려고 기억해 두는 최근 답 수
@@ -67,8 +73,15 @@ class CompanionSession:
     def _handle(self, text: str, message_id: str | None) -> Reply:
         message_id = message_id or self.new_message_id()
         heard_at = self.clock()
-        turn = self.router.handle(text, message_id)
+        turn = self.router.handle(text, message_id)  # 여기서 예외면 아직 한 일이 없을 수 있어 기억하지 않음
         conv = self.router.conversation
+        try:
+            return self._answer(text, turn, conv, heard_at)
+        except Exception as e:  # noqa: BLE001 - router가 한 일(할 일 등록·알림)을 다시 하지 않게 답을 돌려줌
+            log.error("대화 기록·말벗 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+            return Reply(turn.reply or missed(), turn.handled_by or CHAT, conv.conversation_id, turn.action)
+
+    def _answer(self, text: str, turn, conv, heard_at: dt.datetime) -> Reply:
         self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=SENIOR,
                         text=text, at=heard_at)
         if turn.reply is not None:
@@ -86,14 +99,8 @@ class CompanionSession:
         return reply
 
     def flush(self) -> int:
-        """B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수 (긴급 알림 + 사용량 기록).
-
-        지금 대화의 안전 흐름은 말을 처리하는 동안 바뀌므로 세션 잠금 안에서 보낸다. 못 보낸 것이 없으면
-        B를 부르지 않아서 잠금을 거의 잡지 않는다. 앞 대화 흐름과 사용량 큐는 각자 잠금이 있어 밖에서 보낸다.
-        """
-        with self.lock:
-            left = self.router.safety.flush() if self.router.safety is not None else 0
-        return left + self.router.flush() + self.router.usage.flush()
+        """B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수. 세션 잠금을 잡지 않아서 B 장애 때도 말 처리를 막지 않는다."""
+        return self.router.flush()
 
     def _profile(self) -> UserProfile:
         found = self.users.profile(self.user_id) if self.users is not None else None

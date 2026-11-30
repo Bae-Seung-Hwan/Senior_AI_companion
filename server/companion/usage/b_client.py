@@ -11,10 +11,9 @@ import time
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from ..b_http import RETRY_DELAYS, VOICE_TIMEOUT, BClient, Unavailable
+from ..b_http import RETRY_DELAYS, RETRY_LATER, VOICE_TIMEOUT, BClient, Unavailable
 
 CHECK_TIMEOUT = 2.0  # 명세 6 "B 장애 시": 6-1이 2초(임시) 안에 답이 없으면 대화 허용
-RETRY_LATER = (408, 429)  # 4xx지만 잠깐의 거절 (시간 초과, 요청이 너무 많음)
 
 ALLOWED = "allowed"
 LIMITED = "limited"                 # allowed: false → 마무리
