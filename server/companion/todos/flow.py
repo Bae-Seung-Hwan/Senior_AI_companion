@@ -95,9 +95,11 @@ class TodoConversation:
         collected = False
         fixed = self._corrected(text, answer)
         if fixed is not None:
-            # "아니, 아침 여섯 시" → 시각만 바로잡은 것. 같은 말에 다른 할 일이 없으면 고친 모양으로 다시 확인
+            # "아니, 아침 여섯 시" → 시각만 바로잡은 것. 같은 말의 다른 할 일은 뒤에 줄 세우고 고친 모양으로 다시 확인.
+            # 다만 그 시각이 같은 말의 다른 할 일 것이면("네, 그리고 열한 시에 안과도") 바로잡기가 아니다
             collected = True
-            if self._collect(text, message_id, skip=self.current) == 0:
+            added = self._collect(text, message_id, skip=fixed, renamed=answer != YES)
+            if not any(_same_when(d, fixed) for d in added):
                 self.current = fixed
                 self.unclear_count = 0
                 return speech.confirm_question(fixed, self.today)
@@ -136,32 +138,36 @@ class TodoConversation:
             if (draft.time is not None and not says_am_pm(text)
                     and (parsed.hour % 12, parsed.minute) == (draft.time.hour % 12, draft.time.minute)):
                 return None
+            if draft.time is not None and not says_am_pm(text):
+                parsed = _keep_half_day(parsed, draft.time)
             return replace(draft, time=parsed, time_hint=None)
         changed_hint = draft.time is not None or parsed != draft.time_hint
         if parsed not in (None, UNKNOWN_TIME) and answer != YES and changed_hint:
             return replace(draft, time=None, time_hint=parsed)
         return None
 
-    def _collect(self, text: str, message_id: str | None, skip: TodoDraft | None = None) -> int:
-        """발화에서 할 일을 뽑아 대기열에 넣고, 넣은 개수를 돌려준다. 끝났거나 이미 기다리는 것은 뺀다.
+    def _collect(self, text: str, message_id: str | None, skip: TodoDraft | None = None,
+                 renamed: bool = False) -> list[TodoDraft]:
+        """발화에서 할 일을 뽑아 대기열에 넣고, 넣은 것을 돌려준다. 끝났거나 이미 기다리는 것은 뺀다.
 
-        skip: 시각을 바로잡는 말이면 추출기가 같은 할 일을 다시 뽑을 수 있어서, 같은 할 일로 보이는 것은 넣지 않는다.
+        skip: 바로잡은 할 일. 추출기가 같은 할 일을 다시 뽑을 수 있어서, 같은 할 일로 보이는 것은 넣지 않는다.
+        renamed: 제목이 달라도 종류·날짜·반복·고친 시각이 같으면 같은 할 일로 본다 (_same_todo).
         """
         try:
             drafts = self.extractor.extract(text, self.today, message_id=message_id, recent=tuple(self.recent))
         except ExtractionError:
-            return 0  # 할 일 제안만 건너뛰고 대화는 계속
+            return []  # 할 일 제안만 건너뛰고 대화는 계속
         waiting = {d.key for d in self.queue} | {self.current_origin_key}
         if self.current is not None:
             waiting.add(self.current.key)
-        added = 0
+        added = []
         for draft in drafts:
-            if skip is not None and _same_todo(draft, skip):
+            if skip is not None and _same_todo(draft, skip, renamed=renamed):
                 continue
             if draft.key not in self.settled and draft.key not in waiting:
                 waiting.add(draft.key)
                 self.queue.append(draft)
-                added += 1
+                added.append(draft)
         return added
 
     def _settle(self):
@@ -206,8 +212,36 @@ class TodoConversation:
         return speech.unavailable()
 
 
-def _same_todo(a: TodoDraft, b: TodoDraft) -> bool:
-    """시각을 빼고 같은 할 일로 보이는지. 추출기가 제목을 조금 다르게 뽑아도("혈압약" / "혈압약 먹기") 같은 것으로 본다."""
-    if a.title == b.title or a.title in b.title or b.title in a.title:
+def _same_todo(draft: TodoDraft, fixed: TodoDraft, *, renamed: bool) -> bool:
+    """바로잡는 말에서 뽑은 draft가 바로잡은 할 일(fixed)과 같은 것인지.
+
+    제목이 조금 달라도("혈압약" / "혈압약 먹기") 같은 것으로 본다. 제목이 아주 다르면 renamed일 때만("아니, 아침 여섯 시"를
+    추출기가 "약국"으로 뽑음) 종류·날짜·반복에 **고친 시각까지** 같아야 같은 것으로 본다. 같은 날의 다른 약속
+    ("아니 네 시야, 그리고 열한 시에 안과도")이 소리 없이 빠지지 않게.
+    """
+    if draft.title == fixed.title or draft.title in fixed.title or fixed.title in draft.title:
         return True
-    return a.kind == b.kind and a.date == b.date and a.repeat == b.repeat
+    return (renamed and (draft.kind, draft.date, draft.repeat) == (fixed.kind, fixed.date, fixed.repeat)
+            and _same_when(draft, fixed))
+
+
+def _same_when(a: TodoDraft, b: TodoDraft) -> bool:
+    return (a.time, a.time_hint) == (b.time, b.time_hint)
+
+
+_NEAR = 60  # 분
+
+
+def _keep_half_day(parsed: dt.time, before: dt.time) -> dt.time:
+    """오전·오후 없이 다른 시각으로 고쳤을 때, 원래 시각과 1시간 안쪽이면 원래 쪽(오전·오후)으로.
+
+    "오후 7시 혈압약"에 "아니 일곱 시 반" → 오후 7시 반 (오전 7시 반으로 읽으면 습관처럼 "네" 할 때 12시간 틀어짐).
+    "오후 3시 치과"에 "아홉 시"처럼 멀면 parse_time_answer의 규칙대로 둔다.
+    """
+    other = dt.time((parsed.hour + 12) % 24, parsed.minute)
+    return other if _gap(other, before) <= _NEAR < _gap(parsed, before) else parsed
+
+
+def _gap(a: dt.time, b: dt.time) -> int:
+    diff = abs((a.hour * 60 + a.minute) - (b.hour * 60 + b.minute))
+    return min(diff, 24 * 60 - diff)

@@ -343,5 +343,63 @@ class ThirdReviewTest(unittest.TestCase):
             self.assertEqual(len(api.bodies), 1)
 
 
+
+EYE = TodoDraft("appointment", "안과", "…", date=dt.date(2026, 11, 25), time=dt.time(11, 0))
+BANK_TALK = TodoDraft("appointment", "은행 상담", "…", date=dt.date(2026, 11, 25))
+DENTIST_3 = replace(DENTIST, time=dt.time(15, 0))
+
+
+class FourthReviewTest(unittest.TestCase):
+    """네 번째 코드 리뷰 (#72): 바로잡는 말의 다른 할 일이 사라짐, 물음표 붙은 "그래?"·"맞아?"."""
+
+    def test_시각을_바로잡는_말에_함께_말한_다른_할_일도_물음(self):
+        for other, question in ((EYE, "내일 오전 11시 안과, 등록해 드릴까요?"),
+                                (BANK_TALK, "은행 상담은 몇 시로 알려 드릴까요?")):
+            api = FakeApi()
+            c = conversation(FakeExtractor([DENTIST_3], [replace(DENTIST_3, time=dt.time(16, 0)), other]), api)
+            c.handle("…")
+            self.assertEqual(c.handle("아니 네 시야, 그리고 또 있어"), "내일 오후 4시 치과 예약, 등록해 드릴까요?")
+            reply = c.handle("네")
+            self.assertTrue(reply.startswith("내일 오후 4시 치과 예약, 등록해 두었어요."), reply)
+            self.assertIn(question, reply)  # 소리 없이 사라지지 않음
+            self.assertEqual(api.bodies[0]["time"], "16:00")
+
+    def test_다른_할_일만_있어도_시각은_바로잡음(self):
+        # 예전에는 같은 말에 다른 할 일이 있으면 바로잡지 않고 "아니"를 거절로 처리해 치과를 접었음
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3], [EYE]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("아니 네 시야, 열한 시에 안과도"), "내일 오후 4시 치과 예약, 등록해 드릴까요?")
+        self.assertIn("내일 오전 11시 안과", c.handle("네"))
+
+    def test_동의하며_말한_다른_할_일의_시각은_바로잡기가_아님(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3], [EYE]), api)
+        c.handle("…")
+        reply = c.handle("네, 그리고 내일 오전 열한 시 안과도 가야 돼")
+        self.assertEqual(reply, "내일 오후 3시 치과 예약, 등록해 두었어요. 내일 오전 11시 안과, 등록해 드릴까요?")
+        self.assertEqual(api.bodies[0]["time"], "15:00")
+
+    def test_물음표가_붙은_그래_맞아는_동의가_아님(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        for text in ("그래?", "그래요?", "맞아?", "맞아요?", "오후 일곱 시 맞아?", "좋아?", "정말 그렇게 해?", "뭐 해 줘?"):
+            api = FakeApi()
+            c = conversation(FakeExtractor([evening]), api)
+            c.handle("…")
+            self.assertEqual(c.handle(text), "내일 오후 7시 혈압약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.", text)
+            self.assertEqual(api.bodies, [], text)
+
+    def test_오전오후_없이_가까운_시각으로_고치면_오전오후_유지(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        cases = ((evening, "아니 일곱 시 반", "내일 오후 7시 반 혈압약"),
+                 (evening, "아니 여섯 시 반", "내일 오후 6시 반 혈압약"),
+                 (DENTIST_3, "아니 아홉 시", "내일 오전 9시 치과 예약"),  # 멀면 지금 규칙대로
+                 (evening, "아니 아침 일곱 시 반", "내일 오전 7시 반 혈압약"))  # 말했으면 그대로
+        for draft, text, expected in cases:
+            c = conversation(FakeExtractor([draft]))
+            c.handle("…")
+            self.assertEqual(c.handle(text), expected + ", 등록해 드릴까요?", text)
+
+
 if __name__ == "__main__":
     unittest.main()

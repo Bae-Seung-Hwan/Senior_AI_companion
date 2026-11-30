@@ -40,6 +40,13 @@ class YesNoTest(unittest.TestCase):
         for text in ("네?", "예?", "네네?", "등록해 줄래? 뭐라고?"):  # 대답 낱말뿐이거나 되묻는 낱말이 있으면 되묻기
             self.assertIsNone(parse_yes_no(text), text)
 
+    def test_물음표가_붙으면_부탁하는_말투만_동의(self):
+        for text in ("그래?", "그래요?", "맞아?", "맞아요?", "오후 일곱 시 맞아?", "좋아?", "정말 그렇게 해?", "뭐 해 줘?",
+                     "뭘 해 줘?"):
+            self.assertIsNone(parse_yes_no(text), text)
+        for text in ("그래", "맞아요", "좋아"):  # 물음표가 없으면 그대로 동의
+            self.assertEqual(parse_yes_no(text), YES, text)
+
     def test_아니_뭐라고는_되묻기(self):
         for text in ("아니 뭐라고요?", "아니 잘 안 들려"):
             self.assertIsNone(parse_yes_no(text), text)
