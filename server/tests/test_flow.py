@@ -124,7 +124,8 @@ class FlowTest(unittest.TestCase):
         c = conversation(ex, api)
         c.handle("…")
         self.assertEqual(c.handle("음..."), "내일 오후 3시 반 치과 예약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.")
-        self.assertIsNone(c.handle("손주가 왔어요"))  # 다른 이야기 → 일반 대화로
+        # 두 번째도 못 알아들으면 접고, 등록된 줄 아시지 않게 알려 드림
+        self.assertEqual(c.handle("손주가 왔어요"), "치과 예약은 등록하지 않았어요. 필요하시면 다시 말씀해 주세요.")
         self.assertEqual(ex.calls[-1], "손주가 왔어요")
         self.assertEqual(api.bodies, [])
 
@@ -208,7 +209,8 @@ class ReviewFixTest(unittest.TestCase):
         c = conversation(FakeExtractor([DENTIST], [], [BANK]))
         c.handle("…")
         c.handle("음...")
-        self.assertEqual(c.handle("모레 은행 가야 해"), "은행 가기는 몇 시로 알려 드릴까요?")
+        self.assertEqual(c.handle("모레 은행 가야 해"),
+                         "치과 예약은 등록하지 않았어요. 필요하시면 다시 말씀해 주세요. 은행 가기는 몇 시로 알려 드릴까요?")
 
     def test_거절한_뒤_그래도는_동의로_보지_않음(self):
         api = FakeApi()
@@ -399,6 +401,55 @@ class FourthReviewTest(unittest.TestCase):
             c = conversation(FakeExtractor([draft]))
             c.handle("…")
             self.assertEqual(c.handle(text), expected + ", 등록해 드릴까요?", text)
+
+
+
+class FifthReviewTest(unittest.TestCase):
+    """자체 코드 리뷰 (#72): 오전·오후 유지와 다른 할 일 시각, "아니, 일곱 시", 시각 든 거절, 시각 질문의 새 할 일."""
+
+    def test_오전오후를_바꾼_시각과_다른_할_일의_시각을_시곗바늘로_비교(self):
+        late = TodoDraft("medication", "수면제", "…", date=dt.date(2026, 11, 25), time=dt.time(22, 30))
+        api = FakeApi()
+        c = conversation(FakeExtractor([late], [EYE]), api)
+        c.handle("…")
+        reply = c.handle("네, 그리고 열한 시에 안과도")
+        self.assertEqual(reply, "내일 오후 10시 반 수면제, 등록해 두었어요. 내일 오전 11시 안과, 등록해 드릴까요?")
+        self.assertEqual(api.bodies[0]["time"], "22:30")
+
+    def test_아니_같은_숫자면_반대쪽으로_바로잡음(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        c = conversation(FakeExtractor([evening]))
+        c.handle("…")
+        self.assertEqual(c.handle("아니, 일곱 시"), "내일 오전 7시 혈압약, 등록해 드릴까요?")
+
+    def test_아니_같은_숫자인데_반대쪽이_드문_시각이면_그대로_다시_여쭘(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("아니, 세 시"), "내일 오후 3시 치과 예약, 등록해 드릴까요?")  # 새벽 3시로 바꾸지 않음
+        self.assertEqual(c.handle("네"), "내일 오후 3시 치과 예약, 등록해 두었어요.")
+
+    def test_시각이_든_분명한_거절은_거절(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("아니요, 네 시엔 다른 일 있어서 안 가요"), "알겠어요, 등록하지 않을게요.")
+        self.assertEqual(api.bodies, [])
+
+    def test_말고로_바로잡는_말은_거절이_아님(self):
+        c = conversation(FakeExtractor([DENTIST_3]))
+        c.handle("…")
+        self.assertEqual(c.handle("아니 오후 세 시 말고 오후 네 시"), "내일 오후 4시 치과 예약, 등록해 드릴까요?")
+
+    def test_시각을_묻는_질문에_함께_말한_할_일도_물음(self):
+        dentist = replace(DENTIST, time=None)
+        again = replace(DENTIST, time=dt.time(15, 0))  # 추출기가 지금 할 일을 시각과 함께 다시 뽑아도 하나만
+        api = FakeApi()
+        c = conversation(FakeExtractor([dentist], [again, BANK]), api)
+        self.assertEqual(c.handle("…"), "치과 예약은 몇 시로 알려 드릴까요?")
+        self.assertEqual(c.handle("세 시요, 그리고 모레 은행도 가야 해"), "내일 오후 3시 치과 예약, 등록해 드릴까요?")
+        self.assertEqual(c.handle("네"), "내일 오후 3시 치과 예약, 등록해 두었어요. 은행 가기는 몇 시로 알려 드릴까요?")
+        self.assertEqual(len(api.bodies), 1)
 
 
 if __name__ == "__main__":

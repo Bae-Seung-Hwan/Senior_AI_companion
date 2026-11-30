@@ -18,13 +18,16 @@ UNKNOWN_TIME = "unknown"
 _NO_PHRASES = ("아니", "아뇨", "안 해", "안해", "안 할", "안할", "안 돼", "안돼", "하지 마", "하지마",
                "지 마", "지마", "말아", "말고", "됐어", "됐습니다", "됐다", "됐고", "싫어", "싫다", "필요 없", "필요없",
                "괜찮아", "괜찮습니다", "그만", "나중에", "취소")
-_YES_PATTERNS = re.compile(
-    r"그래(?!도)|좋아|좋습니다|좋지|등록해|해 ?줘|해 ?주|해 ?줄래|부탁|그렇게|맞아|맞습니다|알려 ?줘|알려 ?주|알려 ?줄래|그럼요"
-)
-# 물음표가 붙어도 동의로 보는 부탁하는 말투 ("등록해 줄래?"). "그래?", "맞아?"는 되묻는 말이라 넣지 않는다
-_REQUEST_PATTERNS = re.compile(r"등록해|해 ?줘|해 ?주|해 ?줄래|알려 ?줘|알려 ?주|알려 ?줄래|부탁")
-# "뭐 해 줘?"처럼 물음표와 함께 쓰면 되묻는 말
-_WHAT = re.compile(r"(?:^|\s)(?:뭐|뭘|뭔)")
+# 부탁하는 말투. 물음표가 붙어도 동의로 본다 ("등록해 줄래?"). "그래?", "맞아?"는 되묻는 말이라 넣지 않는다
+_REQUEST = r"등록해|해 ?줘|해 ?주|해 ?줄래|알려 ?줘|알려 ?주|알려 ?줄래|부탁"
+_REQUEST_PATTERNS = re.compile(_REQUEST)
+_YES_PATTERNS = re.compile(r"그래(?!도)|좋아|좋습니다|좋지|그렇게|맞아|맞습니다|그럼요|" + _REQUEST)
+# 물음표와 함께 쓰면 부탁이 아니라 되묻는 말 ("뭐 해 줘?", "왜 등록해?", "언제 알려 줘?")
+_QUESTION_WORDS = re.compile(r"(?:^|\s)(?:뭐|뭘|뭔|왜|누가|누구|언제|어디|어떻게|무슨|몇)")
+# 시각이 들어 있어도 바로잡기가 아니라 분명한 거절 ("아니요, 세 시엔 다른 일 있어서 안 가요").
+# "아니"·"말고"는 "아니 네 시야", "세 시 말고 네 시"처럼 바로잡을 때도 써서 넣지 않는다
+_REFUSALS = ("안 해", "안해", "안 할", "안할", "안 돼", "안돼", "하지 마", "하지마", "됐어", "됐습니다", "싫어", "싫다",
+             "필요 없", "필요없", "괜찮아", "괜찮습니다", "그만", "취소", "안 가", "안가", "못 가", "못가")
 # "네네", "예예", "응응"처럼 겹쳐 말해도 동의
 _YES_FIRST_WORD = re.compile(r"(?:네|예|응|어|넹|넵|그럼)+")
 # 거절이 아닌 "말고"·"지 마" ("잊지 말고 꼭 알려 줘"). 거절 표현을 찾기 전에 지운다
@@ -54,7 +57,15 @@ def is_asking_back(text: str) -> bool:
     if "?" not in text and "？" not in text:
         return False
     t = _normalize(text)
-    return not _REQUEST_PATTERNS.search(t) or bool(_WHAT.search(t))
+    return not _REQUEST_PATTERNS.search(t) or bool(_QUESTION_WORDS.search(t))
+
+
+def refuses(text: str) -> bool:
+    """시각을 말했어도 바로잡기가 아니라 분명히 거절하는 말인지."""
+    t = _normalize(text)
+    for phrase in _NOT_REFUSAL:
+        t = t.replace(phrase, " ")
+    return any(p in t for p in _REFUSALS)
 
 
 def parse_yes_no(text: str) -> str | None:
@@ -86,6 +97,8 @@ _TIME_RE = re.compile(
     rf"(?P<period>오전|오후|아침|낮|점심|저녁|밤|새벽)?\s*"
     rf"(?P<hour>\d{{1,2}}|{_HOUR})\s*시(?!간)"  # "두 시간"은 시각이 아님
     rf"(?:\s*(?P<half>반)|\s*(?P<minute>\d{{1,2}}|[가-힣]{{1,5}})\s*분)?"
+    # 시각 뒤에는 끝·띄어쓰기·조사만 온다. "네, 시키는 대로"의 "네 시", "시작", "시장"은 시각이 아님
+    rf"(?=$|[^가-힣]|[에엔요야예이쯤경무로으까부정가는도면라랑하니지인거말께전후])"
 )
 
 _NATIVE_TENS = {"열": 10, "스물": 20, "서른": 30, "마흔": 40, "쉰": 50}
@@ -136,6 +149,20 @@ def _minute_number(s: str) -> int | None:
     return value
 
 
+def instead_part(text: str) -> str:
+    """"세 시 말고 네 시"처럼 "말고" 뒤에 시각이 있으면 그 뒤만. 아니면 그대로."""
+    if "말고" in text:
+        tail = text.rsplit("말고", 1)[1]
+        if _TIME_RE.search(_normalize(tail)):
+            return tail
+    return text
+
+
+def time_mentions(text: str) -> int:
+    """말에 든 시각의 수 ("일곱 시 말고 여덟 시" → 2)."""
+    return len(_TIME_RE.findall(_normalize(text)))
+
+
 def says_am_pm(text: str) -> bool:
     """시각에 오전·오후(아침·저녁·밤 같은 때 낱말 포함)를 붙여 말했는지. "일곱 시"만 말하면 False."""
     m = _TIME_RE.search(_normalize(text))
@@ -163,6 +190,8 @@ def parse_time_answer(text: str) -> dt.time | str | None:
             return None
         if hour == 24:
             hour = 0
+        elif period == "밤" and 1 <= hour <= 5:
+            pass  # "밤 두 시"는 새벽 2시
         elif period in ("오후", "저녁", "밤") and hour < 12:
             hour += 12
         elif period in ("오전", "아침", "새벽", "밤") and hour == 12:  # 밤 12시 = 자정

@@ -22,7 +22,17 @@ from . import speech
 from .b_client import CREATED, DUPLICATE, REJECTED, REPLAYED, USER_NOT_FOUND, TodoApi
 from .extract import ExtractionError
 from .models import KST, TodoDraft
-from .parse import NO, UNKNOWN_TIME, YES, parse_time_answer, parse_yes_no, says_am_pm
+from .parse import (
+    NO,
+    UNKNOWN_TIME,
+    YES,
+    instead_part,
+    parse_time_answer,
+    parse_yes_no,
+    refuses,
+    says_am_pm,
+    time_mentions,
+)
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +77,7 @@ class TodoConversation:
             if self.stage == CONFIRM:
                 return self._on_confirm_answer(text, message_id)
             if self.stage == ASK_TIME:
-                return self._on_time_answer(text)
+                return self._on_time_answer(text, message_id)
             return self._on_utterance(text, message_id)
         finally:
             self.recent.append(text)
@@ -78,7 +88,7 @@ class TodoConversation:
         self._collect(text, message_id)
         return self._next()
 
-    def _on_time_answer(self, text: str) -> str:
+    def _on_time_answer(self, text: str, message_id: str | None) -> str:
         answer = parse_time_answer(text)
         draft = self.current
         if isinstance(answer, dt.time):
@@ -88,18 +98,20 @@ class TodoConversation:
         # 몰라요·못 알아들음 → 한 번만 물었으니 시각 없이 확인으로 넘어감 (B는 알림 없이 저장)
         self.current = draft
         self.stage = CONFIRM
+        # "세 시요, 그리고 모레 은행도" → 함께 말한 할 일은 뒤에 줄 세움 (같은 할 일을 다시 뽑은 것은 빼고)
+        self._collect(text, message_id, skip=draft)
         return speech.confirm_question(draft, self.today)
 
     def _on_confirm_answer(self, text: str, message_id: str | None) -> str | None:
         answer = parse_yes_no(text)
         collected = False
-        fixed = self._corrected(text, answer)
+        fixed = None if refuses(text) else self._corrected(text, answer)
         if fixed is not None:
             # "아니, 아침 여섯 시" → 시각만 바로잡은 것. 같은 말의 다른 할 일은 뒤에 줄 세우고 고친 모양으로 다시 확인.
             # 다만 그 시각이 같은 말의 다른 할 일 것이면("네, 그리고 열한 시에 안과도") 바로잡기가 아니다
             collected = True
             added = self._collect(text, message_id, skip=fixed, renamed=answer != YES)
-            if not any(_same_when(d, fixed) for d in added):
+            if not any(_same_clock(d, fixed) for d in added):
                 self.current = fixed
                 self.unclear_count = 0
                 return speech.confirm_question(fixed, self.today)
@@ -117,8 +129,10 @@ class TodoConversation:
         if self.unclear_count == 0:
             self.unclear_count = 1
             return speech.ask_again(self.current, self.today)
-        # 두 번 알아듣지 못하면 이 할 일은 등록하지 않고 접는다 (끝난 것으로 치지 않음)
-        return self._next()
+        # 두 번 알아듣지 못하면 이 할 일은 등록하지 않고 접는다 (끝난 것으로 치지 않음). 등록된 줄 아시지 않게 알림
+        gave_up = speech.not_registered(self.current)
+        nxt = self._next()
+        return f"{gave_up} {nxt}" if nxt else gave_up
 
     # --- 도우미 ---
 
@@ -128,18 +142,21 @@ class TodoConversation:
         1~6시를 오후로 읽는 규칙은 여기서 바로잡을 수 있어야 안전하다 ("아니, 아침 여섯 시").
         "네, 저녁 혈압약 맞아요"처럼 제목에 든 때 낱말을 정정으로 보지 않으려고, 동의했으면 정확한 시각만 본다.
         """
+        text = instead_part(text)  # "세 시 말고 네 시" → 바꾸려는 시각은 "말고" 뒤
         parsed = parse_time_answer(text)
         draft = self.current
         if isinstance(parsed, dt.time):
+            if draft.time is not None and not says_am_pm(text):
+                if answer == NO and _same_clock_time(parsed, draft.time) and time_mentions(text) == 1:
+                    # "아니, 일곱 시"(오후 7시 할 일) → 같은 숫자의 다른 쪽(오전 7시). 그런 시각이 드문 쪽이면
+                    # ("아니, 세 시"를 새벽 3시로) 바꾸지 않고 그대로 다시 여쭌다. 거절로 접지 않는다
+                    other = _other_half(draft.time)
+                    return replace(draft, time=other, time_hint=None) if _DAYTIME[0] <= other.hour <= _DAYTIME[1] else draft
+                # "네, 일곱 시요"(오후 7시 할 일)처럼 오전·오후 없이 말하면 원래 시각에 가까운 쪽으로 읽는다.
+                # 그대로 읽으면 7~12시는 오전이 되어 복약 시각이 12시간 틀어진다. 같은 시각이 되면 정정이 아니다
+                parsed = _keep_half_day(parsed, draft.time)
             if parsed == draft.time:
                 return None
-            # "네, 일곱 시요"(오후 7시 할 일)처럼 오전·오후 없이 같은 시각을 말하면 다시 말해 준 것이지 정정이 아니다.
-            # 그대로 읽으면 7~12시는 오전이 되어 복약 시각이 12시간 틀어진다
-            if (draft.time is not None and not says_am_pm(text)
-                    and (parsed.hour % 12, parsed.minute) == (draft.time.hour % 12, draft.time.minute)):
-                return None
-            if draft.time is not None and not says_am_pm(text):
-                parsed = _keep_half_day(parsed, draft.time)
             return replace(draft, time=parsed, time_hint=None)
         changed_hint = draft.time is not None or parsed != draft.time_hint
         if parsed not in (None, UNKNOWN_TIME) and answer != YES and changed_hint:
@@ -222,14 +239,27 @@ def _same_todo(draft: TodoDraft, fixed: TodoDraft, *, renamed: bool) -> bool:
     if draft.title == fixed.title or draft.title in fixed.title or fixed.title in draft.title:
         return True
     return (renamed and (draft.kind, draft.date, draft.repeat) == (fixed.kind, fixed.date, fixed.repeat)
-            and _same_when(draft, fixed))
+            and _same_clock(draft, fixed))
 
 
-def _same_when(a: TodoDraft, b: TodoDraft) -> bool:
+def _same_clock(a: TodoDraft, b: TodoDraft) -> bool:
+    """같은 때를 말한 것인지. 시각은 시곗바늘로 비교한다: 바로잡은 시각은 _keep_half_day로 오전·오후가 바뀌었을 수
+    있어서 ("오후 10시 반" 할 일에 "열한 시" → 23시), 추출기가 뽑은 다른 할 일의 11시와도 같은 것으로 본다."""
+    if a.time is not None and b.time is not None:
+        return _same_clock_time(a.time, b.time)
     return (a.time, a.time_hint) == (b.time, b.time_hint)
 
 
+def _same_clock_time(a: dt.time, b: dt.time) -> bool:
+    return (a.hour % 12, a.minute) == (b.hour % 12, b.minute)
+
+
+def _other_half(t: dt.time) -> dt.time:
+    return dt.time((t.hour + 12) % 24, t.minute)
+
+
 _NEAR = 60  # 분
+_DAYTIME = (6, 21)  # "아니, 일곱 시"를 반대쪽으로 바꿀 때 그쪽 시각이 이 안이면 바꾼다 (시)
 
 
 def _keep_half_day(parsed: dt.time, before: dt.time) -> dt.time:
@@ -238,7 +268,7 @@ def _keep_half_day(parsed: dt.time, before: dt.time) -> dt.time:
     "오후 7시 혈압약"에 "아니 일곱 시 반" → 오후 7시 반 (오전 7시 반으로 읽으면 습관처럼 "네" 할 때 12시간 틀어짐).
     "오후 3시 치과"에 "아홉 시"처럼 멀면 parse_time_answer의 규칙대로 둔다.
     """
-    other = dt.time((parsed.hour + 12) % 24, parsed.minute)
+    other = _other_half(parsed)
     return other if _gap(other, before) <= _NEAR < _gap(parsed, before) else parsed
 
 
