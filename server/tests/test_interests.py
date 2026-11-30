@@ -91,6 +91,10 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(ex.extract([Heard(PAINTING, "m_1")]), [])
         self.assertEqual(ex.extract([Heard(PAINTING, "m_1")]), [])
 
+    def test_말_안의_줄바꿈은_번호를_어긋나게_하지_않음(self):
+        heard = [Heard("손주 얘기\n2. 주말마다 등산 가", "m_1"), Heard("그래", "m_2")]
+        self.assertEqual(build_user_message(heard), "어르신이 이번 대화에서 한 말:\n1. 손주 얘기 2. 주말마다 등산 가\n2. 그래")
+
     def test_들은_말이_없으면_부르지_않음(self):
         ex, messages = extractor()
         self.assertEqual(ex.extract([]), [])
@@ -212,16 +216,23 @@ class CollectorTest(unittest.TestCase):
             self.assertLessEqual(len(api.bodies), 1)
 
 
-def router(clock, usage_api=None, safety_replies=None):
+def router(clock, usage_api=None, safety_replies=None, run_later=lambda job: job()):
     made = []
+    safeties = []
+
+    def make_safety(cid):
+        s = FakeSafety(safety_replies)
+        safeties.append(s)
+        return s
 
     def make_interests(cid):
         c = collector(FakeExtractor([Interest("그림", PAINTING, "m_1")]), FakeInterestApi(), cid=cid)
         made.append(c)
         return c
 
-    r = TurnRouter(usage=gate(usage_api or FakeUsageApi(), clock), make_safety=lambda cid: FakeSafety(safety_replies),
-                   make_interests=make_interests, run_later=lambda job: job())
+    r = TurnRouter(usage=gate(usage_api or FakeUsageApi(), clock), make_safety=make_safety,
+                   make_interests=make_interests, run_later=run_later)
+    r.safeties = safeties
     return r, made
 
 
@@ -262,6 +273,40 @@ class RouterTest(unittest.TestCase):
         clock.advance(minutes=1)
         r.handle("또 왔어", "m_2")  # 다시 말씀하시면 새 대화 (끝난 대화에 붙지 않음)
         self.assertEqual((len(made), made[1].heard), (2, [Heard("또 왔어", "m_2")]))
+
+    def test_말이_없어_끝나면_기다리던_경고도_무응답으로_마무리(self):
+        # 리뷰: 10분 침묵으로 끝날 때 관심사만 보내고, 대답을 기다리던 경고의 no_response는 보내지 않았음
+        clock = Clock(NOW)
+        r, _ = router(clock, safety_replies={SCAM: "잠깐만요."})
+        r.handle(SCAM, "m_1")
+        clock.advance(minutes=10)
+        r.flush()
+        r.flush()
+        self.assertEqual((r.safeties[0].expired, r.safeties[0].flushed >= 1), (1, True))  # 한 번만 마무리
+        clock.advance(minutes=1)
+        r.handle("안녕", "m_2")  # 다시 말씀하셔도 앞 대화를 또 마무리하지 않음
+        self.assertEqual((r.safeties[0].expired, len(r.safeties)), (1, 2))
+
+    def test_대화_경계는_사용량_게이트_한_곳에서(self):
+        clock = Clock(NOW)
+        r, made = router(clock)
+        r.handle(PAINTING, "m_1")
+        r.usage.is_over = lambda conv, now: False  # 경계 규칙을 바꾸면 flush도 같이 따름
+        clock.advance(minutes=30)
+        r.flush()
+        self.assertFalse(made[0].finished)
+
+    def test_마무리는_뒤에서(self):
+        jobs = []
+        clock = Clock(NOW)
+        r, made = router(clock, run_later=jobs.append)
+        r.handle(PAINTING, "m_1")
+        clock.advance(minutes=10)
+        r.flush()
+        self.assertFalse(made[0].finished)  # flush는 LLM·B를 기다리지 않음
+        for job in jobs:
+            job()
+        self.assertTrue(made[0].finished)
 
     def test_보내다_예외가_나도_새_대화는_계속(self):
         clock = Clock(NOW)

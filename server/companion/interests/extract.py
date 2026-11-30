@@ -85,7 +85,8 @@ class ExtractionError(Exception):
 
 def build_user_message(heard: list[Heard] | tuple[Heard, ...]) -> str:
     lines = ["어르신이 이번 대화에서 한 말:"]
-    lines.extend(f"{i}. {h.text}" for i, h in enumerate(heard, 1))
+    # 한 말 안의 줄바꿈은 띄어쓰기로: "…\n2. …"가 다른 번호의 말처럼 보여 번호가 어긋나지 않게
+    lines.extend(f"{i}. {' '.join(h.text.split())}" for i, h in enumerate(heard, 1))
     return "\n".join(lines)
 
 
