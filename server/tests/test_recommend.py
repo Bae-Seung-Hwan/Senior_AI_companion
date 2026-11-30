@@ -1,9 +1,11 @@
 import datetime as dt
 import json
+import tempfile
 import threading
 import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 from companion.api_server import Sessions, make_handler
@@ -57,6 +59,7 @@ class MeetupTest(unittest.TestCase):
 
     def test_소리_내어_읽을_값이_이상하면_쓰지_않음(self):
         for bad in ({**POOL, "starts_at": "내일"}, {**POOL, "place_name": " "}, {**POOL, "meetup_id": "m_16"},
+                    {**POOL, "meetup_id": "mt_16\n"},
                     {**POOL, "joined_count": 6}, {**POOL, "capacity": True}, {**POOL, "title": None}, "mt_16"):
             self.assertIsNone(meetup(bad), bad)
 
@@ -71,6 +74,8 @@ class MeetupTest(unittest.TestCase):
         for text in ("무릎 치료에 좋아요.", "통증이 줄어들 거예요.", "관절이 좋아져요.", "건강해지실 거예요."):
             self.assertTrue(speech.health_claims(text), text)
         self.assertEqual(speech.health_claims("물속에서 천천히 걷는 활동이에요. 한번 해 보시는 건 어떠세요?"), [])
+        # 기분이 좋아지는 말은 건강 효과가 아님 (리뷰: 기분 추천이 모두 빠졌음)
+        self.assertEqual(speech.health_claims("노래교실에 가 보시면 기분이 좋아지실 거예요. 이게 낫겠어요."), [])
 
 
 class MeetupApiTest(unittest.TestCase):
@@ -265,10 +270,31 @@ class RecommenderTest(unittest.TestCase):
         self.assertEqual(r.recommend()[0].activity, "노래교실")
         self.assertEqual(len(ideas.calls), 2)
 
-    def test_지난_모임은_붙이지_않음(self):
-        past = {**POOL, "starts_at": "2026-11-30T10:00:00+09:00"}
-        recs = recommender(FakeIdeas([IDEA_POOL]), FakeMeetups({"수중 걷기": [past]})).recommend()
-        self.assertIsNone(recs[0].meetup)
+    def test_이미_시작한_모임은_붙이지_않음(self):
+        # 리뷰: 날짜만 비교해서 오늘 아침에 끝난 모임도 "있대요"라고 읽었음 (지금은 오전 10시)
+        for starts_at in ("2026-11-30T10:00:00+09:00", "2026-12-01T09:00:00+09:00", "2026-12-01T10:00:00+09:00"):
+            started = {**POOL, "starts_at": starts_at}
+            recs = recommender(FakeIdeas([IDEA_POOL]), FakeMeetups({"수중 걷기": [started]})).recommend()
+            self.assertIsNone(recs[0].meetup, starts_at)
+        later = {**POOL, "starts_at": "2026-12-01T15:00:00+09:00"}
+        recs = recommender(FakeIdeas([IDEA_POOL]), FakeMeetups({"수중 걷기": [later]})).recommend()
+        self.assertTrue(recs[0].meetup_say.startswith("오늘 오후 3시에"))
+
+    def test_활동_이름과_모임_검색어도_검사(self):
+        # 리뷰: say만 검사해서 "관절 체조"가 카드에 보이고, "무릎 걷기"가 B 쿼리(접근 기록)에 들어갈 수 있었음
+        joint = Idea("관절 체조", "health", "천천히 몸을 푸는 체조예요.", "체조")
+        knee_query = Idea("물속 걷기", "health", "물속에서 천천히 걷는 활동이에요.", "무릎 걷기")
+        meetups = FakeMeetups()
+        with self.assertLogs("companion.recommend.engine", "WARNING"):
+            recs = recommender(FakeIdeas([joint, knee_query]), meetups).recommend()
+        self.assertEqual([(x.activity, x.meetup) for x in recs], [("물속 걷기", None)])
+        self.assertEqual(meetups.calls, [(None, 3)])  # "무릎 걷기"로는 묻지 않음
+
+    def test_모임_검색어와_같은_취미를_두_번_권하지_않음(self):
+        baduk = Idea("바둑 두기", "hobby", "바둑 한 판 어떠세요?", "바둑")
+        meetups = FakeMeetups({None: [BADUK, CALLIGRAPHY]})  # "바둑"으로 찾으면 없고, 관심사로는 바둑 모임이 옴
+        recs = recommender(FakeIdeas([baduk]), meetups).recommend()
+        self.assertEqual([x.activity for x in recs], ["바둑 두기", "서예"])
 
 
 class StoreTest(unittest.TestCase):
@@ -280,6 +306,15 @@ class StoreTest(unittest.TestCase):
             log.record(conversation_id=f"c_{days}", started_at=at, speaker=AI, text="네", at=at)
         self.assertEqual(log.recent_senior(TODAY, days=3), [(TODAY - dt.timedelta(days=2), "그저께"), (TODAY, "오늘")])
         self.assertEqual(log.recent_senior(TODAY, days=3, limit=1), [(TODAY, "오늘")])
+
+    def test_지난_날짜는_파일에서_읽기만_하고_남기지_않음(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            writer = ConversationLog("u_123", Path(tmp))
+            yesterday = NOW - dt.timedelta(days=1)
+            writer.record(conversation_id="c_1", started_at=yesterday, speaker=SENIOR, text="어제 한 말", at=yesterday)
+            reader = ConversationLog("u_123", Path(tmp))
+            self.assertEqual(reader.recent_senior(TODAY, days=2), [(TODAY - dt.timedelta(days=1), "어제 한 말")])
+            self.assertNotIn(TODAY - dt.timedelta(days=1), reader._days)  # 원문을 메모리에 쌓지 않음
 
 
 class ApiTest(unittest.TestCase):

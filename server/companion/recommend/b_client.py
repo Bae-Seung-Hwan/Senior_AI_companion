@@ -25,7 +25,7 @@ FOUND = "found"                    # 200 (모임이 없어도 found, empty_reaso
 USER_NOT_FOUND = "user_not_found"  # 404 → 추천하지 않음
 UNAVAILABLE = "unavailable"        # 실패·시간 초과·그 밖의 거절 → 모임 없이 활동만
 
-_MEETUP_ID = re.compile(r"^mt_[A-Za-z0-9_-]{1,64}$")
+_MEETUP_ID = re.compile(r"mt_[A-Za-z0-9_-]{1,64}")  # fullmatch로 검사 (끝의 줄바꿈을 받지 않게)
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,7 @@ class Meetup:
         if not isinstance(raw, dict):
             return None
         texts = [raw.get(k) for k in ("meetup_id", "title", "hobby", "place_name", "region_name")]
-        if not all(isinstance(t, str) and t.strip() for t in texts) or not _MEETUP_ID.match(raw["meetup_id"]):
+        if not all(isinstance(t, str) and t.strip() for t in texts) or not _MEETUP_ID.fullmatch(raw["meetup_id"]):
             return None
         starts_at = parse_aware(raw.get("starts_at"))
         capacity, joined = raw.get("capacity"), raw.get("joined_count")

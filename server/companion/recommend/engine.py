@@ -16,7 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..chat.guard import banned_words
 from ..clock import KST
@@ -69,40 +69,45 @@ class Recommender:
 
     def recommend(self, weather: str | None = None) -> list[Recommendation]:
         with self._lock:  # 같은 분의 추천을 동시에 만들지 않음 (LLM을 두 번 부르지 않게)
-            today = self.clock().astimezone(KST).date()
+            now = self.clock().astimezone(KST)
             try:
-                recs = self._build(today, weather)
+                recs = self._build(now, weather)
             except _NoUser:
                 log.error("추천: 사용자 없음 (%s)", self.user_id)
                 return []
             if not self._noticed:
                 for i, rec in enumerate(recs):
                     if rec.meetup is not None:
-                        recs[i] = Recommendation(rec.activity, rec.kind, rec.say, rec.meetup, rec.meetup_say,
-                                                 speech.MONEY_NOTICE)
+                        recs[i] = replace(rec, notice=speech.MONEY_NOTICE)
                         self._noticed = True
                         break
             return recs
 
-    def _build(self, today: dt.date, weather: str | None) -> list[Recommendation]:
+    def _build(self, now: dt.datetime, weather: str | None) -> list[Recommendation]:
+        today = now.date()
         recs: list[Recommendation] = []
         used: set[str] = set()
+        activities: set[str] = set()  # 이미 권한 활동과 찾아본 모임 취미 (같은 취미를 두 번 권하지 않게)
         b_ok = True
         for idea in self._ideas(today, weather):
-            problems = banned_words(idea.say) + speech.health_claims(idea.say)
+            # 화면에 보이고 읽히는 활동 이름과 말 모두 검사한다 (활동 이름도 "관절 체조"처럼 몸을 짚을 수 있음)
+            problems = [w for text in (idea.activity, idea.say) for w in banned_words(text) + speech.health_claims(text)]
             if problems:
                 # 걸린 낱말도 몸 상태("무릎")라 남기지 않고 개수만
                 log.warning("추천 문장에 쓰지 않는 말이 %d개 있어 뺌", len(problems))
                 continue
+            hobby = idea.meetup_hobby
+            if hobby and (banned_words(hobby) or speech.health_claims(hobby)):
+                hobby = None  # 모임 검색 쿼리는 B 접근 기록에 남을 수 있어서 몸 상태가 섞이면 보내지 않음 (명세 5)
+            activities.update(a for a in (idea.activity, hobby) if a)
             meetup = None
-            if idea.meetup_hobby and b_ok:
-                found, b_ok = self._find(today, hobby=idea.meetup_hobby, used=used, limit=1)
+            if hobby and b_ok:
+                found, b_ok = self._find(now, hobby=hobby, used=used, limit=1)
                 meetup = found[0] if found else None
             recs.append(self._with_meetup(Recommendation(idea.activity, idea.kind, idea.say), meetup, today))
         if len(recs) < MAX_RECOMMENDATIONS and b_ok:
             # 대화에서 나온 활동이 모자라면 저장된 관심사에 맞는 모임으로 채운다
-            activities = {r.activity for r in recs}
-            found, _ = self._find(today, hobby=None, used=used, limit=MAX_RECOMMENDATIONS)
+            found, _ = self._find(now, hobby=None, used=used, limit=MAX_RECOMMENDATIONS)
             for m in found:
                 if len(recs) == MAX_RECOMMENDATIONS:
                     break
@@ -123,14 +128,15 @@ class Recommender:
         self._cached = (key, ideas)
         return ideas
 
-    def _find(self, today: dt.date, *, hobby: str | None, used: set[str], limit: int) -> tuple[list[Meetup], bool]:
+    def _find(self, now: dt.datetime, *, hobby: str | None, used: set[str], limit: int) -> tuple[list[Meetup], bool]:
         """(아직 쓰지 않은 모임, B가 답했는지). B가 안 되면 이번 추천에서는 더 묻지 않는다 (2초씩 더 기다리지 않게)."""
         result = self.meetups.recommendations(self.user_id, hobby=hobby, limit=limit)
         if result.status == USER_NOT_FOUND:
             raise _NoUser
         if result.status != FOUND:
             return [], False
-        fresh = [m for m in result.meetups if m.meetup_id not in used and m.starts_at.astimezone(KST).date() >= today]
+        # B도 1시간 뒤부터 주지만(명세 5), 이미 시작한 모임을 "있대요"라고 읽지 않게 A도 지금 시각과 견준다
+        fresh = [m for m in result.meetups if m.meetup_id not in used and m.starts_at > now]
         used.update(m.meetup_id for m in fresh[:limit])
         return fresh[:limit], True
 
@@ -138,4 +144,4 @@ class Recommender:
     def _with_meetup(rec: Recommendation, meetup: Meetup | None, today: dt.date) -> Recommendation:
         if meetup is None:
             return rec
-        return Recommendation(rec.activity, rec.kind, rec.say, meetup, speech.meetup_line(meetup, today))
+        return replace(rec, meetup=meetup, meetup_say=speech.meetup_line(meetup, today))

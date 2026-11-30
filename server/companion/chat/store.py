@@ -89,17 +89,34 @@ class ConversationLog:
         return lines[-limit:] if limit else []
 
     def recent_senior(self, today: dt.date, days: int = 3, limit: int = 60) -> list[tuple[dt.date, str]]:
-        """오늘까지 며칠 동안 어르신이 한 말 (날짜, 말). 오래된 것부터, 최근 limit개 (추천 #33의 입력)."""
+        """오늘까지 며칠 동안 어르신이 한 말 (날짜, 말). 오래된 것부터, 최근 limit개 (추천 #33의 입력).
+
+        지난 날짜는 이미 읽어 둔 것이 아니면 파일에서 읽기만 하고 메모리에 남기지 않는다 (원문이 쌓이지 않게).
+        """
         lines: list[tuple[dt.date, str]] = []
         with self.lock:
             for back in range(days - 1, -1, -1):
                 day = today - dt.timedelta(days=back)
                 try:
-                    conversations = self._day(day)["conversations"]
+                    data = self._days.get(day) or (self._day(day) if day == today else self._load_readonly(day))
+                    conversations = data["conversations"]
                 except _Unreadable:
                     continue  # 그날만 건너뜀
                 lines.extend((day, t["text"]) for c in conversations for t in c["turns"] if t.get("speaker") == SENIOR)
         return lines[-limit:] if limit else []
+
+    def _load_readonly(self, day: dt.date) -> dict:
+        """파일을 읽기만 한다. 깨진 파일을 옮기지 않는다 (_load는 기록할 때를 위해 옮김)."""
+        path = self.path(day)
+        if path is None or not path.exists():
+            return {"conversations": []}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise _Unreadable from e
+        if not isinstance(data, dict) or not isinstance(data.get("conversations"), list):
+            raise _Unreadable
+        return data
 
     def path(self, day: dt.date) -> Path | None:
         return self.out_dir / f"{self.user_id}_{day.isoformat()}.json" if self.out_dir else None
