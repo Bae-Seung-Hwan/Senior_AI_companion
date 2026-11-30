@@ -88,6 +88,19 @@ class ConversationLog:
                      for t in c["turns"]]
         return lines[-limit:] if limit else []
 
+    def recent_senior(self, today: dt.date, days: int = 3, limit: int = 60) -> list[tuple[dt.date, str]]:
+        """오늘까지 며칠 동안 어르신이 한 말 (날짜, 말). 오래된 것부터, 최근 limit개 (추천 #33의 입력)."""
+        lines: list[tuple[dt.date, str]] = []
+        with self.lock:
+            for back in range(days - 1, -1, -1):
+                day = today - dt.timedelta(days=back)
+                try:
+                    conversations = self._day(day)["conversations"]
+                except _Unreadable:
+                    continue  # 그날만 건너뜀
+                lines.extend((day, t["text"]) for c in conversations for t in c["turns"] if t.get("speaker") == SENIOR)
+        return lines[-limit:] if limit else []
+
     def path(self, day: dt.date) -> Path | None:
         return self.out_dir / f"{self.user_id}_{day.isoformat()}.json" if self.out_dir else None
 

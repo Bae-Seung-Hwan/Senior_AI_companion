@@ -256,13 +256,14 @@ B mock(`tools/mocks/user_mock.py --free-limit 2`, PR #69)에 실제 HTTP로 붙�
 python tools/mocks/user_mock.py     # 명세 6·7 (8042)
 python tools/mocks/todo_mock.py     # 명세 1 (8045)
 python tools/mocks/alert_mock.py    # 명세 4 (8049)
-python tools/mocks/meetup_mock.py   # 명세 2 관심사 (8057)
+python tools/mocks/meetup_mock.py   # 명세 2 관심사·5 모임 목록 (8057)
 cd server
 python -m companion.chat.demo                        # 터미널에서 글자로
 python -m companion.api_server                       # http://127.0.0.1:8040
 curl -X POST http://127.0.0.1:8040/conversation/turns -H "Content-Type: application/json" \
      -d '{"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}'
 # → {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
+curl "http://127.0.0.1:8040/recommendations?user_id=u_123"   # 오늘의 추천 (#33, 아래)
 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
@@ -300,3 +301,41 @@ python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # �
 
 - 명세 2 "회의에서 정할 것" 그대로 (어르신에게 먼저 물을지, 예전에 하던 취미를 넣을지 등). 지금은 예전 취미를 넣지 않습니다
 - AI의 말 없이 어르신의 말만 보냅니다. "그림 좋아하세요?" → "응"처럼 대답만 한 경우는 못 뽑습니다. 필요하면 AI의 말도 맥락으로 넣습니다
+
+## 오늘의 추천 (#33)
+
+최근 대화에 맞는 활동 2~3개를 고르고, 근처 모임이 있으면 붙입니다 (명세 5). 홈 추천 카드(#34)가 `GET /recommendations?user_id=`로 가져갑니다.
+
+| 파일 | 하는 일 |
+| --- | --- |
+| [`companion/recommend/engine.py`](companion/recommend/engine.py) | 최근 대화 → 활동 → 근처 모임. 모자라면 저장된 관심사(명세 2)에 맞는 모임으로 채움 |
+| [`companion/recommend/ideas.py`](companion/recommend/ideas.py) | 최근 3일 어르신의 말로 활동 고르기. Claude Haiku 5.5 (effort `medium`) + 구조화 출력 |
+| [`companion/recommend/b_client.py`](companion/recommend/b_client.py) | `GET /meetups/recommendations`. 2초, 재시도 없음, 캐시 없음 (명세 5) |
+| [`companion/recommend/speech.py`](companion/recommend/speech.py) | 모임 안내 문장(B 응답 그대로), 돈 이야기 안내, 건강 효과 표현 검사 |
+
+```
+GET /recommendations?user_id=u_123
+→ {"recommendations": [{"activity": "수중 걷기", "kind": "health", "say": "물속에서 천천히 걷는 활동이에요. …",
+                        "meetup": {"meetup_id": "mt_16", "title": "…", "place_name": "…", "starts_at": "…", …},
+                        "meetup_say": "12월 6일 일요일 오전 10시에 역삼문화센터 수영장에서 '…' 모임이 있대요. 자리가 4개 남았어요.",
+                        "notice": "모임에서 돈을 빌려 달라거나 투자하라는 사람이 있으면 바로 알려 주세요.",
+                        "speech": "(say + meetup_say + notice, 소리 내어 읽을 전체 문장)"}]}
+```
+
+`kind`: `health`(몸 상태) / `mood`(기분) / `hobby`(취미) / `weather`(날씨) / `daily`(그 밖) / `interest`(대화가 아니라 저장된 관심사에 맞는 모임)
+
+### 지키는 규칙
+
+- **건강 효과나 몸 상태를 말하지 않습니다** (명세 5). 프롬프트로 막고, 그래도 "치료", "효과", "통증", "무릎" 같은 말이나 진단처럼 들리는 말이 있으면 그 추천은 내보내지 않습니다. 로그에는 걸린 낱말도 남기지 않고 개수만 남깁니다
+- **모임의 사실(날짜·시각·장소·자리)은 B 응답 그대로** 씁니다. Claude는 활동을 권하는 말만 쓰고 모임 문장은 쓰지 않습니다. 값이 하나라도 이상한 모임은 읽지 않습니다
+- 모임 검색(`hobby` 쿼리)에는 활동 이름만 넣고 **건강 상태는 넣지 않습니다** (명세 5)
+- 추천만 합니다. 참여 신청은 어르신이 앱 화면에서 직접 합니다 (명세 5, 임시)
+- 모임을 처음 추천할 때 돈 이야기 안내를 한 번 붙입니다 (세션마다 한 번, 서버를 다시 켜면 다시 한 번)
+- B가 안 되면 모임 없이 활동만 (이번 추천에서는 B를 더 부르지 않음), B에 사용자가 없으면 추천하지 않습니다
+- 활동은 어르신이 새로 말씀하시기 전까지 다시 만들지 않습니다 (LLM 호출을 아낌). 모임은 자리 수가 바뀌어서 매번 조회합니다
+
+### 정해야 할 것
+
+- 명세 5 "회의에서 정할 것" 그대로 (돈 이야기 안내를 얼마나 자주 할지 등)
+- 날씨(#32)가 붙으면 `weather`를 채웁니다 (지금은 비어 있음)
+- 대화 중에 말로 추천할지 (지금은 홈 카드만). 그때는 "관심 없다고 하면 같은 대화에서 다시 권하지 않음"(명세 5)을 대화 흐름에 넣습니다
