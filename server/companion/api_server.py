@@ -6,6 +6,7 @@
     python tools/mocks/user_mock.py    # 명세 6·7 (8042)
     python tools/mocks/todo_mock.py    # 명세 1 (8045)
     python tools/mocks/alert_mock.py   # 명세 4 (8049)
+    python tools/mocks/meetup_mock.py  # 명세 2 관심사 (8057)
     cd server
     python -m companion.api_server     # http://127.0.0.1:8040
 
@@ -143,10 +144,11 @@ def main():
     ap.add_argument("--todos-url", default=BUrls.todos)
     ap.add_argument("--alerts-url", default=BUrls.alerts)
     ap.add_argument("--users-url", default=BUrls.users, help="명세 6 사용량·명세 7 사용자 정보")
+    ap.add_argument("--interests-url", default=BUrls.interests, help="명세 2 관심사")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
-    urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url)
+    urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url, interests=args.interests_url)
     client = voice_client()[0]  # 모든 세션이 Claude client 하나(연결 풀)를 같이 씀
     sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_dir=args.queue_dir,
                                                   client=client))

@@ -5,13 +5,17 @@
 3. **할 일** (#22, 명세 1)
 4. 셋 다 답하지 않으면 Turn.reply가 None → 일반 대화(LLM 대화 API, #21)가 답한다
 
+사용량을 통과한 말은 **관심사**(#23, 명세 2)용으로 모아 두기만 한다. 대화가 끝나면 한 번에 뽑아서 보낸다.
+사기·응급 경고와 그 대답, 마무리 뒤의 말은 모으지 않는다 (민감한 말을 관심사 추출에 보내지 않음).
+
 대화가 바뀌면(10분 이상 말이 없다가 다시 말함) 대화마다 만드는 안전·할 일 흐름을 새로 만든다.
 앞 대화의 안전 흐름은 버리지 않는다: 대답을 기다리던 경고는 무응답(no_response)으로 마무리하고, B에 못 보낸
 알림(4-1)·선택(4-2)은 다시 보낸다. 이 일은 B 호출이라 **새 대화의 첫 마디를 막지 않게 뒤에서**(run_later) 하고,
-그래도 못 보낸 것은 retired에 남긴다.
+그래도 못 보낸 것은 retired에 남긴다. 앞 대화의 관심사도 이때 뒤에서 보낸다.
 
 flush()는 B에 못 보낸 것을 **모두** 다시 보낸다: 지금 대화와 앞 대화들의 긴급 알림·선택(명세 4), 사용량 기록(6-2).
 서버가 주기적으로 부른다 (api_server.py). 어르신이 넘어져서 더 말을 못 하셔도 보호자에게 알림이 가야 해서다.
+또 10분 넘게 말이 없어 끝난 대화의 관심사를 보낸다 (어르신이 다시 말하지 않으셔도).
 """
 
 from __future__ import annotations
@@ -50,22 +54,34 @@ def _try_flush(flush, what: str) -> int:
         return 1
 
 
+def _finish_interests(collector) -> None:
+    """앞 대화의 관심사 보내기. 뒤에서 돌아서 예외가 나면 아무도 모르므로 잡아서 남긴다 (실패하면 버림, 명세 2)."""
+    try:
+        collector.finish()
+    except Exception as e:  # noqa: BLE001
+        log.error("관심사 보내기 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+
+
 def _in_background(job):
-    threading.Thread(target=job, name="retire-safety", daemon=True).start()
+    threading.Thread(target=job, name="conversation-end", daemon=True).start()
 
 
 class TurnRouter:
-    def __init__(self, *, usage: UsageGate, make_safety, make_todos=None, run_later=_in_background):
-        """make_safety(conversation_id) → SafetyConversation, make_todos(conversation_id) → TodoConversation.
+    def __init__(self, *, usage: UsageGate, make_safety, make_todos=None, make_interests=None,
+                 run_later=_in_background):
+        """make_safety(conversation_id) → SafetyConversation, make_todos(conversation_id) → TodoConversation,
+        make_interests(conversation_id) → InterestCollector.
 
-        run_later(job): 앞 대화의 안전 흐름 마무리를 돌릴 곳 (기본은 스레드. 테스트는 바로 돌리거나 모아 둠).
+        run_later(job): 앞 대화의 마무리(안전 흐름, 관심사)를 돌릴 곳 (기본은 스레드. 테스트는 바로 돌리거나 모아 둠).
         """
         self.usage = usage
         self.make_safety = make_safety
         self.make_todos = make_todos
+        self.make_interests = make_interests
         self.run_later = run_later
         self.safety = None
         self.todos = None
+        self.interests = None
         self.conversation: Conversation | None = None  # 지금 대화 (service.py가 기록에 씀)
         self.retired: list = []  # 앞 대화의 안전 흐름 중 B에 아직 못 보낸 것이 있는 것
         self._retired_lock = threading.Lock()
@@ -89,6 +105,8 @@ class TurnRouter:
             conv.closing_said = True
             return Turn(line, USAGE, conv.conversation_id, action)
 
+        if self.interests is not None:
+            self.interests.hear(text, message_id)  # 모으기만 함 (네트워크 없음)
         if self.todos is not None:
             said = self.todos.handle(text, message_id)
             if said is not None:
@@ -106,7 +124,19 @@ class TurnRouter:
         with self._retired_lock:
             self.retired = [s for s in self.retired if _try_flush(s.flush, "앞 대화 긴급 알림") > 0]
             left += len(self.retired)
+        self._finish_if_silent()
         return left + _try_flush(self.usage.flush, "사용량 기록")
+
+    def _finish_if_silent(self):
+        """10분 넘게 말이 없으면 그 대화는 끝났다 (명세 6 "대화 1회"와 같은 기준) → 관심사를 뒤에서 보낸다.
+
+        다시 말씀하시면 usage.next_turn()이 같은 기준으로 새 대화를 시작하므로, 끝난 대화에 말이 더 붙지 않는다.
+        """
+        collector, conv = self.interests, self.conversation
+        if collector is None or conv is None or collector.finished:
+            return
+        if self.usage.clock() - conv.last_at >= self.usage.silence_gap:
+            self.run_later(lambda: _finish_interests(collector))
 
     def _retire(self, safety):
         """앞 대화의 안전 흐름 마무리: 10분 넘게 대답이 없었으니 무응답으로 보내고, 못 보낸 것을 다시 보낸다."""
@@ -121,6 +151,10 @@ class TurnRouter:
         if self.safety is not None:
             old = self.safety
             self.run_later(lambda: self._retire(old))  # 새 대화의 안전 감지를 기다리게 하지 않음
+        if self.interests is not None:
+            old_interests = self.interests
+            self.run_later(lambda: _finish_interests(old_interests))  # LLM·B 호출이라 새 대화를 기다리게 하지 않음
         self.conversation = conv
         self.safety = self.make_safety(conv.conversation_id)
         self.todos = self.make_todos(conv.conversation_id) if self.make_todos else None
+        self.interests = self.make_interests(conv.conversation_id) if self.make_interests else None
