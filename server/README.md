@@ -260,13 +260,13 @@ cd server
 python -m companion.chat.demo                        # 터미널에서 글자로
 python -m companion.api_server                       # http://127.0.0.1:8040
 curl -X POST http://127.0.0.1:8040/conversation/turns -H "Content-Type: application/json" \
-     -d '{"user_id": "u_123", "text": "오늘 손주가 다녀갔어요"}'
+     -d '{"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}'
 # → {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
 
-`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다.
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다.
 
 ### 정해야 할 것
 

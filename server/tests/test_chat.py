@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from companion.api_server import Sessions, make_handler
+from companion.api_server import Sessions, flush_forever, make_handler
 from companion.chat import guard
 from companion.chat.engine import (
     FALLBACK,
@@ -23,12 +23,16 @@ from companion.chat.engine import (
 from companion.chat.persona import context_block
 from companion.chat.store import AI, SENIOR, ConversationLog
 from companion.clock import KST
+from companion.conversation import TurnRouter
 from companion.reports.models import DayLog
-from companion.service import CHAT, CompanionSession
+from companion.safety.b_client import UNAVAILABLE, AlertResult
+from companion.service import CHAT, REMEMBER_REPLIES, CompanionSession
 from companion.users import UserApi, UserProfile
 
 from tests.test_b_client import StubB, error
-from tests.test_usage import SCAM, Clock, router
+from tests.test_emergency import FALL, conversation, ev
+from tests.test_safety import FakeAlertApi
+from tests.test_usage import SCAM, Clock, FakeUsageApi, gate, router
 
 NOW = dt.datetime(2026, 11, 30, 15, 20, tzinfo=KST)
 PROFILE = UserProfile("u_123", "김영자 님", ("딸",))
@@ -302,6 +306,125 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(log.turns(reply.conversation_id), [(SENIOR, SCAM), (AI, "잠깐만요. 가족이라며…")])
 
 
+class DuplicateMessageTest(unittest.TestCase):
+    """리뷰: 앱이 응답을 못 받아 같은 message_id로 다시 보내면 "네"가 두 번 처리되어 동의 없이 등록됨."""
+
+    def test_같은_message_id는_다시_처리하지_않고_같은_답(self):
+        s, _, log = session(todo_replies={"네": "치과 예약, 등록해 두었어요. 은행 가기, 등록해 드릴까요?"})
+        first = s.handle("네", "m_2")
+        again = s.handle("네", "m_2")
+        self.assertEqual(again, first)
+        todos = s.router.todos
+        self.assertEqual(todos.seen, ["네"])  # 두 번째 "네"로 은행 가기가 등록되지 않음
+        self.assertEqual(len(log.turns(first.conversation_id)), 2)  # 기록도 한 번만
+
+    def test_다른_message_id면_같은_말이라도_처리(self):
+        s, _, _ = session()
+        s.handle("응", "m_1")
+        s.handle("응", "m_2")
+        self.assertEqual(s.router.todos.seen, ["응", "응"])
+
+    def test_오래된_답은_잊음(self):
+        s, _, _ = session()
+        for i in range(REMEMBER_REPLIES + 1):
+            s.handle("응", f"m_{i}")
+        s.handle("응", "m_0")  # 가장 오래된 것은 잊어서 다시 처리
+        s.handle("응", f"m_{REMEMBER_REPLIES}")  # 최근 것은 기억
+        self.assertEqual(len(s.router.todos.seen), REMEMBER_REPLIES + 2)
+
+    def test_처리_중_오류면_기억하지_않고_다시_보낼_때_처리(self):
+        s, chat, _ = session()
+        chat.reply = lambda **kw: (_ for _ in ()).throw(OSError("x"))
+        with self.assertRaises(OSError):
+            s.handle("날씨 좋네", "m_1")
+        chat.reply = FakeChat().reply
+        self.assertEqual(s.handle("날씨 좋네", "m_1").handled_by, CHAT)
+
+
+def emergency_session(api):
+    """실제 안전 흐름(SafetyConversation)에 가짜 B를 붙인 세션."""
+    usage = FakeUsageApi()
+    r = TurnRouter(usage=gate(usage), make_safety=lambda cid: conversation([ev()], api=api), run_later=lambda job: job())
+    s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=ConversationLog("u_123"), users=FakeUsers(),
+                         clock=Clock(NOW))
+    return s, usage
+
+
+class FlushTest(unittest.TestCase):
+    """리뷰: 턴 안에서 4-1이 실패하면 새 대화가 시작될 때까지 보호자에게 알림이 가지 않음."""
+
+    def test_말이_없어도_flush하면_못_보낸_긴급_알림이_감(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])  # B 장애
+        s, _ = emergency_session(api)
+        reply = s.handle(FALL, "m_1")
+        self.assertEqual((reply.handled_by, len(api.created)), ("safety", 1))
+        self.assertEqual(s.flush(), 0)  # 어르신이 더 말하지 않아도 다시 보냄
+        self.assertEqual(len(api.created), 2)
+        self.assertEqual(api.created[0]["request_id"], api.created[1]["request_id"])  # 같은 request_id
+        self.assertEqual(s.flush(), 0)
+        self.assertEqual(len(api.created), 2)  # 다 보냈으면 B를 다시 부르지 않음
+
+    def test_B가_계속_안_되면_남은_수(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)] * 2)  # 턴 안에서 한 번, 첫 flush에서 한 번
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        self.assertEqual(s.flush(), 1)
+        self.assertEqual(s.flush(), 0)
+
+    def test_고른_답도_4_1_뒤에_보냄(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        self.assertEqual(s.handle("119 불러 줘", "m_2").action, "call_119")
+        self.assertEqual(api.responded, [])  # 4-1이 아직 안 가서 4-2도 못 보냄
+        s.flush()
+        self.assertEqual(api.responded[0][1]["user_response"], "call_119_requested")
+
+    def test_대화_전이면_아무것도_안_함(self):
+        s, _ = emergency_session(FakeAlertApi())
+        self.assertEqual(s.flush(), 0)
+
+
+class SessionsFlushTest(unittest.TestCase):
+    def test_한_분이_실패해도_다른_분은_보내고_원문은_남기지_않음(self):
+        secret = "넘어져서 " + "못 일어나겠어"
+
+        class Broken:
+            def flush(self):
+                raise OSError(secret)
+
+        class Ok:
+            flushed = 0
+
+            def flush(self):
+                self.flushed += 1
+                return 1
+
+        ok = Ok()
+        sessions = Sessions(lambda uid: Broken() if uid == "u_1" else ok)
+        sessions.get("u_1"), sessions.get("u_2")
+        with self.assertLogs("companion.api_server", "ERROR") as logs:
+            self.assertEqual(sessions.flush(), 1)
+        self.assertEqual(ok.flushed, 1)
+        self.assertNotIn(secret, "".join(logs.output))
+
+    def test_멈추라고_할_때까지_주기적으로(self):
+        calls, stop = [], threading.Event()
+
+        class Counting:
+            def flush(self):
+                calls.append(1)
+                if len(calls) == 3:
+                    stop.set()
+                return 0
+
+        t = threading.Thread(target=flush_forever, args=(Counting(), stop, 0.01))
+        t.start()
+        t.join(timeout=2)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(len(calls), 3)
+
+
 class ApiServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -330,19 +453,26 @@ class ApiServerTest(unittest.TestCase):
             return e.code, json.loads(e.read())
 
     def test_한_마디_주고받기(self):
-        status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네"})
+        status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네", "message_id": "m_a1"})
         self.assertEqual(status, 200)
         self.assertEqual(body, {"reply": "그러셨군요.", "handled_by": CHAT, "conversation_id": "c_1",
                                 "action": None})
-        self.post({"user_id": "u_123", "text": "산책 갈까"})
+        self.post({"user_id": "u_123", "text": "산책 갈까", "message_id": "m_a2"})
         self.assertEqual(self.made.count("u_123"), 1)  # 같은 분은 같은 세션
 
     def test_잘못된_요청(self):
         for body in (b"{", [], {"text": "안녕"}, {"user_id": "123", "text": "안녕"}, {"user_id": "u_1", "text": " "},
-                     {"user_id": "u_1", "text": "가" * 1001}, {"user_id": "u_1", "text": "안녕", "message_id": 3}):
+                     {"user_id": "u_1", "text": "가" * 1001}, {"user_id": "u_1", "text": "안녕", "message_id": 3},
+                     {"user_id": "u_1", "text": "안녕"}, {"user_id": "u_1", "text": "안녕", "message_id": ""},
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m 1"},
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m" * 65}):
             status, resp = self.post(body)
             self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
-        self.assertEqual(self.post({"user_id": "u_1", "text": "안녕"}, path="/x")[0], 404)
+        self.assertEqual(self.post({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}, path="/x")[0], 404)
+
+    def test_같은_message_id로_다시_보내면_같은_답(self):
+        body = {"user_id": "u_dup", "text": "오늘 날씨 좋네", "message_id": "m_d1"}
+        self.assertEqual(self.post(body), self.post(body))
 
     def raw(self, content_length):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=3)
@@ -373,7 +503,8 @@ class ApiServerErrorTest(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/conversation/turns",
-                                         data=json.dumps({"user_id": "u_1", "text": "안녕"}).encode(), method="POST")
+                                         data=json.dumps({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}).encode(),
+                                         method="POST")
             with (self.assertLogs("companion.api_server", "ERROR") as logs,
                   self.assertRaises(urllib.error.HTTPError) as caught):
                 urllib.request.urlopen(req)

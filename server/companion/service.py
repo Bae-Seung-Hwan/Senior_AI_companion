@@ -5,6 +5,11 @@
     ConversationLog (chat/store.py): 어르신 말과 AI 말을 모두 기록 → 하루 요약 배치(#29)의 입력
 
 build_session()은 실제 Claude와 B(또는 B mock)에 붙인 세션을 만든다. 테스트는 CompanionSession에 가짜를 넣는다.
+
+- 같은 message_id가 다시 오면(앱이 응답을 못 받아 다시 보냄) 처리하지 않고 같은 답을 돌려준다.
+  "네"를 두 번 처리하면 어르신이 동의하지 않은 할 일까지 등록되기 때문 (명세 1 "동의한 뒤에만 호출")
+- flush()는 B에 못 보낸 긴급 알림·선택(명세 4)과 사용량 기록(6-2)을 다시 보낸다. 서버가 주기적으로 부른다
+  (api_server.py). 어르신이 넘어져서 더 말을 못 하셔도 보호자에게 알림이 가야 하기 때문
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import threading
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +28,7 @@ from .conversation import TurnRouter
 from .users import UserApi, UserProfile
 
 CHAT = "chat"
+REMEMBER_REPLIES = 20  # 같은 message_id로 다시 오면 같은 답을 돌려주려고 기억해 두는 최근 답 수
 
 
 @dataclass(frozen=True)
@@ -44,28 +51,49 @@ class CompanionSession:
         self.clock = clock
         self.new_message_id = new_message_id
         self.lock = threading.Lock()  # 한 분의 말은 차례로 처리 (흐름마다 상태가 있음)
+        self.answered: OrderedDict[str, Reply] = OrderedDict()  # 앱이 준 message_id → 그때 한 답
 
     def handle(self, text: str, message_id: str | None = None) -> Reply:
-        with self.lock:
-            message_id = message_id or self.new_message_id()
-            heard_at = self.clock()
-            turn = self.router.handle(text, message_id)
-            conv = self.router.conversation
-            self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=SENIOR,
-                            text=text, at=heard_at)
-            if turn.reply is not None:
-                reply = Reply(turn.reply, turn.handled_by, conv.conversation_id, turn.action)
-            else:
-                answer = self.chat.reply(
-                    history=self.log.turns(conv.conversation_id),
-                    profile=self._profile(),
-                    now=heard_at,
-                    earlier_today=self.log.earlier_today(conv.conversation_id, heard_at.date()),
-                )
-                reply = Reply(answer.text, CHAT, conv.conversation_id, turn.action)
-            self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=AI,
-                            text=reply.text, at=self.clock(), handled_by=reply.handled_by)
+        with self.lock:  # 다시 보낸 요청이 처리 중에 와도 앞 요청이 끝난 뒤 아래에서 걸러짐
+            if message_id is not None and message_id in self.answered:
+                return self.answered[message_id]  # 다시 처리하지도, 다시 기록하지도 않음
+            reply = self._handle(text, message_id)
+            if message_id is not None:
+                self.answered[message_id] = reply
+                if len(self.answered) > REMEMBER_REPLIES:
+                    self.answered.popitem(last=False)
             return reply
+
+    def _handle(self, text: str, message_id: str | None) -> Reply:
+        message_id = message_id or self.new_message_id()
+        heard_at = self.clock()
+        turn = self.router.handle(text, message_id)
+        conv = self.router.conversation
+        self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=SENIOR,
+                        text=text, at=heard_at)
+        if turn.reply is not None:
+            reply = Reply(turn.reply, turn.handled_by, conv.conversation_id, turn.action)
+        else:
+            answer = self.chat.reply(
+                history=self.log.turns(conv.conversation_id),
+                profile=self._profile(),
+                now=heard_at,
+                earlier_today=self.log.earlier_today(conv.conversation_id, heard_at.date()),
+            )
+            reply = Reply(answer.text, CHAT, conv.conversation_id, turn.action)
+        self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=AI,
+                        text=reply.text, at=self.clock(), handled_by=reply.handled_by)
+        return reply
+
+    def flush(self) -> int:
+        """B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수 (긴급 알림 + 사용량 기록).
+
+        지금 대화의 안전 흐름은 말을 처리하는 동안 바뀌므로 세션 잠금 안에서 보낸다. 못 보낸 것이 없으면
+        B를 부르지 않아서 잠금을 거의 잡지 않는다. 앞 대화 흐름과 사용량 큐는 각자 잠금이 있어 밖에서 보낸다.
+        """
+        with self.lock:
+            left = self.router.safety.flush() if self.router.safety is not None else 0
+        return left + self.router.flush() + self.router.usage.flush()
 
     def _profile(self) -> UserProfile:
         found = self.users.profile(self.user_id) if self.users is not None else None

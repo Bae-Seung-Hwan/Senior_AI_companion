@@ -10,11 +10,15 @@
     python -m companion.api_server     # http://127.0.0.1:8040
 
     POST /conversation/turns
-    {"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}   # message_id는 없어도 됨
+    {"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}
     → 200 {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
 
 - handled_by: safety(사기·응급 경고) / usage(오늘 대화 마무리) / todos(할 일 확인) / chat(말벗)
 - action: 앱이 걸어야 할 전화 (call_119 / call_guardian / call_109), 없으면 null
+- message_id: 앱이 말 한 마디마다 새로 만드는 값 (필수, 영문·숫자·_·- 64자까지). 응답을 못 받아 같은 요청을
+  다시 보내면 처리하지 않고 같은 답을 돌려준다 (공통 규칙의 request_id와 같은 생각)
+- B에 못 보낸 긴급 알림·선택(명세 4)과 사용량 기록(6-2)은 FLUSH_EVERY마다 다시 보낸다. 어르신이 다시 말하지
+  않으셔도 보호자에게 알림이 가야 해서다. 서버 스택(#1)이 정해지면 그 스택의 백그라운드 작업으로 옮긴다
 - 인증은 아직 없다 (#39 회원 가입과 함께). 그래서 기본으로 이 컴퓨터(127.0.0.1)에서만 받는다
 - 요청·응답 본문(대화 원문)은 로그에 남기지 않는다
 """
@@ -37,7 +41,9 @@ log = logging.getLogger(__name__)
 
 MAX_TEXT = 1000  # 한 마디로 보기엔 너무 긴 입력은 받지 않음
 MAX_BODY = 16 * 1024  # 요청 본문 (바이트)
+FLUSH_EVERY = 30.0  # 초. 못 보낸 것을 다시 보내는 간격 (임시)
 _USER_ID = re.compile(r"^u_[A-Za-z0-9_-]{1,64}$")
+_MESSAGE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class Sessions:
@@ -53,6 +59,27 @@ class Sessions:
             if user_id not in self.by_user:
                 self.by_user[user_id] = self.factory(user_id)
             return self.by_user[user_id]
+
+    def flush(self) -> int:
+        """모든 세션에서 B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수."""
+        with self.lock:
+            sessions = list(self.by_user.values())  # 보내는 동안 새 어르신 세션을 막지 않게
+        left = 0
+        for session in sessions:
+            try:
+                left += session.flush()
+            except Exception as e:  # noqa: BLE001 - 한 분이 실패해도 다른 분 것은 보낸다
+                log.error("다시 보내기 실패 (%s)\n%s", type(e).__name__,
+                          "".join(traceback.format_tb(e.__traceback__)))
+        return left
+
+
+def flush_forever(sessions: Sessions, stop: threading.Event, every: float = FLUSH_EVERY):
+    """stop이 켜질 때까지 every초마다 sessions.flush()."""
+    while not stop.wait(every):
+        left = sessions.flush()
+        if left:
+            log.warning("B에 아직 못 보낸 것 %d개, %d초 뒤 다시 보냄", left, every)
 
 
 def make_handler(sessions: Sessions):
@@ -77,8 +104,8 @@ def make_handler(sessions: Sessions):
                 return self._error(400, "INVALID_REQUEST", "user_id가 없거나 형식이 다릅니다")
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
                 return self._error(400, "INVALID_REQUEST", "text가 없거나 너무 깁니다")
-            if message_id is not None and not isinstance(message_id, str):
-                return self._error(400, "INVALID_REQUEST", "message_id는 문자열입니다")
+            if not isinstance(message_id, str) or not _MESSAGE_ID.match(message_id):
+                return self._error(400, "INVALID_REQUEST", "message_id가 없거나 형식이 다릅니다")
             try:
                 reply = sessions.get(user_id).handle(text.strip(), message_id)
             except Exception as e:  # noqa: BLE001 - 맨 바깥 처리. 앱이 "다시 말씀해 주세요"라도 들려 드릴 수 있게 JSON으로
@@ -123,12 +150,15 @@ def main():
     sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_dir=args.queue_dir,
                                                   client=client))
     server = ThreadingHTTPServer((args.host, args.port), make_handler(sessions))
+    stop = threading.Event()
+    threading.Thread(target=flush_forever, args=(sessions, stop), name="flush-b", daemon=True).start()
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns (끝내려면 Ctrl+C)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         server.server_close()
 
 
