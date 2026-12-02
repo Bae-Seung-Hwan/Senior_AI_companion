@@ -187,11 +187,14 @@ CREATE TABLE reminders (
     todo_id         bigint      NOT NULL REFERENCES todos(id),
     occurrence_date date        NOT NULL,
     scheduled_at    timestamptz NOT NULL,
+    kind            text        NOT NULL DEFAULT 'due' CHECK (kind IN ('before', 'due', 'repeat')),  -- 미리 알림 / 정한 시각 / 다시 알림 (README 14)
     status          text        NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'sent', 'failed', 'canceled')),
     sent_at         timestamptz,
     UNIQUE (todo_id, scheduled_at)
 );
 CREATE INDEX reminders_due ON reminders (scheduled_at) WHERE status = 'scheduled';
+-- 다시 알림은 회차마다 한 번 (#77 T6). 줄 수로 세면 일정의 미리 알림(before)과 섞여서 kind로 막음. 대답해서 취소한 줄은 빼고
+CREATE UNIQUE INDEX reminders_one_repeat ON reminders (todo_id, occurrence_date) WHERE kind = 'repeat' AND status <> 'canceled';
 
 -- ─────────────────────────────────────────────
 -- 3. 보호자 전송 (#13, 명세 3·4)
