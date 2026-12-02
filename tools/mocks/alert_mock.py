@@ -226,7 +226,7 @@ class Store:
             alert["responded_at"] = body["responded_at"]
             self._apply_severity(alert, adjusted_severity(alert["type"], alert["severity"], choice))
             if choice == "dismissed":
-                self._push(alert, "follow_up", "normal")  # "어르신이 괜찮다고 응답하셨어요"
+                self._push(alert, "follow_up", "normal")  # 명세 4: 응급 "괜찮다고 하셨어요", 사기 "확인은 필요 없다고 하셨어요"
 
             resp = self._response(alert)
             self.patch_results[rid] = (alert_id, resp)
