@@ -1,6 +1,6 @@
 # 기술 스택 (#1)
 
-> 상태: **B 제안**. A가 이 PR을 승인하면 확정하고, #68 "1. 기술 스택"에 결정을 남깁니다. 바꾸고 싶은 줄이 있으면 PR에 코멘트해 주세요.
+> 상태: **앱은 확정** (React Native + Expo, 2026-12-02). **나머지는 B 제안**이고, A 의견을 받아 하나씩 정합니다. 정해진 줄은 "확정"으로 바꾸고 #68 "1. 기술 스택"에 결정을 남깁니다.
 > 조사 근거: [B 영역 기술 후보](research/b-stack.md), [STT·TTS·LLM 비교](research/voice-stack.md). 버전·리전은 2026-12-02에 확인했습니다.
 
 ## 고르는 기준: 2인 팀이 쉽게 쓸 수 있는 것
@@ -14,20 +14,20 @@
 
 ## 한눈에 보기
 
-| 영역 | 선택 | 한 줄 이유 |
+| 영역 | 선택 (상태) | 한 줄 이유 |
 | --- | --- | --- |
-| 앱 | **React Native + Expo** (TypeScript, Expo SDK 58) | Windows에서도 iOS 빌드(EAS Build), 스토어 심사 없이 문구 고치기(EAS Update) |
-| 서버 | **Python 3.13 + FastAPI** | A 코드가 이미 Python. 요청 검사·API 문서가 자동 |
-| 서버 배포 | **Render** (싱가포르) | GitHub에 올리면 배포. 웹 서버·백그라운드 작업·정해진 시각 작업을 한곳에서 |
-| DB | **Supabase PostgreSQL** (서울 `ap-northeast-2`) | 지금 스키마(`docs/db/schema.sql`)를 그대로 넣음. 관리 화면에서 표를 바로 봄 |
-| 로그인 | **Supabase Auth** (카카오, Apple) | 소셜 로그인을 직접 만들지 않음. 서버는 토큰만 확인 |
-| 푸시 | **Expo Push** | 서버에서 HTTP 요청 한 번. 긴급/일반 채널 구분 지원 |
-| 인앱결제 | **RevenueCat** | 두 스토어를 한 API로. 월 매출 $2,500까지 무료 |
+| 앱 | **React Native + Expo** (TypeScript, Expo SDK 58) — **확정** | Windows에서도 iOS 빌드(EAS Build), 스토어 심사 없이 문구 고치기(EAS Update) |
+| 서버 | **Python 3.13 + FastAPI** — 제안 | A 코드가 이미 Python. 요청 검사·API 문서가 자동 |
+| 서버 배포 | **Render** (싱가포르) — 제안 | GitHub에 올리면 배포. 웹 서버·백그라운드 작업·정해진 시각 작업을 한곳에서 |
+| DB | **Supabase PostgreSQL** (서울 `ap-northeast-2`) — 제안 | 지금 스키마(`docs/db/schema.sql`)를 그대로 넣음. 관리 화면에서 표를 바로 봄 |
+| 로그인 | **Supabase Auth** (카카오, Apple) — 제안 | 소셜 로그인을 직접 만들지 않음. 서버는 토큰만 확인 |
+| 푸시 | **Expo Push** — 제안 | 서버에서 HTTP 요청 한 번. 긴급/일반 채널 구분 지원 |
+| 인앱결제 | **RevenueCat** — 제안 | 두 스토어를 한 API로. 월 매출 $2,500까지 무료 |
 | LLM | 대화·추출·감지 **Claude Haiku 5.5**, 하루 요약 **Claude Sonnet 5.5** | A 벤치 결론 그대로 (voice-stack.md 4장) |
 | STT·TTS | **기기 내장** (MVP) | 무료, 설치 없음. 어르신 녹음으로 비교한 뒤 바꿀지 정함 |
 | 알림톡 | MVP 이후 (솔라피) | 2026-11-24 합의 |
 
-## 1. 앱: React Native + Expo
+## 1. 앱: React Native + Expo (확정)
 
 b-stack.md 0장 비교 그대로입니다.
 
