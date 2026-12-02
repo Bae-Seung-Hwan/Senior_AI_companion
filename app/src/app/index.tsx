@@ -1,0 +1,19 @@
+import { router } from 'expo-router';
+
+import { BigButton } from '@/components/BigButton';
+import { Screen } from '@/components/Screen';
+import { Txt } from '@/components/Txt';
+
+/**
+ * 임시 첫 화면. 로그인(#40)이 생기면 가입할 때 고른 역할(`users.role`)로 바로 들어가고 이 화면은 없앱니다.
+ */
+export default function RolePicker() {
+  return (
+    <Screen>
+      <Txt variant="title">누가 쓰시나요?</Txt>
+      <Txt variant="secondary">시연용 화면입니다. 로그인이 생기면 없어집니다.</Txt>
+      <BigButton label="어르신" hint="오늘 할 일 화면으로 갑니다" onPress={() => router.push('/senior')} />
+      <BigButton label="보호자" hint="보호자 홈 화면으로 갑니다" onPress={() => router.push('/guardian')} />
+    </Screen>
+  );
+}

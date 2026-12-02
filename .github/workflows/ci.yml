@@ -64,14 +64,28 @@ jobs:
       - name: mock 테스트
         run: python -m unittest discover tools/mocks
 
-  # 기술 스택(#1) 확정 후 채운다. app/ 폴더가 생기기 전에는 건너뛴다
+  # 앱: React Native + Expo (#1 앱 확정, #82). app/ 이 바뀔 때만 돈다
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
     steps:
       - uses: actions/checkout@v4
-      - run: echo '앱 검사는 기술 스택 확정 후 추가 (린트, 타입, 테스트, 빌드)'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: 타입 검사
+        run: npm run typecheck
+      - name: 린트
+        run: npm run lint
+      - name: 테스트
+        run: npm test -- --ci
 
   # 기술 스택(#1) 확정 후 채운다. server/ 폴더가 생기기 전에는 건너뛴다
   server:
