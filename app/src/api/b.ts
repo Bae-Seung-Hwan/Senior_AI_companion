@@ -1,42 +1,82 @@
 /**
- * B 서버 호출. 지금은 mock의 확인용 GET을 씁니다 (`tools/mocks/README.md`).
- * 실제 B 앱 API(`GET /senior/todos`, `GET /guardian/seniors` 등, #76·#77 구성안)가 생기면
+ * B 서버 호출. 할 일은 mock의 어르신 앱용 API(`GET /senior/todos` 등, #46)를,
+ * 나머지는 mock의 확인용 GET을 씁니다 (`tools/mocks/README.md`).
+ * 실제 B 앱 API(`GET /guardian/seniors` 등, #76·#77 구성안)가 생기면
  * 이 파일만 바꾸고 화면은 그대로 둡니다.
  */
 import { Api } from '@/api/config';
-import { getJson } from '@/api/http';
+import { getJson, sendJson } from '@/api/http';
 
 export type TimeHint = 'morning' | 'noon' | 'evening' | 'bedtime';
 export type TodoKind = 'medication' | 'appointment' | 'task';
 
+/** 할 일의 **그날 회차** 하나 (T1 한 줄). 반복 할 일은 날마다 따로 끝냄 */
 export type Todo = {
   todoId: string;
   kind: TodoKind;
   title: string;
-  /** 다음 알림 시각 (ISO 8601, 시간대 포함). 시각 미정이면 null */
-  nextAt: string | null;
+  /** 어느 날 회차인지 ("YYYY-MM-DD", 사용자 시간대) */
+  occurrenceDate: string;
+  /** 그 회차의 시각 (ISO 8601, 시간대 포함). `time_hint`는 기본 시각으로 바꾼 값. 시각 미정이면 null */
+  at: string | null;
   timeHint: TimeHint | null;
   repeat: { freq: 'daily' | 'weekly'; weekdays?: string[] | null } | null;
+  /** 끝낸 시각 (ISO 8601). 안 끝냈으면 null */
+  completedAt: string | null;
 };
 
-type MockTodo = {
+type SeniorTodoRow = {
   todo_id: string;
   kind: TodoKind;
   title: string;
-  next_at: string | null;
-  request: { time_hint: TimeHint | null; repeat: Todo['repeat'] };
+  occurrence_date: string;
+  time_hint: TimeHint | null;
+  repeat: Todo['repeat'];
+  at: string | null;
+  completed: boolean;
+  completed_at: string | null;
 };
 
-export async function fetchTodos(userId: string): Promise<Todo[]> {
-  const data = await getJson<{ todos: MockTodo[] }>(`${Api.todo}/todos?user_id=${encodeURIComponent(userId)}`);
+/** 그날(기본 오늘)의 회차 목록 (T1). date는 "YYYY-MM-DD" */
+export async function fetchTodos(userId: string, date?: string): Promise<Todo[]> {
+  const query = `user_id=${encodeURIComponent(userId)}${date ? `&date=${encodeURIComponent(date)}` : ''}`;
+  const data = await getJson<{ date: string; todos: SeniorTodoRow[] }>(`${Api.todo}/senior/todos?${query}`);
   return data.todos.map((t) => ({
     todoId: t.todo_id,
     kind: t.kind,
     title: t.title,
-    nextAt: t.next_at,
-    timeHint: t.request.time_hint,
-    repeat: t.request.repeat,
+    occurrenceDate: t.occurrence_date,
+    at: t.at,
+    timeHint: t.time_hint,
+    repeat: t.repeat,
+    completedAt: t.completed ? t.completed_at : null,
   }));
+}
+
+/**
+ * 오늘 회차를 끝냄 (T1 "먹었어요"·"다녀왔어요"·"했어요" → DB `todo_completions`, `source: "tap"`).
+ * 같은 회차를 두 번 보내도 기록은 하나이고 처음 끝낸 시각이 돌아옵니다. requestId는 누를 때마다 새로.
+ * 돌려주는 값: 서버에 적힌 끝낸 시각
+ */
+export async function completeTodo(
+  userId: string,
+  todo: Pick<Todo, 'todoId' | 'occurrenceDate'>,
+  requestId: string,
+): Promise<string> {
+  const data = await sendJson<{ completed_at: string }>(
+    'POST',
+    `${Api.todo}/senior/todos/${encodeURIComponent(todo.todoId)}/completions`,
+    { request_id: requestId, user_id: userId, occurrence_date: todo.occurrenceDate, source: 'tap' },
+  );
+  return data.completed_at;
+}
+
+/** 끝냄 되돌리기 (T2 "아직 안 먹었어요", 오늘 회차만). T2 화면을 만들 때 씀 */
+export async function undoTodoDone(userId: string, todo: Pick<Todo, 'todoId' | 'occurrenceDate'>): Promise<void> {
+  await sendJson(
+    'DELETE',
+    `${Api.todo}/senior/todos/${encodeURIComponent(todo.todoId)}/completions/${encodeURIComponent(todo.occurrenceDate)}?user_id=${encodeURIComponent(userId)}`,
+  );
 }
 
 export type SeniorProfile = { userId: string; displayName: string | null };

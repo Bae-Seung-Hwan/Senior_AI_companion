@@ -1,7 +1,8 @@
-"""할 일 등록 API mock (명세 1, #45)
+"""할 일 등록 API mock (명세 1, #45) + 어르신 앱용 할 일 API (가칭, #46)
 
 A가 B의 실제 서버를 기다리지 않고 "말로 할 일 등록" 흐름을 개발할 수 있게 하는 가짜 서버.
 docs/api-contracts.md 1번 형식을 따른다. 데이터는 메모리에만 저장하고, 끄면 사라진다.
+/senior/... 는 명세(A ↔ B) 밖의 B 앱 API로, docs/screens/senior-todos.md "B 서버에 필요한 것" 표의 가칭을 따른다.
 표준 라이브러리만 사용하므로 설치할 것이 없다.
 
 사용법:
@@ -12,6 +13,9 @@ docs/api-contracts.md 1번 형식을 따른다. 데이터는 메모리에만 저
 엔드포인트:
     POST /todos             할 일 등록 (명세 1)
     GET  /todos?user_id=…   등록된 할 일 보기 (mock 전용, 확인용)
+    GET  /senior/todos?user_id=…&date=…                    그날의 회차 목록 (T1, 앱용)
+    POST /senior/todos/{todo_id}/completions               오늘 회차 끝냄 (T1 "먹었어요", 앱용)
+    DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱용)
     GET  /health            살아 있는지 확인
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
@@ -24,6 +28,10 @@ import threading
 from datetime import date, datetime, timedelta
 
 from _common import KST, ApiError, MockHandler, invalid, require_user, require_uuid, run
+
+# 끝냄 기록을 남기는 곳 (DB todo_completions.source). 앱에서 오는 것만 받는다.
+# voice(말로 끝내기)는 명세 1에 완료 API가 생기면 (#77 "정할 것" 2번), guardian_assist는 MVP 이후
+COMPLETION_SOURCES = {"tap", "reminder_button"}
 
 KINDS = {"appointment", "medication", "task"}
 TIME_HINTS = {"morning", "noon", "evening", "bedtime"}
@@ -170,19 +178,141 @@ class Store:
                 "reminder": at is not None,
             }
             self.by_request_id[rid] = resp
-            self.todos.append({**resp, "user_id": body["user_id"], "kind": body["kind"], "request": body})
+            self.todos.append({**resp, "user_id": body["user_id"], "kind": body["kind"], "request": body,
+                               # 반복은 date가 없으면 받은 날부터 (명세 1, DB todos.date = 시작일)
+                               "start": the_date or now.date(), "hm": hm})
             return 201, resp
 
     def list(self, user_id=None):
         with self.lock:
-            return [t for t in self.todos if user_id in (None, t["user_id"])]
+            return [_public(t) for t in self.todos if user_id in (None, t["user_id"])]
+
+    # --- 어르신 앱용 (B 앱 API, 명세 밖) ---
+
+    def today(self):
+        return self.clock().date()
+
+    def occurrences(self, user_id, the_date):
+        """그날의 회차 목록 (T1). 시각 순, 시각 미정은 맨 뒤."""
+        require_user(user_id)
+        with self.lock:
+            rows = [self._occurrence(t, the_date) for t in self.todos
+                    if t["user_id"] == user_id and occurs_on(t, the_date)]
+        return sorted(rows, key=lambda r: (r["at"] is None, r["at"] or "", r["todo_id"]))
+
+    def complete(self, todo_id, body):
+        """오늘 회차를 끝냄. 같은 request_id나 이미 끝낸 회차면 (200, 처음 결과)."""
+        with self.lock:
+            if not isinstance(body, dict):
+                raise invalid("요청 본문은 JSON 객체여야 합니다")
+            rid = body.get("request_id")
+            key = ("complete", rid)
+            if isinstance(rid, str) and key in self.by_request_id:
+                return 200, self.by_request_id[key]
+            require_uuid(rid)
+            todo = self._todo_for(todo_id, body.get("user_id"))
+            if body.get("source") not in COMPLETION_SOURCES:
+                raise invalid('source는 "tap" 또는 "reminder_button"이어야 합니다')
+            the_date = self._today_occurrence(todo, body.get("occurrence_date"))
+            done = todo.setdefault("completions", {})
+            if the_date in done:  # 같은 회차 두 번 (DB UNIQUE) → 처음 기록 그대로
+                status, resp = 200, done[the_date]
+            else:
+                status = 201
+                resp = done[the_date] = {
+                    "todo_id": todo["todo_id"],
+                    "occurrence_date": the_date.isoformat(),
+                    "completed": True,
+                    "completed_at": self.clock().replace(microsecond=0).isoformat(),
+                    "source": body["source"],
+                }
+            self.by_request_id[key] = resp
+            return status, resp
+
+    def uncomplete(self, todo_id, occurrence_date, user_id):
+        """끝냄 되돌리기 (T2 "아직 안 먹었어요"). 오늘 회차만. 기록이 없어도 200 (여러 번 눌러도 같음)."""
+        with self.lock:
+            todo = self._todo_for(todo_id, user_id)
+            the_date = self._today_occurrence(todo, occurrence_date)
+            todo.get("completions", {}).pop(the_date, None)
+            return 200, {"todo_id": todo["todo_id"], "occurrence_date": the_date.isoformat(),
+                         "completed": False, "completed_at": None}
+
+    def _todo_for(self, todo_id, user_id):
+        require_user(user_id)
+        for t in self.todos:
+            if t["todo_id"] == todo_id and t["user_id"] == user_id:
+                return t
+        # 다른 사람의 할 일도 "없음"으로 (있는지 알려 주지 않음)
+        raise ApiError(404, "TODO_NOT_FOUND", "할 일을 찾을 수 없습니다")
+
+    def _today_occurrence(self, todo, value):
+        the_date = parse_date(value, "occurrence_date")
+        if the_date != self.today():
+            # 내일 것을 미리 끝내거나 지난 회차를 고치지 않게 (#77 T1 "내일 화면에는 끝냄 버튼이 없습니다")
+            raise bad("INVALID_DATE", "오늘 회차만 끝내거나 되돌릴 수 있습니다")
+        if not occurs_on(todo, the_date):
+            raise bad("INVALID_DATE", "이 할 일은 그날 회차가 없습니다")
+        return the_date
+
+    @staticmethod
+    def _occurrence(t, the_date):
+        req = t["request"]
+        repeat = req.get("repeat")
+        done = t.get("completions", {}).get(the_date)
+        at = datetime(the_date.year, the_date.month, the_date.day, *t["hm"], tzinfo=KST) if t["hm"] else None
+        return {
+            "todo_id": t["todo_id"],
+            "kind": t["kind"],
+            "title": t["title"],
+            "occurrence_date": the_date.isoformat(),
+            # 할 일 칸 이름은 명세 1과 같게 (DB의 repeat_freq·repeat_weekdays는 쓰지 않음)
+            "time": req.get("time"),
+            "time_hint": req.get("time_hint"),
+            "repeat": {"freq": repeat["freq"], "weekdays": repeat.get("weekdays")} if repeat else None,
+            # 그 회차의 시각. time_hint는 기본 시각으로 바꾼 값. 시각 미정이면 null
+            "at": at.isoformat() if at else None,
+            "completed": done is not None,
+            "completed_at": done["completed_at"] if done else None,
+        }
+
+
+def _public(t):
+    """GET /todos (확인용) 응답. 내부 계산용 칸은 뺀다."""
+    return {k: v for k, v in t.items() if k not in {"start", "hm", "completions"}}
+
+
+def occurs_on(t, the_date):
+    """그날 회차가 있는지. 한 번짜리는 그날만, 반복은 시작일부터 (매주는 그 요일만)."""
+    repeat = t["request"].get("repeat")
+    if repeat is None:
+        return the_date == t["start"]
+    if the_date < t["start"]:
+        return False
+    return repeat["freq"] == "daily" or WEEKDAYS[the_date.weekday()] in repeat["weekdays"]
+
+
+COMPLETIONS_PATH = re.compile(r"/senior/todos/([^/]+)/completions(?:/([^/]+))?")
 
 
 def make_handler(store):
     class Handler(MockHandler):
         log_name = "todo-mock"
+        allowed_methods = ("GET", "POST", "DELETE")
 
         def route(self, method, path, query, body):
+            def q(name):
+                return query.get(name, [None])[0]
+
+            if path == "/senior/todos" and method == "GET":
+                value = q("date")
+                the_date = parse_date(value, "date") if value is not None else store.today()
+                return 200, {"date": the_date.isoformat(), "todos": store.occurrences(q("user_id"), the_date)}
+            m = COMPLETIONS_PATH.fullmatch(path)
+            if m and method == "POST" and m[2] is None:
+                return store.complete(m[1], body)
+            if m and method == "DELETE" and m[2] is not None:
+                return store.uncomplete(m[1], m[2], q("user_id"))
             if path != "/todos":
                 return super().route(method, path, query, body)
             if method == "POST":

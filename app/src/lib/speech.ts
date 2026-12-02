@@ -46,8 +46,8 @@ export function wallClock(iso: string): { date: string; hour: number; minute: nu
 }
 
 /** 할 일 시각 칸: "오후 3시 반" / 때로 등록한 것은 "아침 (오전 8시)" / 시각 미정은 null */
-export function todoTimeLabel(todo: Pick<Todo, 'nextAt' | 'timeHint'>): string | null {
-  const clock = todo.nextAt ? wallClock(todo.nextAt) : null;
+export function todoTimeLabel(todo: Pick<Todo, 'at' | 'timeHint'>): string | null {
+  const clock = todo.at ? wallClock(todo.at) : null;
   const time = clock ? timePhrase(clock.hour, clock.minute) : null;
   if (todo.timeHint) return time ? `${HINT_NAME[todo.timeHint]} (${time})` : HINT_NAME[todo.timeHint];
   return time;

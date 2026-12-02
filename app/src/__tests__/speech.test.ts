@@ -18,17 +18,17 @@ describe('timePhrase: #77 "시각 읽는 법" 표 (A speech.time_phrase와 같�
 
 describe('todoTimeLabel', () => {
   it('시각으로 등록한 할 일은 시각만', () => {
-    expect(todoTimeLabel({ nextAt: '2026-12-03T15:30:00+09:00', timeHint: null })).toBe('오후 3시 반');
+    expect(todoTimeLabel({ at: '2026-12-03T15:30:00+09:00', timeHint: null })).toBe('오후 3시 반');
   });
   it('때로 등록한 할 일은 때 이름 + (시각)', () => {
-    expect(todoTimeLabel({ nextAt: '2026-12-03T08:00:00+09:00', timeHint: 'morning' })).toBe('아침 (오전 8시)');
-    expect(todoTimeLabel({ nextAt: '2026-12-03T21:00:00+09:00', timeHint: 'bedtime' })).toBe('주무시기 전 (오후 9시)');
+    expect(todoTimeLabel({ at: '2026-12-03T08:00:00+09:00', timeHint: 'morning' })).toBe('아침 (오전 8시)');
+    expect(todoTimeLabel({ at: '2026-12-03T21:00:00+09:00', timeHint: 'bedtime' })).toBe('주무시기 전 (오후 9시)');
   });
   it('기기 시간대로 바꾸지 않음 (UTC로 와도 그 벽시계 그대로)', () => {
-    expect(todoTimeLabel({ nextAt: '2026-12-03T06:30:00+00:00', timeHint: null })).toBe('오전 6시 반');
+    expect(todoTimeLabel({ at: '2026-12-03T06:30:00+00:00', timeHint: null })).toBe('오전 6시 반');
   });
   it('시각 미정은 null', () => {
-    expect(todoTimeLabel({ nextAt: null, timeHint: null })).toBeNull();
+    expect(todoTimeLabel({ at: null, timeHint: null })).toBeNull();
   });
 });
 

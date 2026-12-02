@@ -140,6 +140,9 @@ class MockHandler(BaseHTTPRequestHandler):
     def do_PATCH(self):
         self._handle("PATCH")
 
+    def do_DELETE(self):
+        self._handle("DELETE")
+
     def do_OPTIONS(self):  # 웹에서 호출할 때 CORS preflight
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")

@@ -78,9 +78,72 @@ curl -X POST http://127.0.0.1:8045/todos -H "Content-Type: application/json" -d 
 
 > **중복 판단 임시 규칙** (명세에 없어서 mock이 정함): `time`이 null이면 `time_hint`가 같을 때 같은 시각으로 봅니다 (`time`·`time_hint` 둘 다 null끼리도 같음). 반복이라 `date`가 null이면 null끼리 같은 날짜로 봅니다. `title`은 앞뒤 공백을 빼고 비교합니다.
 
+### 어르신 앱용: 오늘 할 일·끝냄 (B 앱 API, 명세 밖, #46)
+
+어르신 앱 T1 "오늘 할 일" 화면이 쓰는 API입니다. A ↔ B 명세가 아니라서 `docs/api-contracts.md`에는 없고, 이름은 할 일 화면 구성안(`docs/screens/senior-todos.md` "B 서버에 필요한 것")의 가칭을 따릅니다. 위 `POST /todos`로 등록한 할 일이 그대로 보입니다.
+
+**그날의 회차 목록**: `GET /senior/todos?user_id=u_123&date=2026-11-23` (`date`가 없으면 오늘, 한국 시각)
+
+```json
+{
+  "date": "2026-11-23",
+  "todos": [
+    {
+      "todo_id": "t_001",
+      "kind": "medication",
+      "title": "혈압약",
+      "occurrence_date": "2026-11-23",
+      "time": null,
+      "time_hint": "morning",
+      "repeat": { "freq": "daily", "weekdays": null },
+      "at": "2026-11-23T08:00:00+09:00",
+      "completed": true,
+      "completed_at": "2026-11-23T08:05:00+09:00"
+    }
+  ]
+}
+```
+
+- 반복 할 일은 **그날 회차 한 줄**로 펼칩니다. 한 번짜리는 그날만, 매일은 시작일(등록한 날)부터, 매주는 그 요일만
+- `time`·`time_hint`·`repeat: { freq, weekdays }`는 명세 1과 같은 이름입니다 (DB의 `repeat_freq`·`repeat_weekdays`는 쓰지 않음)
+- `at`: 그 회차의 시각. `time_hint`는 기본 시각(위 표: morning 08:00 …)으로 바꾼 값. 시각 미정이면 `null`
+- `completed`·`completed_at`: 그 회차를 끝냈는지와 끝낸 시각 (DB `todo_completions`)
+- 순서: `at` 순서, 시각 미정은 맨 뒤
+
+**오늘 회차 끝냄**: `POST /senior/todos/{todo_id}/completions` (T1 "먹었어요"·"다녀왔어요"·"했어요")
+
+```bash
+curl -X POST http://127.0.0.1:8045/senior/todos/t_001/completions -H "Content-Type: application/json" -d '{
+  "request_id": "0b6c3f5e-2d1a-4c8e-9f70-5a2b8c1d4e36",
+  "user_id": "u_123",
+  "occurrence_date": "2026-11-23",
+  "source": "tap"
+}'
+```
+
+```json
+{ "todo_id": "t_001", "occurrence_date": "2026-11-23", "completed": true, "completed_at": "2026-11-23T08:05:00+09:00", "source": "tap" }
+```
+
+**되돌리기**: `DELETE /senior/todos/{todo_id}/completions/{occurrence_date}?user_id=u_123` (T2 "아직 안 먹었어요", 오늘 회차만) → `200` + `{ "todo_id", "occurrence_date", "completed": false, "completed_at": null }`
+
+| 상황 | 응답 |
+| --- | --- |
+| 처음 끝냄 | `201` + 끝낸 기록 |
+| 같은 `request_id`로 다시 보냄 | `200` + 처음 응답 그대로 (명세 공통 규칙과 같은 방식) |
+| 이미 끝낸 회차를 다른 `request_id`로 또 끝냄 | `200` + **처음 기록 그대로** (`completed_at`·`source`도 처음 값, DB UNIQUE `todo_id, occurrence_date`) |
+| 되돌리기 (기록이 없어도) | `200` + `completed: false` (여러 번 눌러도 같음) |
+| `occurrence_date`가 오늘이 아님 (내일 것 미리, 지난 회차) | `400 INVALID_DATE` |
+| 그날 회차가 없는 할 일 (매주 월요일 할 일을 화요일에) | `400 INVALID_DATE` |
+| `source`가 `tap`·`reminder_button`이 아님 | `400 INVALID_REQUEST` (`voice`는 명세 1에 완료 API가 생기면) |
+| 없는 할 일, 다른 사용자의 할 일 | `404 TODO_NOT_FOUND` |
+| `user_id`가 `u_unknown` | `404 USER_NOT_FOUND` |
+
+> **mock이 정한 것**: 끝냈다가 되돌린 뒤 **예전 `request_id`로 다시 보내면** 처음 응답(`completed: true`)을 그대로 돌려주지만 기록은 다시 만들지 않습니다. 앱은 누를 때마다 새 `request_id`를 씁니다. DB `todo_completions`에는 `request_id` 칸이 없어서, 실제 서버는 같은 회차 UNIQUE로 중복을 막습니다.
+
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
-- `GET /todos?user_id=u_123`: 등록된 할 일 목록. "말로 등록한 할 일이 목록에 보이는지" 확인용
+- `GET /todos?user_id=u_123`: 등록된 할 일 목록 (A가 등록 결과 확인용). 앱은 위 `GET /senior/todos`를 씁니다
 - `GET /health`: 서버가 떠 있는지 확인
 - `X-Mock-Fail: 503` 헤더: 강제로 5xx 응답 → A의 재시도(같은 `request_id`로 최대 3번) 확인
 - `X-Mock-Delay: 3` 헤더: 3초 늦게 응답 → 시간 초과 처리 확인 (최대 30초, 숫자가 아니거나 음수면 무시)
