@@ -31,6 +31,7 @@ from .parse import (
     parse_yes_no,
     refuses,
     says_am_pm,
+    says_more,
     time_mentions,
 )
 
@@ -115,6 +116,9 @@ class TodoConversation:
                 self.current = fixed
                 self.unclear_count = 0
                 return speech.confirm_question(fixed, self.today)
+        if answer in (YES, NO) and not collected and says_more(text):
+            # "네, 그리고 모레 은행도 가야 해" → 함께 말한 할 일은 뒤에 줄 세움 (지금 할 일을 다시 뽑은 것은 빼고)
+            self._collect(text, message_id, skip=self.current)
         if answer == YES:
             reply = self._register(self.current)
             nxt = self._next()

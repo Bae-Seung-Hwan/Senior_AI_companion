@@ -452,5 +452,50 @@ class FifthReviewTest(unittest.TestCase):
         self.assertEqual(len(api.bodies), 1)
 
 
+class SixthReviewTest(unittest.TestCase):
+    """다섯 번째 코드 리뷰 (#72): "네 시죠"를 동의로 읽음, 네/아니요와 함께 말한 할 일이 사라짐."""
+
+    def test_네_시로_시작하는_바로잡기는_동의가_아님(self):
+        for text in ("네 시죠", "네 시였어", "네 시만 돼", "네 시고", "네 시래", "네 시던가", "네 시를 말한 거야",
+                     "아니 네 시였어"):
+            api = FakeApi()
+            c = conversation(FakeExtractor([DENTIST_3]), api)
+            c.handle("…")
+            self.assertEqual(c.handle(text), "내일 오후 4시 치과 예약, 등록해 드릴까요?", text)
+            self.assertEqual(api.bodies, [], text)
+        c = conversation(FakeExtractor([DENTIST_3]))
+        c.handle("…")
+        self.assertEqual(c.handle("아니 다섯 시만 돼"), "내일 오후 5시 치과 예약, 등록해 드릴까요?")
+
+    def test_네_시로_시작하는데_시각이_아니면_다시_여쭘(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("네 시키는 대로 해"), "내일 오후 3시 치과 예약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.")
+        self.assertEqual(api.bodies, [])
+
+    def test_네_아니요와_함께_말한_할_일도_물음(self):
+        cases = (("네, 그리고 모레 은행도 가야 해", BANK, "내일 오후 3시 치과 예약, 등록해 두었어요.",
+                  "은행 가기는 몇 시로 알려 드릴까요?"),
+                 ("네, 그리고 매일 아침 혈압약도 먹어야 해", PILL, "내일 오후 3시 치과 예약, 등록해 두었어요.",
+                  "혈압약"),
+                 ("아니 안 갈래, 대신 모레 은행은 가야 해", BANK, "알겠어요, 등록하지 않을게요.",
+                  "은행 가기는 몇 시로 알려 드릴까요?"))
+        for text, other, first, question in cases:
+            c = conversation(FakeExtractor([DENTIST_3], [DENTIST_3, other]))
+            c.handle("…")
+            reply = c.handle(text)
+            self.assertTrue(reply.startswith(first), reply)
+            self.assertIn(question, reply)
+            self.assertNotIn("치과 예약, 등록해 드릴까요", reply)  # 다시 뽑은 지금 할 일은 또 묻지 않음
+
+    def test_네_한_마디면_추출기를_부르지_않음(self):
+        ex = FakeExtractor([DENTIST_3])
+        c = conversation(ex)
+        c.handle("…")
+        c.handle("네")
+        self.assertEqual(ex.calls, ["…"])
+
+
 if __name__ == "__main__":
     unittest.main()

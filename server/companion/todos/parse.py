@@ -60,6 +60,16 @@ def is_asking_back(text: str) -> bool:
     return not _REQUEST_PATTERNS.search(t) or bool(_QUESTION_WORDS.search(t))
 
 
+# 네/아니요 말고 다른 말을 이어 붙였다는 표시 ("네, 그리고 모레 은행도", "아니, 대신 은행은 가야 해")
+_MORE_WORDS = ("그리고", "또", "대신", "근데", "그런데", "참")
+
+
+def says_more(text: str) -> bool:
+    """네/아니요 대답에 다른 말(새 할 일일 수 있음)을 붙였는지. "네" 한 마디마다 추출기를 부르지 않으려고 쓴다."""
+    words = _normalize(text).split()
+    return len(words) > 3 or any(w in _MORE_WORDS or w.startswith(("그리고", "대신")) for w in words)
+
+
 def refuses(text: str) -> bool:
     """시각을 말했어도 바로잡기가 아니라 분명히 거절하는 말인지."""
     t = _normalize(text)
@@ -80,6 +90,8 @@ def parse_yes_no(text: str) -> str | None:
         return NO
     if is_asking_back(text):
         return None  # "네?"는 동의가 아니라 못 들었다는 뜻 → 다시 읽어 드림
+    if _STARTS_WITH_NE_SI.match(text) and not _TIME_RE.search(t):
+        return None  # "네 시…"인데 시각으로 못 읽음 → 바로잡으려던 말일 수 있어 다시 읽어 드림
     words = t.split()
     if (words and _YES_FIRST_WORD.fullmatch(words[0])) or _YES_PATTERNS.search(t):
         return YES
@@ -93,13 +105,16 @@ _NATIVE_HOURS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 
 _SINO = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
 
 _HOUR = "|".join(sorted(_NATIVE_HOURS, key=len, reverse=True))
+# "시" 뒤에 붙어 시각이 아닌 다른 낱말이 되는 것만 뺀다 ("두 시간", "네, 시키는 대로", "시작", "시장", "시계").
+# 허용 목록으로 두면 "네 시죠", "네 시였어"처럼 목록에 없는 어미가 붙을 때 시각을 놓치고 "네"가 동의로 읽힌다
+_NOT_TIME_AFTER_SI = r"간|키|켜|킨|작|장|계|청|골|험|합|원|내|댁|집|식|설|어머|아버|금치"
 _TIME_RE = re.compile(
     rf"(?P<period>오전|오후|아침|낮|점심|저녁|밤|새벽)?\s*"
-    rf"(?P<hour>\d{{1,2}}|{_HOUR})\s*시(?!간)"  # "두 시간"은 시각이 아님
+    rf"(?P<hour>\d{{1,2}}|{_HOUR})\s*시(?!{_NOT_TIME_AFTER_SI})"
     rf"(?:\s*(?P<half>반)|\s*(?P<minute>\d{{1,2}}|[가-힣]{{1,5}})\s*분)?"
-    # 시각 뒤에는 끝·띄어쓰기·조사만 온다. "네, 시키는 대로"의 "네 시", "시작", "시장"은 시각이 아님
-    rf"(?=$|[^가-힣]|[에엔요야예이쯤경무로으까부정가는도면라랑하니지인거말께전후])"
 )
+# 쉼표 없이 "네 시…"로 시작하는 말. 시각으로 읽지 못했으면 "네"만 보고 동의로 보지 않는다
+_STARTS_WITH_NE_SI = re.compile(r"\s*네\s*시")
 
 _NATIVE_TENS = {"열": 10, "스물": 20, "서른": 30, "마흔": 40, "쉰": 50}
 _NATIVE_ONES = {"한": 1, "하나": 1, "두": 2, "둘": 2, "세": 3, "셋": 3, "네": 4, "넷": 4,
