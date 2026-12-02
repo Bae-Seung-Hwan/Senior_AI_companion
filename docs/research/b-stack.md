@@ -155,14 +155,14 @@ B 영역 데이터는 서로 **관계가 많고 이력이 중요합니다.**
 - [ ] 인앱결제: RevenueCat으로 시작할지
 - [ ] DB: PostgreSQL + 관리형 서비스, 국내 리전
 
-## 7. 결론 (회의 후 작성)
+## 7. 결론 (B 제안, A 확인 대기)
 
-- 앱 프레임워크:
-- 앱 푸시:
+- 앱 프레임워크: React Native + Expo
+- 앱 푸시: Expo Push
 - 알림톡 대행사: MVP에서는 쓰지 않음 (2026-11-24)
-- 인앱결제 검증:
-- DB:
-- 이유:
+- 인앱결제 검증: RevenueCat
+- DB: Supabase PostgreSQL (서울 `ap-northeast-2`), 로그인은 Supabase Auth
+- 이유: 2인 팀이 서버를 직접 관리하지 않고 쉽게 쓸 수 있는 것. 자세한 이유는 [기술 스택](../tech-stack.md)
 
 ## 출처
 
