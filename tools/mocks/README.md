@@ -211,7 +211,7 @@ curl -X POST http://127.0.0.1:8048/guardian-reports/daily -H "Content-Type: appl
   "request_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
   "user_id": "u_share_all",
   "date": "2026-11-22",
-  "brief": "오늘도 편안하게 잘 지내셨어요.",
+  "brief": "AI와 여섯 번 이야기를 나누셨어요.",
   "sections": {
     "schedule": "오후에 치과에 다녀오셨고, 혈압약도 잘 챙겨 드셨어요.",
     "health": "무릎이 조금 쑤신다고 하셔서 집에서 쉬셨어요.",
@@ -364,10 +364,10 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 | --- | --- |
 | `high` 발송 | `alert` `urgent` `sent` + `re_alert` `urgent` `queued` (`scheduled_at`: 발송 시각 + 5분) |
 | `medium` 발송 | `alert` `normal` `sent`만 |
-| 올릴 때 (`medium` → `high`) | `alert` `urgent` `sent` + `re_alert` `queued`를 다시 보냄 (처음 `normal` 줄은 그대로) |
+| 올릴 때 (`medium` → `high`) | `alert` `urgent` `sent` + `re_alert` `queued`를 다시 보냄. 처음 `normal` 줄은 보냈으면 그대로, 아직 안 보냈으면(`queued`) `canceled` |
 | 낮출 때 (`high` → `medium`) | 추가 없음. 아직 안 보낸 `re_alert`만 `canceled`로 바꿈 (이미 `sent`인 줄은 취소하지 않음) |
-| `dismissed` | `follow_up` `normal` `sent` ("어르신이 괜찮다고 응답하셨어요") |
-| 보호자가 알림을 열어 봄 (mock 전용 엔드포인트) | 추가 없음. 아직 안 보낸 `re_alert`만 `canceled` |
+| `dismissed` | `follow_up` `normal` `sent` (문구는 명세 4: 응급 "괜찮다고 하셨어요", 사기 "확인은 필요 없다고 하셨어요") |
+| 보호자가 알림을 열어 봄 (mock 전용 엔드포인트) | 추가 없음. 아직 안 보낸 줄(`alert`·`re_alert`·`follow_up`)을 모두 `canceled`, 처음 연 시각을 `opened_at`에 남김 (명세 공통 규칙, [보호자 화면 구성안](../../docs/screens/guardian.md) "열어 본 기록") |
 
 - 상태가 바뀌어도 줄을 지우지 않습니다. PATCH 응답에는 POST 때의 줄이 바뀐 상태로 함께 들어갑니다
 - **`kind: "alert"`인 줄이 전부 `failed`이거나 `deliveries`가 비어 있으면** A는 응급일 때 어르신에게 119 직접 전화를 안내합니다. `u_push_fail`로 확인할 수 있습니다
@@ -415,7 +415,7 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
-- `POST /alerts/{alert_id}/opened`: 보호자가 알림을 열어 본 것으로 보고 아직 안 보낸 재알림을 `canceled`로. 본문 없음, 응답은 PATCH와 같은 모양
+- `POST /alerts/{alert_id}/opened`: 보호자가 앱에서 알림을 열어 본 것으로 보고 아직 안 보낸 줄(`alert`·`re_alert`·`follow_up`)을 모두 `canceled`로, 처음 연 시각을 `opened_at`에 남김 (다시 열면 취소만 다시 하고 시각은 그대로). 본문 없음, 응답은 PATCH와 같은 모양에 `opened_at`을 더함. `GET /alerts`의 알림에도 `opened_at`이 보임
 - `GET /alerts?user_id=u_123`: 받은 알림 목록. 지금 `severity`와 원래 요청값 `requested_severity`, `user_response`, `responded_at`, 받은 `reason`·`evidence`·`category`·`stage`·`detected_at`도 함께 보임
 - `GET /alerts/{alert_id}`: 알림 하나. 목록 한 줄과 같은 모양에 어르신 번호 `phone`을 더함. 앱의 보호자 G5 화면(긴급 알림 상세)이 씁니다. 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76 구성안)
   - `phone`은 mock이 번호를 몰라서 **늘 `null`** → 앱에서 전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요" 안내가 뜹니다

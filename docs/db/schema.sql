@@ -27,7 +27,7 @@ CREATE TABLE users (
     name          text        NOT NULL,                 -- 실명
     display_name  text,                                 -- AI가 부르는 호칭 (예: "김영자 님")
     birth_year    smallint    CHECK (birth_year BETWEEN 1900 AND 2100),
-    phone         text,                                 -- E.164 (+8210...). 알림톡 발송에 사용 (MVP 이후. MVP는 앱 푸시만)
+    phone         text,                                 -- E.164 (+8210...). 보호자 앱 "어르신께 전화" 버튼(#76), 알림톡 발송(MVP 이후). 소셜 가입이면 비어 있을 수 있음
     region_code   text        REFERENCES regions(code), -- 동네(행정동). null이면 아직 안 정함 → 명세 5 empty_reason "no_region"
     timezone      text        NOT NULL DEFAULT 'Asia/Seoul',
     created_at    timestamptz NOT NULL DEFAULT now(),
@@ -187,11 +187,15 @@ CREATE TABLE reminders (
     todo_id         bigint      NOT NULL REFERENCES todos(id),
     occurrence_date date        NOT NULL,
     scheduled_at    timestamptz NOT NULL,
+    kind            text        NOT NULL DEFAULT 'due' CHECK (kind IN ('before', 'due', 'repeat')),  -- 미리 알림 / 정한 시각 / 다시 알림 (README 14)
     status          text        NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'sent', 'failed', 'canceled')),
-    sent_at         timestamptz,
-    UNIQUE (todo_id, scheduled_at)
+    sent_at         timestamptz
 );
+-- 같은 할 일·같은 시각에 알림은 하나. 취소한 줄은 빼고 셈 (고치기에서 취소 + 같은 시각 새 줄, 07:30 → 08:00 되돌리기, #77)
+CREATE UNIQUE INDEX reminders_one_time ON reminders (todo_id, scheduled_at) WHERE status <> 'canceled';
 CREATE INDEX reminders_due ON reminders (scheduled_at) WHERE status = 'scheduled';
+-- 다시 알림은 회차마다 한 번 (#77 T6). 줄 수로 세면 일정의 미리 알림(before)과 섞여서 kind로 막음. 대답해서 취소한 줄은 빼고
+CREATE UNIQUE INDEX reminders_one_repeat ON reminders (todo_id, occurrence_date) WHERE kind = 'repeat' AND status <> 'canceled';
 
 -- ─────────────────────────────────────────────
 -- 3. 보호자 전송 (#13, 명세 3·4)
@@ -266,9 +270,9 @@ CREATE TABLE notification_deliveries (
                             'queued',              -- 보낼 차례를 기다림 (방해 금지라 아침까지 미룸, 아직 때가 안 된 re_alert 포함)
                             'scheduled',           -- 나중에 묶어서 보냄 (무료 등급 하루 요약 주 1회). scheduled_at 필수
                             'sent', 'failed',
-                            'canceled')),          -- 아직 안 보낸 재알림 취소 (보호자가 이미 열어 봄 / severity를 낮춤). 보낸 것은 취소하지 않음
+                            'canceled')),          -- 아직 안 보낸 줄 취소 (보호자가 앱에서 이미 봄 / severity를 낮춰 필요 없어진 재알림). 보낸 것은 취소하지 않음
     scheduled_at        timestamptz,                    -- 보낼 예정 시각. scheduled와 대기 중인 re_alert에 필수. 보낸 뒤·취소 뒤에도 값은 남김
-    opened_at           timestamptz,                    -- 받은 사람이 푸시를 열어 본 시각. alert를 열어 봤으면 re_alert를 canceled로
+    opened_at           timestamptz,                    -- 받은 사람이 그 내용(요약·알림)을 앱에서 처음 본 시각 (푸시로 열었든 앱 안에서 열었든). 열면 안 보낸 줄은 canceled로 (README 11)
     fallback_of         bigint      REFERENCES notification_deliveries(id),  -- (MVP 이후) 푸시 실패 → 알림톡 대체 발송
     provider_message_id text,
     error_code          text,
@@ -281,7 +285,7 @@ CREATE TABLE notification_deliveries (
     -- scheduled_at: 주 1회 묶음(scheduled)은 하루 요약에만 쓰고 예정 시각 필수. 재알림은 대기·보냄·취소 모두 예정 시각이 있음
     CHECK (status <> 'scheduled' OR (kind IS NOT DISTINCT FROM 'report' AND scheduled_at IS NOT NULL)),
     CHECK (kind IS DISTINCT FROM 're_alert' OR scheduled_at IS NOT NULL),
-    CHECK (opened_at IS NULL OR status = 'sent')                     -- 보낸 것만 열어 볼 수 있음
+    CHECK (opened_at IS NULL OR status NOT IN ('queued', 'scheduled'))  -- 열면 안 보낸 줄을 먼저 canceled로 바꾸므로, 기다리는 줄에는 열어 본 기록이 없음
 );
 CREATE INDEX notification_deliveries_subject ON notification_deliveries (subject_type, subject_id, recipient_id);
 CREATE INDEX notification_deliveries_queue ON notification_deliveries (created_at) WHERE status = 'queued';

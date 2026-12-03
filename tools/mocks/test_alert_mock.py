@@ -123,6 +123,13 @@ class StoreTest(unittest.TestCase):
         _, resp = self.respond(first["alert_id"], "no_response")
         self.assertEqual((resp["severity"], resp["deliveries"]), ("high", [NORMAL, URGENT, RE_ALERT]))
 
+    def test_올릴_때_아직_안_보낸_처음_알림은_취소(self):
+        # 방해 금지로 처음 medium 알림이 queued인 경우 (mock에는 방해 금지가 없어서 직접 만듦)
+        _, first = self.create(type="emergency", severity="medium")
+        self.store.alerts[first["alert_id"]]["deliveries"][0]["status"] = "queued"
+        _, resp = self.respond(first["alert_id"], "no_response")
+        self.assertEqual(resp["deliveries"], [{**NORMAL, "status": "canceled"}, URGENT, RE_ALERT])
+
     def test_사기_no_response는_그대로(self):
         _, first = self.create(type="fraud", severity="medium")
         _, resp = self.respond(first["alert_id"], "no_response")
@@ -190,6 +197,7 @@ class StoreTest(unittest.TestCase):
         _, first = self.create(type="emergency", severity="high")
         status, resp = self.store.open(first["alert_id"])
         self.assertEqual((status, resp["deliveries"]), (200, [URGENT, RE_ALERT_CANCELED]))
+        self.assertEqual(resp["opened_at"], NOW.isoformat())
         # 다시 열어도 그대로, 이후 선택도 정상 처리
         self.assertEqual(self.store.open(first["alert_id"])[1], resp)
         _, resp = self.respond(first["alert_id"], "dismissed")
@@ -197,6 +205,21 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(ApiError) as ctx:
             self.store.open("al_999")
         self.assertEqual((ctx.exception.status, ctx.exception.code), (404, "NOT_FOUND"))
+
+    def test_열면_안_보낸_줄을_종류와_상관없이_취소하고_처음_연_시각만_남김(self):
+        times = iter([NOW, NOW, datetime(2026, 11, 22, 14, 30, tzinfo=KST)])
+        store = Store(clock=lambda: next(times))
+        _, first = store.create(req(type="emergency", severity="medium"))
+        alert = store.alerts[first["alert_id"]]
+        alert["deliveries"][0]["status"] = "queued"  # 방해 금지로 미룬 처음 알림
+        store.respond(first["alert_id"], patch("dismissed"))
+        alert["deliveries"][-1]["status"] = "queued"  # 방해 금지로 미룬 후속 푸시
+        _, resp = store.open(first["alert_id"])
+        self.assertEqual([d["status"] for d in resp["deliveries"]], ["canceled", "canceled"])
+        self.assertEqual(resp["opened_at"], NOW.isoformat())
+        _, again = store.open(first["alert_id"])  # 14:30에 다시 열어도 처음 연 시각 그대로
+        self.assertEqual(again["opened_at"], NOW.isoformat())
+        self.assertEqual(store.list()[0]["opened_at"], NOW.isoformat())
 
     # --- 보호자 앱 G5용 알림 하나 (mock 전용) ---
 
