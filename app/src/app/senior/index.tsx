@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { View } from 'react-native';
 
 import { fetchTodos, type Todo } from '@/api/b';
@@ -8,8 +8,8 @@ import { Card } from '@/components/Card';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
-import { repeatLabel, todayIn, todoTimeLabel } from '@/lib/speech';
-import { DONE_FAILED, DONE_WORD, doneLabel } from '@/lib/todoDone';
+import { msUntilNextDay, todayIn } from '@/lib/speech';
+import { DONE_FAILED, DONE_WORD, doneLabel, todoKey, whenLabel } from '@/lib/todoDone';
 import { useLoad } from '@/lib/useLoad';
 import { useTodoDone } from '@/lib/useTodoDone';
 
@@ -24,6 +24,12 @@ export default function SeniorTodos() {
   const load = useCallback(() => fetchTodos(userId), [userId]);
   const [state, reload] = useLoad(load);
   const done = useTodoDone(userId, state.status === 'ok' ? state.data : NO_TODOS, { onSaved: reload });
+
+  // 화면을 켜 둔 채 자정이 지나면 새 날의 목록을 받음. 안 그러면 날짜만 바뀌어 버튼이 설명 없이 사라짐 (#85 A 리뷰)
+  useEffect(() => {
+    const timer = setTimeout(reload, msUntilNextDay());
+    return () => clearTimeout(timer);
+  }, [reload, state]);
 
   if (state.status === 'loading') return <Screen><Loading /></Screen>;
   if (state.status === 'error') return <Screen><LoadFailed onRetry={reload} /></Screen>;
@@ -44,7 +50,7 @@ export default function SeniorTodos() {
 
   const row = (t: Todo) => (
     <TodoRow
-      key={`${t.todoId}@${t.occurrenceDate}`}
+      key={todoKey(t)}
       todo={t}
       completedAt={done.completedAt(t)}
       // 오늘 회차만 끝낼 수 있음 (내일 것을 미리 끝낸 것으로 적지 않게, #77 T1)
@@ -80,7 +86,7 @@ type RowProps = {
  * 줄을 긋거나 흐리게 하지 않고, 시각이 지났는데 안 끝낸 것에도 아무 표시를 더하지 않습니다 (#77 T1 규칙).
  */
 function TodoRow({ todo, completedAt, canComplete, failed, onDone }: RowProps) {
-  const when = [repeatLabel(todo.repeat), todoTimeLabel(todo) ?? '알림 없음'].filter(Boolean).join(' ');
+  const when = whenLabel(todo);
   return (
     <Card>
       <Txt variant="secondary">{when}</Txt>
@@ -96,3 +102,4 @@ function TodoRow({ todo, completedAt, canComplete, failed, onDone }: RowProps) {
     </Card>
   );
 }
+

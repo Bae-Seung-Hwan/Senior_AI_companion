@@ -199,6 +199,24 @@ class SeniorTodosTest(unittest.TestCase):
         self.assertEqual(first[0], 201)
         self.assertEqual(self.store.complete(tid, {**body, "source": "reminder_button"}), (200, first[1]))
 
+    def test_같은_request_id를_다른_할_일이나_사람에게_쓰면_400(self):
+        tid = self.add(title="혈압약", date="2026-11-23", time="21:00")
+        other = self.add(title="치과", date="2026-11-23", time="15:00")
+        rid = str(uuid.uuid4())
+        self.assertEqual(self.done(tid, request_id=rid)[0], 201)
+        self.assertEqual(self.error_code(self.done, other, request_id=rid), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.error_code(self.done, tid, request_id=rid, user_id="u_456"), (400, "INVALID_REQUEST"))
+        self.assertFalse(self.day("2026-11-23")[0]["completed"])  # 치과(15:00)는 끝나지 않음
+
+    def test_되돌린_뒤_같은_request_id로_다시_보내면_새로_기록(self):
+        tid = self.add(date="2026-11-23", time="21:00")
+        rid = str(uuid.uuid4())
+        self.done(tid, request_id=rid)
+        self.store.uncomplete(tid, "2026-11-23", "u_123")
+        status, resp = self.done(tid, request_id=rid)
+        self.assertEqual((status, resp["completed"]), (201, True))
+        self.assertTrue(self.day("2026-11-23")[0]["completed"])
+
     def test_되돌리기(self):
         tid = self.add(date="2026-11-23", time="21:00")
         self.done(tid)

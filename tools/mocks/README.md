@@ -139,7 +139,7 @@ curl -X POST http://127.0.0.1:8045/senior/todos/t_001/completions -H "Content-Ty
 | 없는 할 일, 다른 사용자의 할 일 | `404 TODO_NOT_FOUND` |
 | `user_id`가 `u_unknown` | `404 USER_NOT_FOUND` |
 
-> **mock이 정한 것**: 끝냈다가 되돌린 뒤 **예전 `request_id`로 다시 보내면** 처음 응답(`completed: true`)을 그대로 돌려주지만 기록은 다시 만들지 않습니다. 앱은 누를 때마다 새 `request_id`를 씁니다. DB `todo_completions`에는 `request_id` 칸이 없어서, 실제 서버는 같은 회차 UNIQUE로 중복을 막습니다.
+> **mock이 정한 것**: 끝냈다가 되돌린 뒤 **예전 `request_id`로 다시 보내면** 새로 기록합니다 (되돌릴 때 그 회차를 끝냈던 `request_id`를 잊음). 같은 `request_id`를 **다른 사용자나 다른 할 일**에 보내면 처음 결과(남의 끝냄 기록)를 돌려주지 않고 `400 INVALID_REQUEST`입니다. 앱은 누를 때마다 새 `request_id`를 씁니다. DB `todo_completions`에는 `request_id` 칸이 없어서, 실제 서버는 같은 회차 UNIQUE로 중복을 막습니다.
 
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 

@@ -137,3 +137,49 @@ it('시각이 지났는데 안 끝낸 것에도 따로 표시하지 않음', asy
   expect(await screen.findByText('먹었어요')).toBeTruthy();
   expect(screen.queryByText(/놓침|늦음|지났/)).toBeNull();
 });
+
+it('먼저 받은 목록이 늦게 와도 방금 끝낸 표시를 지우지 않음 (#85 A 리뷰 1번)', async () => {
+  const loads: ReturnType<typeof deferred<Todo[]>>[] = [];
+  mockFetchTodos.mockImplementation(() => {
+    const d = deferred<Todo[]>();
+    loads.push(d);
+    return d.promise;
+  });
+  mockComplete.mockResolvedValueOnce('2026-12-02T08:05:00+09:00').mockResolvedValueOnce('2026-12-02T10:00:00+09:00');
+  await render(<SeniorTodos />);
+  await act(async () => loads[0].resolve(list));
+
+  await fireEvent.press(await screen.findByText('먹었어요')); // A 성공 → R1 시작
+  await fireEvent.press(screen.getByText('했어요')); // B 성공 → R2 시작
+  expect(loads).toHaveLength(3);
+
+  const aDone = todo({ completedAt: '2026-12-02T08:05:00+09:00' });
+  const bDone = { ...list[2], completedAt: '2026-12-02T10:00:00+09:00' };
+  await act(async () => loads[2].resolve([aDone, list[1], bDone])); // R2 (새 목록)
+  await act(async () => loads[1].resolve([aDone, list[1], list[2]])); // R1이 늦게 옴 (B 기록 전 목록)
+  expect(screen.getByText('✔ 했어요')).toBeTruthy();
+  expect(screen.queryByText('했어요')).toBeNull();
+});
+
+it('끝낸 뒤 다시 불러오기가 실패해도 목록과 끝낸 표시를 그대로 둠 (#85 A 리뷰 2번)', async () => {
+  mockComplete.mockResolvedValue('2026-12-02T08:05:00+09:00');
+  await render(<SeniorTodos />);
+  mockFetchTodos.mockRejectedValueOnce(new Error('NETWORK'));
+  await fireEvent.press(await screen.findByText('먹었어요'));
+  expect(await screen.findByText('✔ 먹었어요 · 오전 8시 5분')).toBeTruthy();
+  expect(screen.queryByText(/불러오지 못했어요/)).toBeNull();
+  expect(titles()).toEqual(['혈압약', '치과 예약', '관리비 내기']);
+});
+
+it('실패 안내는 다시 받은 목록에 끝난 것으로 나오면 지움', async () => {
+  mockComplete.mockRejectedValueOnce(new Error('NETWORK')).mockResolvedValueOnce('2026-12-02T16:40:00+09:00');
+  await render(<SeniorTodos />);
+  await fireEvent.press(await screen.findByText('먹었어요'));
+  expect(await screen.findByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeTruthy();
+
+  // 다른 줄을 끝내서 다시 받은 목록에, 실패했던 혈압약이 (늦게라도) 기록돼 있음
+  mockFetchTodos.mockResolvedValue([todo({ completedAt: '2026-12-02T08:06:00+09:00' }), ...list.slice(1)]);
+  await fireEvent.press(screen.getByText('다녀왔어요'));
+  expect(await screen.findByText('✔ 먹었어요 · 오전 8시 6분')).toBeTruthy();
+  expect(screen.queryByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeNull();
+});

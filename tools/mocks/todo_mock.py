@@ -208,7 +208,11 @@ class Store:
             rid = body.get("request_id")
             key = ("complete", rid)
             if isinstance(rid, str) and key in self.by_request_id:
-                return 200, self.by_request_id[key]
+                done_user, done_todo, resp = self.by_request_id[key]
+                if (done_user, done_todo) != (body.get("user_id"), todo_id):
+                    # 다른 사용자·할 일에 쓴 request_id: 처음 결과(남의 끝냄 기록)를 돌려주지 않음 (#85 A 리뷰)
+                    raise invalid("request_id가 이미 다른 할 일에 쓰였습니다")
+                return 200, resp
             require_uuid(rid)
             todo = self._todo_for(todo_id, body.get("user_id"))
             if body.get("source") not in COMPLETION_SOURCES:
@@ -226,7 +230,7 @@ class Store:
                     "completed_at": self.clock().replace(microsecond=0).isoformat(),
                     "source": body["source"],
                 }
-            self.by_request_id[key] = resp
+            self.by_request_id[key] = (body["user_id"], todo["todo_id"], resp)
             return status, resp
 
     def uncomplete(self, todo_id, occurrence_date, user_id):
@@ -235,6 +239,11 @@ class Store:
             todo = self._todo_for(todo_id, user_id)
             the_date = self._today_occurrence(todo, occurrence_date)
             todo.get("completions", {}).pop(the_date, None)
+            # 되돌린 회차를 끝냈던 request_id는 잊음. 같은 값으로 다시 보내면 새로 기록 (처음 결과만 돌려주고 기록이 없는 일 막기)
+            self.by_request_id = {
+                k: v for k, v in self.by_request_id.items()
+                if not (k[0] == "complete" and v[1] == todo["todo_id"] and v[2]["occurrence_date"] == the_date.isoformat())
+            }
             return 200, {"todo_id": todo["todo_id"], "occurrence_date": the_date.isoformat(),
                          "completed": False, "completed_at": None}
 

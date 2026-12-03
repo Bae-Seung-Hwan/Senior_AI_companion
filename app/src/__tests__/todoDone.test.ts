@@ -1,5 +1,6 @@
 import { completeTodo, fetchTodos, undoTodoDone } from '@/api/b';
-import { DONE_WORD, doneLabel, doneSpoken, newRequestId, nowWallClock, todoKey } from '@/lib/todoDone';
+import { msUntilNextDay } from '@/lib/speech';
+import { DONE_WORD, doneLabel, doneSpoken, newRequestId, nowWallClock, todoKey, whenLabel } from '@/lib/todoDone';
 
 describe('끝냄 말 (#77 T1 표)', () => {
   it('종류별 버튼', () => {
@@ -122,4 +123,21 @@ describe('B 앱 API 호출 모양 (todo mock)', () => {
     expect(init.method).toBe('DELETE');
     expect(init.body).toBeUndefined();
   });
+});
+
+describe('줄 위의 작은 글씨 (whenLabel)', () => {
+  it.each([
+    [{ repeat: { freq: 'daily' as const }, at: '2026-12-02T08:00:00+09:00', timeHint: 'morning' as const }, '매일 아침 (오전 8시)'],
+    [{ repeat: null, at: '2026-12-02T15:30:00+09:00', timeHint: null }, '오후 3시 반'],
+    [{ repeat: { freq: 'daily' as const }, at: null, timeHint: null }, '매일'],
+    [{ repeat: { freq: 'weekly' as const, weekdays: ['MON'] }, at: null, timeHint: null }, '매주 월요일'],
+    [{ repeat: null, at: null, timeHint: null }, '알림 없음'],
+  ])('%j → %s', (todo, expected) => {
+    expect(whenLabel(todo)).toBe(expected);
+  });
+});
+
+it('msUntilNextDay: 한국 시각 다음 날 0시 + 1초', () => {
+  expect(msUntilNextDay(Date.parse('2026-12-02T23:59:00+09:00'))).toBe(61_000);
+  expect(msUntilNextDay(Date.parse('2026-12-02T00:00:00+09:00'))).toBe(24 * 3600_000 + 1000);
 });

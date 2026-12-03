@@ -83,6 +83,13 @@ export function todayIn(timeZone = 'Asia/Seoul', now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
+/** 다음 날 0시(사용자 시간대, 지금은 한국 고정)까지 남은 시간. 1초 여유를 둠 */
+export function msUntilNextDay(now = Date.now()): number {
+  const today = todayIn('Asia/Seoul', new Date(now));
+  const next = Date.parse(`${today}T00:00:00+09:00`) + 24 * 60 * 60 * 1000;
+  return next - now + 1000;
+}
+
 /** 화면과 푸시에서 어르신을 부르는 말 (#76 "어르신 호칭"). 실명은 로그인(#40) 뒤에 받음 */
 export function seniorName(displayName: string | null): string {
   return displayName ?? '어르신';

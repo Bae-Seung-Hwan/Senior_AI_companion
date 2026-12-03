@@ -2,7 +2,7 @@
  * 할 일 끝냄 버튼의 말 (#77 T1 표). 쉬운 말: "완료" 대신 먹었어요·다녀왔어요·했어요.
  */
 import type { Todo, TodoKind } from '@/api/b';
-import { timePhrase, wallClock } from '@/lib/speech';
+import { repeatLabel, timePhrase, todoTimeLabel, wallClock } from '@/lib/speech';
 
 /** 끝냄 버튼 글자 */
 export const DONE_WORD: Record<TodoKind, string> = {
@@ -68,4 +68,15 @@ export function newRequestId(): string {
     const r = Math.floor(Math.random() * 16);
     return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
+}
+
+/**
+ * 줄 위의 작은 글씨: "매일 아침 (오전 8시)" / "오후 3시 반" / 반복인데 시각이 없으면 "매일"만 /
+ * 반복도 시각도 없으면 "알림 없음". "매일 알림 없음"처럼 읽히지 않게 (#85 A 리뷰)
+ */
+export function whenLabel(todo: Pick<Todo, 'repeat' | 'at' | 'timeHint'>): string {
+  const repeat = repeatLabel(todo.repeat);
+  const time = todoTimeLabel(todo);
+  if (time) return [repeat, time].filter(Boolean).join(' ');
+  return repeat ?? '알림 없음';
 }
