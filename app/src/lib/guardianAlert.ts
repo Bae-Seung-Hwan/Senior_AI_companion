@@ -7,6 +7,9 @@ import { dateLabel, timePhrase, wallClock } from '@/lib/speech';
 
 type ForResponse = { type: AlertType; userResponse: string };
 
+/** 모르는 반응 값(명세에 새로 생긴 값 등)일 때. 빈 줄이나 "응급, . 자세히 보기"가 되지 않게 */
+export const UNKNOWN_RESPONSE = '어르신 반응을 확인해 주세요';
+
 /** G5 "어르신 반응 문구". 사기의 dismissed는 "괜찮다고"라고 쓰지 않음 (보호자가 안심하면 안 돼서) */
 export function responseText(a: ForResponse): string {
   switch (a.userResponse) {
@@ -25,7 +28,7 @@ export function responseText(a: ForResponse): string {
     case 'helpline_requested': // 가칭. #68에서 명세 값이 정해지면 맞춤
       return '109 상담 전화 연결을 고르셨어요';
     default:
-      return '';
+      return UNKNOWN_RESPONSE;
   }
 }
 

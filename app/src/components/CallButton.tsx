@@ -18,6 +18,12 @@ type Props = {
  */
 export function CallButton({ label, number, hint }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeFor, setNoticeFor] = useState(number);
+  // 다시 불러와 번호가 생기거나 바뀌면 예전 안내("번호가 아직 등록되지 않았어요")는 지움 (React "props가 바뀔 때 state 맞추기")
+  if (noticeFor !== number) {
+    setNoticeFor(number);
+    setNotice(null);
+  }
 
   const onPress = async () => {
     const message = await openDialer(number);

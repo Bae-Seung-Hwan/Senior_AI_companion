@@ -1,4 +1,4 @@
-import { fetchGuardianAlert, fetchGuardianReport } from '@/api/b';
+import { fetchGuardianAlert, fetchGuardianReport, fetchGuardianReports } from '@/api/b';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -52,13 +52,16 @@ describe('fetchGuardianAlert (mock GET /alerts/{id})', () => {
   it('없는 알림(404)은 null, 다른 오류는 그대로', async () => {
     respond(404, { error: { code: 'NOT_FOUND', message: '없는 alert_id입니다' } });
     await expect(fetchGuardianAlert('al_999')).resolves.toBeNull();
+    respond(404, { error: { code: 'HTTP_ERROR', message: '없는 경로' } }); // 경로가 없는 예전 mock
+    await expect(fetchGuardianAlert('al_001')).rejects.toMatchObject({ status: 404 });
     respond(500, { error: { code: 'MOCK_FAILURE', message: 'x' } });
     await expect(fetchGuardianAlert('al_001')).rejects.toMatchObject({ status: 500 });
   });
 });
 
 describe('fetchGuardianReport (mock guardian_view)', () => {
-  const view = (id: string, over = {}) => ({
+  const view = (id: string, over = {}, sentAt: string | null = '2026-11-22T21:00:00+09:00') => ({
+    sent_at: sentAt,
     guardian_view: { report_id: id, date: '2026-11-22', brief: 'AI와 여섯 번 이야기를 나누셨어요.', sections: {}, stats: {}, ...over },
   });
 
@@ -84,5 +87,12 @@ describe('fetchGuardianReport (mock guardian_view)', () => {
   it('없는 요약은 null', async () => {
     respond(200, { reports: [view('r_001')] });
     await expect(fetchGuardianReport('u_123', 'r_404')).resolves.toBeNull();
+  });
+
+  it('아직 안 보낸 요약(sent_at 없음)은 목록에도 상세에도 없음', async () => {
+    respond(200, { reports: [view('r_001'), view('r_002', {}, null)] });
+    await expect(fetchGuardianReport('u_123', 'r_002')).resolves.toBeNull();
+    respond(200, { reports: [view('r_001'), view('r_002', {}, null)] });
+    await expect(fetchGuardianReports('u_123')).resolves.toHaveLength(1);
   });
 });

@@ -18,8 +18,10 @@ import { useLoad } from '@/lib/useLoad';
  * 화면이 보일 때마다 다시 불러와서 어르신 반응이 바뀌면 다시 그림.
  */
 export default function GuardianAlertScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const load = useCallback(() => fetchGuardianAlert(String(id)), [id]);
+  const { id: raw } = useLocalSearchParams<{ id: string | string[] }>();
+  // 같은 이름 파라미터가 겹치면 배열로 올 수 있음
+  const id = Array.isArray(raw) ? raw[0] : raw;
+  const load = useCallback(() => fetchGuardianAlert(id ?? ''), [id]);
   const [state, reload] = useLoad(load);
 
   return (

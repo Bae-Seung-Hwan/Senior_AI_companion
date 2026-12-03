@@ -178,7 +178,9 @@ export async function fetchGuardianAlert(alertId: string): Promise<GuardianAlert
   try {
     a = await getJson(`${Api.alert}/alerts/${encodeURIComponent(alertId)}`);
   } catch (e) {
-    if ((e as { status?: number }).status === 404) return null; // ApiError 404: 없는 알림
+    // 없는 알림만 null. 경로가 없을 때의 404(설정 문제, 예전 mock)는 오류로 보여서 가리지 않음
+    const err = e as { status?: number; code?: string };
+    if (err.status === 404 && err.code === 'NOT_FOUND') return null;
     throw e;
   }
   return {

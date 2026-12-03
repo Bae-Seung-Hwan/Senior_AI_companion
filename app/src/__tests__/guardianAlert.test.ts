@@ -37,8 +37,8 @@ describe('responseText: #76 G5 "어르신 반응 문구" 표', () => {
     expect(responseText({ type: 'fraud', userResponse: 'dismissed' })).toBe('확인은 필요 없다고 하셨어요');
   });
 
-  it('모르는 값은 빈 문자열 (잘못된 문구를 지어내지 않음)', () => {
-    expect(responseText({ type: 'fraud', userResponse: 'something_new' })).toBe('');
+  it('모르는 값은 확인을 부탁하는 기본 문구 (선택을 지어내지 않고, 빈 줄도 아님)', () => {
+    expect(responseText({ type: 'fraud', userResponse: 'something_new' })).toBe('어르신 반응을 확인해 주세요');
   });
 });
 

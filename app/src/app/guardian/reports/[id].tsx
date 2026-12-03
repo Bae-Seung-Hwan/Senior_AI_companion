@@ -17,8 +17,10 @@ import { useLoad } from '@/lib/useLoad';
  * 공유 범위를 적용한 모양(mock `guardian_view`)만 씁니다. 공유하지 않은 항목은 칸 자체가 없음.
  */
 export default function GuardianReportScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const load = useCallback(() => fetchGuardianReport(Api.demoSeniorId, String(id)), [id]);
+  const { id: raw } = useLocalSearchParams<{ id: string | string[] }>();
+  // 같은 이름 파라미터가 겹치면 배열로 올 수 있음
+  const id = Array.isArray(raw) ? raw[0] : raw;
+  const load = useCallback(() => fetchGuardianReport(Api.demoSeniorId, id ?? ''), [id]);
   const [state, reload] = useLoad(load);
   const report = state.status === 'ok' ? state.data : null;
 

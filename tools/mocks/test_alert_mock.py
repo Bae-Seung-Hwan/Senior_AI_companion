@@ -280,6 +280,8 @@ class StoreTest(unittest.TestCase):
             {"stage": "soon"},
             {"type": "fraud", "stage": "acute"},  # 응급의 stage
             {"type": "emergency", "stage": "already_acted"},  # 사기의 stage
+            {"type": "emergency", "stage": ["acute"]},  # 문자열이 아님 → 500이 아니라 400
+            {"type": "fraud", "stage": 1},
         ]
         for over in bad_cases:
             with self.subTest(over=over):

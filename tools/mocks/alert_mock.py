@@ -110,7 +110,7 @@ def validate_post(body):
     if body.get("category") is not None:
         require_text(body["category"], "category")
     stage = body.get("stage")
-    if stage is not None and stage not in STAGES[body["type"]]:
+    if stage is not None and (not isinstance(stage, str) or stage not in STAGES[body["type"]]):
         raise invalid(f"{body['type']}의 stage는 " + " / ".join(sorted(STAGES[body["type"]])) + " 중 하나여야 합니다")
 
 
