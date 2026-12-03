@@ -12,19 +12,40 @@ export class ApiError extends Error {
   }
 }
 
-export async function getJson<T>(url: string, timeoutMs = Api.timeoutMs): Promise<T> {
+export function getJson<T>(url: string, timeoutMs = Api.timeoutMs): Promise<T> {
+  return requestJson<T>('GET', url, undefined, timeoutMs);
+}
+
+/** 기록을 남기는 호출 (POST·DELETE 등). 본문은 JSON. 시간 초과·에러 처리는 getJson과 같음 */
+export function sendJson<T>(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  url: string,
+  body?: unknown,
+  timeoutMs = Api.timeoutMs,
+): Promise<T> {
+  return requestJson<T>(method, url, body, timeoutMs);
+}
+
+async function requestJson<T>(method: string, url: string, body: unknown, timeoutMs: number): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
-  let body: unknown;
+  let data: unknown;
   try {
     try {
-      res = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+      res = await fetch(url, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
+      });
     } catch {
       throw new ApiError(0, 'NETWORK', '서버에 연결하지 못했어요');
     }
     // 본문을 다 받을 때까지 시간 제한 안 (헤더만 오고 본문이 멈추는 경우)
-    body = await Promise.race([
+    data = await Promise.race([
       res.json().catch(() => null),
       new Promise<never>((_, reject) => {
         if (controller.signal.aborted) reject(new ApiError(0, 'NETWORK', '서버에 연결하지 못했어요'));
@@ -35,8 +56,8 @@ export async function getJson<T>(url: string, timeoutMs = Api.timeoutMs): Promis
     clearTimeout(timer);
   }
   if (!res.ok) {
-    const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
+    const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
     throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `HTTP ${res.status}`);
   }
-  return body as T;
+  return data as T;
 }

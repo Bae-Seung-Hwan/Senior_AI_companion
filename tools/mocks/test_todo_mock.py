@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from http.server import ThreadingHTTPServer
 
 from todo_mock import KST, ApiError, Store, make_handler
@@ -127,6 +127,132 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(status, 201)
 
 
+class SeniorTodosTest(unittest.TestCase):
+    """어르신 앱용 회차 목록·끝냄 (B 앱 API, #46)"""
+
+    def setUp(self):
+        self.now = NOW
+        self.store = Store(clock=lambda: self.now)
+
+    def add(self, **over):
+        return self.store.create(req(**over))[1]["todo_id"]
+
+    def done(self, todo_id, **over):
+        body = {"request_id": str(uuid.uuid4()), "user_id": "u_123",
+                "occurrence_date": "2026-11-23", "source": "tap", **over}
+        return self.store.complete(todo_id, body)
+
+    def day(self, the_date):
+        return self.store.occurrences("u_123", date.fromisoformat(the_date))
+
+    def error_code(self, fn, *args, **kwargs):
+        with self.assertRaises(ApiError) as ctx:
+            fn(*args, **kwargs)
+        return ctx.exception.status, ctx.exception.code
+
+    def test_회차_목록_칸(self):
+        tid = self.add(kind="medication", title="혈압약", date=None, time=None,
+                       time_hint="morning", repeat={"freq": "daily"})
+        self.assertEqual(self.day("2026-11-23"), [{
+            "todo_id": tid, "kind": "medication", "title": "혈압약", "occurrence_date": "2026-11-23",
+            "time": None, "time_hint": "morning", "repeat": {"freq": "daily", "weekdays": None},
+            "at": "2026-11-23T08:00:00+09:00", "completed": False, "completed_at": None,
+        }])
+
+    def test_그날_회차만_시각_순_시각_미정은_뒤(self):
+        self.add(title="치과", date="2026-11-23", time="15:30")
+        self.add(title="관리비 내기", kind="task", date="2026-11-23", time=None)
+        self.add(title="혈압약", date=None, time=None, time_hint="bedtime", repeat={"freq": "daily"})
+        self.add(title="수영", date=None, time="09:00", repeat={"freq": "weekly", "weekdays": ["THU"]})
+        self.add(title="안과", date="2026-11-24", time="11:00")
+        self.assertEqual([t["title"] for t in self.day("2026-11-23")], ["치과", "혈압약", "관리비 내기"])
+        self.assertEqual([t["title"] for t in self.day("2026-11-24")], ["안과", "혈압약"])
+        self.assertEqual([t["title"] for t in self.day("2026-11-26")], ["수영", "혈압약"])  # 목요일
+        self.assertEqual(self.day("2026-11-22"), [])  # 반복은 등록한 날부터
+
+    def test_오늘_오후에_등록한_매일_아침_약도_오늘_목록에(self):
+        # 10시에 "매일 아침(08:00)"을 등록 → 알림은 내일부터지만 오늘 회차는 보임 (#77 T1 규칙)
+        tid = self.add(date=None, time=None, time_hint="morning", repeat={"freq": "daily"})
+        self.assertEqual([t["todo_id"] for t in self.day("2026-11-23")], [tid])
+
+    def test_끝냄_기록과_목록(self):
+        tid = self.add(date=None, time="21:00", repeat={"freq": "daily"})
+        self.now = NOW.replace(hour=8, minute=5, second=7, microsecond=123)
+        status, resp = self.done(tid)
+        self.assertEqual(status, 201)
+        self.assertEqual(resp, {"todo_id": tid, "occurrence_date": "2026-11-23", "completed": True,
+                                "completed_at": "2026-11-23T08:05:07+09:00", "source": "tap"})
+        row = self.day("2026-11-23")[0]
+        self.assertEqual((row["completed"], row["completed_at"]), (True, "2026-11-23T08:05:07+09:00"))
+        self.assertFalse(self.day("2026-11-24")[0]["completed"])  # 회차마다 따로
+
+    def test_같은_회차_두_번이면_처음_결과(self):
+        tid = self.add(title="혈압약", date="2026-11-23", time="21:00")
+        _, first = self.done(tid)
+        self.now = NOW.replace(hour=11)
+        self.assertEqual(self.done(tid, source="reminder_button"), (200, first))
+
+    def test_같은_request_id는_처음_응답_그대로(self):
+        tid = self.add(date="2026-11-23", time="21:00")
+        body = {"request_id": str(uuid.uuid4()), "user_id": "u_123", "occurrence_date": "2026-11-23", "source": "tap"}
+        first = self.store.complete(tid, body)
+        self.assertEqual(first[0], 201)
+        self.assertEqual(self.store.complete(tid, {**body, "source": "reminder_button"}), (200, first[1]))
+
+    def test_같은_request_id를_다른_할_일이나_사람에게_쓰면_400(self):
+        tid = self.add(title="혈압약", date="2026-11-23", time="21:00")
+        other = self.add(title="치과", date="2026-11-23", time="15:00")
+        rid = str(uuid.uuid4())
+        self.assertEqual(self.done(tid, request_id=rid)[0], 201)
+        self.assertEqual(self.error_code(self.done, other, request_id=rid), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.error_code(self.done, tid, request_id=rid, user_id="u_456"), (400, "INVALID_REQUEST"))
+        self.assertFalse(self.day("2026-11-23")[0]["completed"])  # 치과(15:00)는 끝나지 않음
+
+    def test_되돌린_뒤_같은_request_id로_다시_보내면_새로_기록(self):
+        tid = self.add(date="2026-11-23", time="21:00")
+        rid = str(uuid.uuid4())
+        self.done(tid, request_id=rid)
+        self.store.uncomplete(tid, "2026-11-23", "u_123")
+        status, resp = self.done(tid, request_id=rid)
+        self.assertEqual((status, resp["completed"]), (201, True))
+        self.assertTrue(self.day("2026-11-23")[0]["completed"])
+
+    def test_되돌리기(self):
+        tid = self.add(date="2026-11-23", time="21:00")
+        self.done(tid)
+        status, resp = self.store.uncomplete(tid, "2026-11-23", "u_123")
+        self.assertEqual(status, 200)
+        self.assertEqual(resp, {"todo_id": tid, "occurrence_date": "2026-11-23",
+                                "completed": False, "completed_at": None})
+        self.assertFalse(self.day("2026-11-23")[0]["completed"])
+        self.assertEqual(self.store.uncomplete(tid, "2026-11-23", "u_123")[0], 200)  # 다시 눌러도 같음
+        self.assertEqual(self.done(tid)[0], 201)  # 새로 끝낼 수 있음
+
+    def test_끝냄_오류(self):
+        tid = self.add(date=None, time="21:00", repeat={"freq": "weekly", "weekdays": ["MON", "WED"]})
+        self.assertEqual(self.error_code(self.done, tid, occurrence_date="2026-11-24"), (400, "INVALID_DATE"))
+        self.assertEqual(self.error_code(self.done, tid, occurrence_date="2026-11-22"), (400, "INVALID_DATE"))
+        self.assertEqual(self.error_code(self.done, tid, occurrence_date="11월 23일"), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.error_code(self.done, tid, source="voice"), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.error_code(self.done, tid, request_id="abc"), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.error_code(self.done, "t_999"), (404, "TODO_NOT_FOUND"))
+        self.assertEqual(self.error_code(self.done, tid, user_id="u_456"), (404, "TODO_NOT_FOUND"))
+        self.assertEqual(self.error_code(self.done, tid, user_id="u_unknown"), (404, "USER_NOT_FOUND"))
+        self.assertEqual(self.error_code(self.store.uncomplete, tid, "2026-11-24", "u_123"), (400, "INVALID_DATE"))
+        self.assertEqual(self.error_code(self.store.occurrences, "u_unknown", NOW.date()), (404, "USER_NOT_FOUND"))
+
+    def test_그날_회차가_없으면_끝낼_수_없음(self):
+        self.now = NOW.replace(day=24)  # 화요일
+        tid = self.add(date=None, time="21:00", repeat={"freq": "weekly", "weekdays": ["MON"]})
+        self.assertEqual(self.error_code(self.done, tid, occurrence_date="2026-11-24"), (400, "INVALID_DATE"))
+
+    def test_확인용_목록에는_계산용_칸이_없음(self):
+        tid = self.add(date="2026-11-23", time="21:00")
+        self.done(tid)
+        self.assertEqual(set(self.store.list()[0]), {"todo_id", "title", "next_at", "reminder",
+                                                     "user_id", "kind", "request"})
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -176,6 +302,40 @@ class HttpTest(unittest.TestCase):
         for value in ("abc", "-1"):
             status, _ = self.call("POST", "/todos", req(title=f"지연 {value}"), headers={"X-Mock-Delay": value})
             self.assertEqual(status, 201)
+
+    def test_회차_목록_끝냄_되돌리기(self):
+        _, made = self.call("POST", "/todos", req(user_id="u_app", date="2026-11-23", time="21:00",
+                                                  kind="medication", title="혈압약"))
+        tid = made["todo_id"]
+        status, day = self.call("GET", "/senior/todos?user_id=u_app")  # date 없으면 오늘
+        self.assertEqual(status, 200)
+        self.assertEqual(day["date"], "2026-11-23")
+        self.assertEqual([(t["todo_id"], t["completed"]) for t in day["todos"]], [(tid, False)])
+
+        body = {"request_id": str(uuid.uuid4()), "user_id": "u_app", "occurrence_date": "2026-11-23", "source": "tap"}
+        status, resp = self.call("POST", f"/senior/todos/{tid}/completions", body)
+        self.assertEqual((status, resp["completed"]), (201, True))
+        self.assertEqual(self.call("POST", f"/senior/todos/{tid}/completions", body), (200, resp))
+        _, day = self.call("GET", "/senior/todos?user_id=u_app&date=2026-11-23")
+        self.assertEqual(day["todos"][0]["completed_at"], resp["completed_at"])
+
+        status, resp = self.call("DELETE", f"/senior/todos/{tid}/completions/2026-11-23?user_id=u_app")
+        self.assertEqual((status, resp["completed"]), (200, False))
+        _, day = self.call("GET", "/senior/todos?user_id=u_app")
+        self.assertFalse(day["todos"][0]["completed"])
+
+    def test_회차_목록_오류(self):
+        status, resp = self.call("GET", "/senior/todos?user_id=u_app&date=tomorrow")
+        self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"))
+        status, resp = self.call("POST", "/senior/todos/t_999/completions",
+                                 {"request_id": str(uuid.uuid4()), "user_id": "u_app",
+                                  "occurrence_date": "2026-11-23", "source": "tap"})
+        self.assertEqual((status, resp["error"]["code"]), (404, "TODO_NOT_FOUND"))
+
+    def test_DELETE_preflight_허용(self):
+        r = urllib.request.Request(self.base + "/senior/todos/t_001/completions/2026-11-23", method="OPTIONS")
+        with urllib.request.urlopen(r) as resp:
+            self.assertIn("DELETE", resp.headers["Access-Control-Allow-Methods"])
 
     def test_JSON_아님(self):
         r = urllib.request.Request(self.base + "/todos", data=b"{", method="POST")

@@ -1,4 +1,4 @@
-import { ApiError, getJson } from '@/api/http';
+import { ApiError, getJson, sendJson } from '@/api/http';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -55,4 +55,20 @@ it('헤더가 온 뒤 본문이 멈춰도 시간이 지나면 NETWORK', async ()
   await Promise.resolve();
   jest.advanceTimersByTime(1000);
   await expect(pending).rejects.toMatchObject({ code: 'NETWORK' });
+});
+
+it('sendJson은 메서드·JSON 본문을 보내고 에러 형식은 같음', async () => {
+  respond(400, { error: { code: 'INVALID_DATE', message: '오늘 회차만' } });
+  await expect(sendJson('POST', 'http://x/senior/todos/t_001/completions', { a: 1 })).rejects.toMatchObject({
+    status: 400,
+    code: 'INVALID_DATE',
+  });
+  const [, init] = (globalThis.fetch as jest.Mock).mock.calls[0];
+  expect(init).toMatchObject({ method: 'POST', body: '{"a":1}' });
+  expect(init.headers['Content-Type']).toBe('application/json');
+});
+
+it('sendJson 연결 실패도 NETWORK', async () => {
+  globalThis.fetch = jest.fn().mockRejectedValue(new TypeError('Network request failed'));
+  await expect(sendJson('DELETE', 'http://x')).rejects.toMatchObject({ status: 0, code: 'NETWORK' });
 });

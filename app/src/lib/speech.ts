@@ -46,8 +46,8 @@ export function wallClock(iso: string): { date: string; hour: number; minute: nu
 }
 
 /** 할 일 시각 칸: "오후 3시 반" / 때로 등록한 것은 "아침 (오전 8시)" / 시각 미정은 null */
-export function todoTimeLabel(todo: Pick<Todo, 'nextAt' | 'timeHint'>): string | null {
-  const clock = todo.nextAt ? wallClock(todo.nextAt) : null;
+export function todoTimeLabel(todo: Pick<Todo, 'at' | 'timeHint'>): string | null {
+  const clock = todo.at ? wallClock(todo.at) : null;
   const time = clock ? timePhrase(clock.hour, clock.minute) : null;
   if (todo.timeHint) return time ? `${HINT_NAME[todo.timeHint]} (${time})` : HINT_NAME[todo.timeHint];
   return time;
@@ -81,6 +81,13 @@ export function dateLabel(date: string, today: string): string {
 /** 지금 한국 시각 기준 오늘 날짜. 사용자 시간대(명세 7 `timezone`)는 로그인 뒤 받아서 씀 */
 export function todayIn(timeZone = 'Asia/Seoul', now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/** 다음 날 0시(사용자 시간대, 지금은 한국 고정)까지 남은 시간. 1초 여유를 둠 */
+export function msUntilNextDay(now = Date.now()): number {
+  const today = todayIn('Asia/Seoul', new Date(now));
+  const next = Date.parse(`${today}T00:00:00+09:00`) + 24 * 60 * 60 * 1000;
+  return next - now + 1000;
 }
 
 /** 화면과 푸시에서 어르신을 부르는 말 (#76 "어르신 호칭"). 실명은 로그인(#40) 뒤에 받음 */
