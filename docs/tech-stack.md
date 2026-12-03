@@ -56,25 +56,33 @@ b-stack.md 0장 비교 그대로입니다.
 - **FastAPI를 쓰는 이유**: A의 지금 HTTP 서버(`api_server.py`, 표준 라이브러리)를 옮기기 쉽고, 요청 본문 검사(Pydantic)와 API 문서(`/docs`)가 저절로 생겨서 앱을 만들 때 그대로 봅니다
 - **A ↔ B 서버 사이 인증**: 서버끼리만 아는 키를 `Authorization: Bearer …`로 보냄 (Render 환경 변수). 명세 공통 규칙에 한 줄 더합니다
 - **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰을 보내고, A·B 서버는 그 토큰(JWT)만 확인합니다
-- **A의 대화 기록**: 지금은 JSON 파일(`.conversations/`)인데, Render는 서버를 다시 띄우면 파일이 사라집니다. 같은 Supabase에 A 전용 `companion` 스키마를 두는 것을 제안합니다 (B는 읽지 않음). A가 정해 주세요
+- **A의 대화 기록과 재전송 큐**: 지금은 둘 다 로컬 파일입니다 (대화 기록 `.conversations/`, B에 못 보낸 4-1·4-2·6-2를 다시 보내는 큐 `--queue-dir ../.queue`, #79). Render는 배포·재시작마다 디스크를 지워서, 그대로 두면 B 장애 중에 쌓인 기록이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **둘 다 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰)
 - 검사: `ruff` + `pytest` (A가 이미 씀). CI `server` 검사 자리를 이걸로 채웁니다
+- **CI가 `server-b/`를 보게 하기**: 지금 `.github/workflows/ci.yml`의 경로 필터는 `server/**`만이라, `server-b/`만 바꾼 PR은 검사를 건너뛰고 `ci-ok`는 건너뛴 것을 통과로 봅니다. 그대로 `main`에 머지되면 Render가 자동 배포합니다. `server-b/`를 만드는 첫 PR에서 필터에 `server-b/**`와 `server-b` 검사를 같이 넣습니다 (7장 1주차)
 
 ## 3. 서버 배포: Render
 
 | 할 일 | Render에서 |
 | --- | --- |
 | A 서버, B 서버 | Web Service 두 개 (GitHub `main`에 머지하면 자동 배포) |
-| 복약·할 일 알림, 긴급 알림 5분 재알림, 방해 금지 뒤 보내기 | B **Background Worker** 하나 (DB의 `reminders`·`notification_deliveries`를 보고 보냄) |
-| A의 못 보낸 알림 다시 보내기 (30초마다) | A 서버 안의 스레드 그대로 (#79) |
-| 하루 요약 배치 | **Cron Job** (A). Render 시각은 UTC라 21:00 KST는 `0 12 * * *` |
+| 복약·할 일 알림, 긴급 알림 5분 재알림, 방해 금지 뒤 보내기 | 시연까지는 **B 서버 안의 스레드**(A의 재전송 스레드처럼). 사용자가 늘면 B **Background Worker**로 뺌. 어느 쪽이든 DB의 `reminders`·`notification_deliveries`를 보고 보냄 |
+| A의 못 보낸 알림 다시 보내기 (30초마다) | A 서버 안의 스레드 그대로 (#79). 큐는 `companion` 스키마 (2장) |
+| 하루 요약 만들기 | **Cron Job** (A). 따로 뜨는 컴퓨터라 웹 서비스 디스크를 못 봅니다. 그래서 **대화 기록을 `companion` 스키마로 옮긴 다음에** 켭니다 (순서: 스키마 → cron, 7장) |
+| 하루 요약 보내기 | B. 어르신마다 `user_preferences.report_send_time`이 달라서(명세 7), A가 미리 만들어 보내 두면 B가 그 시각에 보호자에게 보냅니다 |
+
+- **요약 만드는 시각** (A 제안 반영): 21:00 고정 cron 하나로 만들면 보내는 건 늘 21시 넘어서이고, 21시보다 이른 `report_send_time`은 못 맞춥니다. **만들기는 미리, 보내기는 B가 `report_send_time`에** 합니다. cron을 언제 몇 번 돌릴지(예: 하루 한 번 20:30, 또는 매시 30분에 다음 한 시간 안에 보낼 사람만)는 A가 정합니다. Render cron 시각은 UTC입니다 (20:30 KST = `30 11 * * *`)
 
 - 서버 컴퓨터·HTTPS 인증서·재시작을 Render가 맡습니다. 설정은 저장소의 `render.yaml` 한 파일에 둡니다
 - **서울 리전이 없어서 싱가포르**를 씁니다 (DB는 서울). 서버가 대화 내용을 처리하는 곳이 국외라, Claude API(미국)와 함께 **개인정보 처리방침에 국외 이전**으로 적어야 합니다 (어차피 Claude API 때문에 필요)
-- 시연 전까지는 무료·최소 요금제로 충분합니다. 베타 때 서버가 잠들지 않는 요금제로 올립니다 (긴급 알림은 바로 가야 함)
+- **요금 (2026-12-03 Render 요금표·문서 확인, #82 A 리뷰)**
+  - 무료는 **Web Service만** 있습니다. **Background Worker·Cron Job은 무료가 없습니다** (Worker 최소 $7/월, Cron은 최소 $0.00016/분이라 하루 몇 분이면 월 1달러도 안 됨)
+  - 무료 Web Service는 **15분 동안 요청이 없으면 잠들고, 다음 요청에 깨는 데 약 1분**이 걸립니다. A의 음성 중 B 호출은 최대 약 7초라(#72·#75) 응급 문장 → `POST /alerts`가 시간 초과로 끝나고 보호자 푸시가 늦습니다. A가 잠들면 A의 30초 재전송 스레드도 멈춥니다
+  - 그래서 **긴급 알림을 보여 주는 시연과 베타는 A·B 두 서버 모두 잠들지 않는 유료(Starter, 각 $7/월)**로 합니다. 알림 작업은 B 서버 안 스레드로 두면 Worker 요금이 없어서 시연 때 약 **월 $14 + cron 몇 센트**입니다
+  - 혼자 개발할 때만 무료로 써도 됩니다 (첫 요청이 1분 늦는 것을 알고 씀)
 
 ## 4. DB: Supabase PostgreSQL (서울)
 
-- `docs/db/schema.sql`을 **그대로** 넣습니다 (B가 로컬 PostgreSQL 18로 확인함). 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓습니다
+- `docs/db/schema.sql`을 **그대로** 넣습니다. PostgreSQL 15 이상이 필요하고(`NULLS NOT DISTINCT`), DB README의 2차 리뷰 확인은 19.0, #76·#77 반영분은 로컬 18.4에서 다시 넣어 확인했습니다. Supabase 새 프로젝트의 PostgreSQL 버전도 15 이상이면 됩니다. 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓습니다
 - 관리 화면(Table Editor)에서 표를 바로 보고 고칠 수 있어서 시연 데이터 넣기가 쉽습니다
 - 모임 위치 찾기(#54)에 필요한 PostGIS도 켜기만 하면 됩니다
 - 앱이 DB에 **직접 붙지 않습니다**. 앱은 A·B 서버만 부르고, 서버가 DB를 씁니다 (공유 범위·동의 규칙을 서버 한곳에서 지키려고)
@@ -83,7 +91,9 @@ b-stack.md 0장 비교 그대로입니다.
 
 - 어르신·보호자 모두 **카카오**로, iPhone은 스토어 규칙상 **Apple 로그인**도 둡니다
 - 가입하면 Supabase가 사용자 ID를 만들고, B가 `users` 행을 만들어 이어 붙입니다. 이어 붙이는 곳은 지금 스키마의 `auth_identities`에 `provider`를 하나 더하거나(`supabase`), 카카오·Apple ID를 그대로 넣는 쪽 중 B가 뼈대를 만들며 정합니다
-- **첫 주에 확인할 위험**: Supabase의 카카오 로그인은 웹 로그인 창 방식이라 카카오톡 앱으로 바로 로그인하는 것보다 한 단계 깁니다. development build에서 먼저 해 보고, 어르신에게 어려우면 카카오 SDK로 받은 토큰을 Supabase에 넘기는 방식(`signInWithIdToken`)으로 바꿉니다
+- **첫 주에 확인할 위험**: Supabase의 카카오 로그인은 웹 로그인 창 방식이라 카카오톡 앱으로 바로 로그인하는 것보다 한 단계 깁니다. development build에서 먼저 해 보고, 어르신에게 어려우면 카카오 SDK로 받은 ID 토큰을 Supabase에 넘기는 방식(`signInWithIdToken`)으로 바꿉니다
+  - 이 대비책도 쉽지 않습니다: b-stack.md 0장대로 **카카오 공식 React Native SDK가 없어서** 비공식 라이브러리나 네이티브 코드(Expo config plugin)가 필요합니다. 카카오 개발자 콘솔에서 OpenID Connect를 켜고 `openid` 범위를 받아야 ID 토큰이 나옵니다
+  - **이메일 동의**: Supabase 문서상 카카오 `account_email` 동의 항목은 **비즈 앱**(사업자 정보 등록)만 쓸 수 있습니다. 비즈 앱이 아니면 `account_email`을 빼고 Supabase 카카오 설정의 **"Allow users without an email"**을 켭니다. 우리는 이메일을 쓰지 않아서 이쪽으로 갑니다 (7장 1주차에 확인)
 
 ## 6. 푸시·결제·음성
 
@@ -97,11 +107,12 @@ b-stack.md 0장 비교 그대로입니다.
 | 순서 | 누가 | 할 일 |
 | --- | --- | --- |
 | 1 | B | Supabase 프로젝트(서울) 만들고 `schema.sql` 넣기, 두 사람 초대 |
-| 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로 |
-| 3 | A | `api_server.py`를 FastAPI로 옮기기, 대화 기록 저장 곳 정하기 |
-| 4 | A·B | Render에 두 서버 올리기 (`render.yaml`), 서버 사이 키 |
-| 5 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험 (5장 위험) |
-| 6 | A | 기기 STT → `POST /conversation/turns` → TTS를 앱에 붙이기 |
+| 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. **같은 PR에서 CI 경로 필터에 `server-b/**`와 검사 더하기** (2장) |
+| 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송 큐를 `companion` 스키마로** (2장) |
+| 4 | A·B | Render에 두 서버 올리기 (`render.yaml`, 시연용은 Starter), 서버 사이 키 |
+| 5 | A | 3번 뒤에 하루 요약 Cron Job 켜기 (스키마 → cron 순서, 3장) |
+| 6 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험. 카카오 비즈 앱 여부·"Allow users without an email"·OpenID Connect 확인 (5장 위험) |
+| 7 | A | 기기 STT → `POST /conversation/turns` → TTS를 앱에 붙이기 |
 
 첫 시연 목표("말로 할 일 등록 → 보호자가 요약 받기")에 필요한 것만 위 순서로 하고, 결제·모임은 그 뒤에 합니다.
 
@@ -110,5 +121,5 @@ b-stack.md 0장 비교 그대로입니다.
 - [Supabase: Available regions](https://supabase.com/docs/guides/platform/regions) (Northeast Asia, Seoul `ap-northeast-2`)
 - [Supabase: Login with Kakao](https://supabase.com/docs/guides/auth/social-login/auth-kakao)
 - [Expo SDK 58 changelog](https://expo.dev/changelog/sdk-58) (React Native 0.88)
-- [Render: Regions](https://render.com/docs/regions), [Render: Cron jobs](https://render.com/docs/cronjobs)
+- [Render: Regions](https://render.com/docs/regions), [Render: Cron jobs](https://render.com/docs/cronjobs), [Render: Pricing](https://render.com/pricing), [Render: Free instances](https://render.com/docs/free) (2026-12-03 확인: Worker·Cron 무료 없음, 무료 웹은 15분 뒤 잠들고 깨는 데 약 1분)
 - 푸시·결제·앱 프레임워크 출처는 [b-stack.md](research/b-stack.md), LLM·STT·TTS는 [voice-stack.md](research/voice-stack.md)
