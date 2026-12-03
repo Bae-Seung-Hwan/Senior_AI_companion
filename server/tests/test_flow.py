@@ -426,7 +426,8 @@ class FifthReviewTest(unittest.TestCase):
         api = FakeApi()
         c = conversation(FakeExtractor([DENTIST_3]), api)
         c.handle("…")
-        self.assertEqual(c.handle("아니, 세 시"), "내일 오후 3시 치과 예약, 등록해 드릴까요?")  # 새벽 3시로 바꾸지 않음
+        # 새벽 3시로 바꾸지 않고, 바꿀 모양을 몰라 못 알아들은 것으로 쳐서 다시 여쭘
+        self.assertEqual(c.handle("아니, 세 시"), "내일 오후 3시 치과 예약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.")
         self.assertEqual(c.handle("네"), "내일 오후 3시 치과 예약, 등록해 두었어요.")
 
     def test_시각이_든_분명한_거절은_거절(self):
@@ -471,7 +472,7 @@ class SixthReviewTest(unittest.TestCase):
         api = FakeApi()
         c = conversation(FakeExtractor([DENTIST_3]), api)
         c.handle("…")
-        self.assertEqual(c.handle("네 시키는 대로 해"), "내일 오후 3시 치과 예약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.")
+        self.assertEqual(c.handle("네 시간 없어"), "내일 오후 3시 치과 예약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.")
         self.assertEqual(api.bodies, [])
 
     def test_네_아니요와_함께_말한_할_일도_물음(self):
@@ -495,6 +496,146 @@ class SixthReviewTest(unittest.TestCase):
         c.handle("…")
         c.handle("네")
         self.assertEqual(ex.calls, ["…"])
+
+
+class SeventhReviewTest(unittest.TestCase):
+    """#72 승인 리뷰와 그 앞 리뷰의 사소한 것."""
+
+    def test_쉼표_없는_시키다는_동의(self):
+        for text in ("네 시키는 대로 해", "네 시켰어요", "네 시킬게요"):
+            api = FakeApi()
+            c = conversation(FakeExtractor([DENTIST_3]), api)
+            c.handle("…")
+            self.assertEqual(c.handle(text), "내일 오후 3시 치과 예약, 등록해 두었어요.", text)
+            self.assertEqual(api.bodies[0]["time"], "15:00", text)
+
+    def test_시누이는_시각이_아님(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("네 시누이도 같이 가요"), "내일 오후 3시 치과 예약, 등록해 두었어요.")
+        self.assertEqual(api.bodies[0]["time"], "15:00")
+
+    def test_시각과_함께_한_괜찮아_됐어는_바로잡기(self):
+        for text in ("아니 네 시가 괜찮아", "네 시로 해도 괜찮아", "네 시면 됐어"):
+            api = FakeApi()
+            c = conversation(FakeExtractor([DENTIST_3]), api)
+            c.handle("…")
+            self.assertEqual(c.handle(text), "내일 오후 4시 치과 예약, 등록해 드릴까요?", text)
+            self.assertEqual(api.bodies, [], text)
+        c = conversation(FakeExtractor([DENTIST_3]))
+        c.handle("…")
+        self.assertEqual(c.handle("괜찮아요"), "알겠어요, 등록하지 않을게요.")  # 시각이 없으면 그대로 사양
+
+    def test_시각_없는_말고는_몇_시인지_다시_물음(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        api = FakeApi()
+        c = conversation(FakeExtractor([evening]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("아니 일곱 시 말고"), "혈압약은 몇 시로 알려 드릴까요?")
+        self.assertEqual(c.handle("여덟 시"), "내일 오전 8시 혈압약, 등록해 드릴까요?")
+        self.assertEqual(c.handle("네"), "내일 오전 8시 혈압약, 등록해 두었어요.")
+        self.assertEqual(api.bodies[0]["time"], "08:00")
+
+    def test_같은_바로잡기를_되풀이하면_거절로_접음(self):
+        api = FakeApi()
+        c = conversation(FakeExtractor([DENTIST_3], [DENTIST_3], [DENTIST_3]), api)
+        c.handle("…")
+        c.handle("아니, 세 시")
+        self.assertEqual(c.handle("아니, 세 시"), "알겠어요, 등록하지 않을게요.")
+        self.assertEqual(api.bodies, [])
+        self.assertIsNone(c.handle("치과 예약 있어"))  # 거절한 것은 다시 제안하지 않음
+
+    def test_잊지_말고는_시각을_빼는_말이_아님(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        api = FakeApi()
+        c = conversation(FakeExtractor([evening], []), api)
+        c.handle("…")
+        self.assertEqual(c.handle("네, 일곱 시에 잊지 말고 알려 줘"), "내일 오후 7시 혈압약, 등록해 두었어요.")
+        self.assertEqual(api.bodies[0]["time"], "19:00")
+
+    def test_시각보다_앞의_됐어는_거절(self):
+        for text in ("아니 됐어, 일곱 시엔 바빠", "아니요 괜찮습니다 일곱 시에 다른 일 있어요"):
+            evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+            api = FakeApi()
+            c = conversation(FakeExtractor([evening], []), api)
+            c.handle("…")
+            self.assertEqual(c.handle(text), "알겠어요, 등록하지 않을게요.", text)
+            self.assertEqual(api.bodies, [], text)
+
+    def test_같은_시각이_괜찮다면_뒤집지_않음(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        api = FakeApi()
+        c = conversation(FakeExtractor([evening], []), api)
+        c.handle("…")
+        self.assertEqual(c.handle("일곱 시가 괜찮아"), "내일 오후 7시 혈압약, 등록해 드릴까요? 네, 아니요로 말씀해 주세요.")
+        self.assertEqual(api.bodies, [])
+
+    def test_말고가_둘이어도_바꾼_시각을_씀(self):
+        c = conversation(FakeExtractor([DENTIST_3], []))
+        c.handle("…")
+        self.assertEqual(c.handle("세 시 말고 네 시로 해 줘, 치과 말고 병원"), "내일 오후 4시 치과 예약, 등록해 드릴까요?")
+
+    def test_다른_할_일의_시각_말고는_지금_시각을_빼지_않음(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        api = FakeApi()
+        c = conversation(FakeExtractor([evening], [BANK]), api)
+        c.handle("…")
+        reply = c.handle("네, 그리고 열 시 말고 내일 은행")
+        self.assertTrue(reply.startswith("내일 오후 7시 혈압약, 등록해 두었어요."), reply)
+        self.assertEqual(api.bodies[0]["time"], "19:00")
+
+    def test_이어_붙인_말_없이_길게_말한_할_일도_물음(self):
+        c = conversation(FakeExtractor([DENTIST_3], [BANK]))
+        c.handle("…")
+        reply = c.handle("네 우체국 가서 소포 부치기 추가해 줘")
+        self.assertIn("은행 가기는 몇 시로 알려 드릴까요?", reply)  # FakeExtractor가 돌려준 할 일
+
+    def test_지금_할_일을_되풀이한_동의는_추출기를_부르지_않음(self):
+        evening = TodoDraft("medication", "저녁 혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        for text in ("네, 저녁 혈압약 맞아요", "네 그래도 돼요"):
+            ex = FakeExtractor([evening])
+            c = conversation(ex)
+            c.handle("…")
+            c.handle(text)
+            self.assertEqual(ex.calls, ["…"], text)
+
+    def test_공손한_동의는_추출기를_부르지_않음(self):
+        for text in ("네 그렇게 해 주세요", "응 그래 그렇게 해 줘 고마워"):
+            ex = FakeExtractor([DENTIST_3])
+            c = conversation(ex)
+            c.handle("…")
+            self.assertEqual(c.handle(text), "내일 오후 3시 치과 예약, 등록해 두었어요.", text)
+            self.assertEqual(ex.calls, ["…"], text)
+
+    def test_이어_붙인_말_없이_말한_할_일도_물음(self):
+        c = conversation(FakeExtractor([DENTIST_3], [BANK]))
+        c.handle("…")
+        reply = c.handle("네 은행도 가야 해")
+        self.assertIn("은행 가기는 몇 시로 알려 드릴까요?", reply)
+
+
+    def test_시각_말고_대략의_때로_바꿈(self):
+        four = replace(DENTIST_3, time=dt.time(16, 0))
+        api = FakeApi()
+        c = conversation(FakeExtractor([four], []), api)
+        c.handle("…")
+        self.assertEqual(c.handle("네 시 말고 저녁에"), "내일 저녁 치과 예약, 등록해 드릴까요?")
+        self.assertEqual(api.bodies, [])
+
+    def test_예약_응급실_같은_낱말은_새_할_일로_봄(self):
+        from companion.todos.parse import says_more
+        self.assertTrue(says_more("네 치과 예약도 해 줘", "오늘 오후 3시 혈압약"))
+        self.assertTrue(says_more("네, 내일 병원 가요", "내일 오후 3시 치과"))
+        self.assertTrue(says_more("응 응급실 들러야지"))
+        self.assertFalse(says_more("네 그래도 돼요"))
+        self.assertFalse(says_more("네네 고마워요"))
+
+    def test_말고가_시각_앞에도_있으면_시각을_뺌(self):
+        evening = TodoDraft("medication", "혈압약", "…", date=dt.date(2026, 11, 25), time=dt.time(19, 0))
+        c = conversation(FakeExtractor([evening], []))
+        c.handle("…")
+        self.assertEqual(c.handle("그거 말고 일곱 시 말고"), "혈압약은 몇 시로 알려 드릴까요?")
 
 
 if __name__ == "__main__":

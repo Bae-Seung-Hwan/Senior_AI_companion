@@ -26,7 +26,10 @@ from .parse import (
     NO,
     UNKNOWN_TIME,
     YES,
+    drops_time_only,
+    instead_hint,
     instead_part,
+    only_time_rejected,
     parse_time_answer,
     parse_yes_no,
     refuses,
@@ -106,17 +109,30 @@ class TodoConversation:
     def _on_confirm_answer(self, text: str, message_id: str | None) -> str | None:
         answer = parse_yes_no(text)
         collected = False
+        if not refuses(text) and self.current.time is not None and drops_time_only(text, self.current.time):
+            # "아니 일곱 시 말고" → 그 시각은 아니라는 것만 말함. 오전·오후를 짐작해 뒤집지 않고 몇 시인지 다시 묻는다
+            self.current = replace(self.current, time=None, time_hint=None)
+            self.stage = ASK_TIME
+            self.unclear_count = 0
+            if says_more(text, speech.describe(self.current, self.today)):
+                self._collect(text, message_id, skip=self.current)
+            return speech.ask_time_question(self.current)
         fixed = None if refuses(text) else self._corrected(text, answer)
         if fixed is not None:
             # "아니, 아침 여섯 시" → 시각만 바로잡은 것. 같은 말의 다른 할 일은 뒤에 줄 세우고 고친 모양으로 다시 확인.
             # 다만 그 시각이 같은 말의 다른 할 일 것이면("네, 그리고 열한 시에 안과도") 바로잡기가 아니다
             collected = True
             added = self._collect(text, message_id, skip=fixed, renamed=answer != YES)
-            if not any(_same_clock(d, fixed) for d in added):
+            if fixed == self.current and not any(_same_clock(d, fixed) for d in added):
+                # "아니, 세 시"(오후 3시 할 일)처럼 바꿀 모양을 정하지 못함. 한 번은 다시 여쭙고,
+                # 또 그러시면 거절로 본다 (STT가 "세 시엔 안 돼요"의 뒤를 놓쳤을 수 있음). 끝없이 묻지 않는다
+                if answer != NO or self.unclear_count == 0:
+                    return self._not_understood()
+            elif not any(_same_clock(d, fixed) for d in added):
                 self.current = fixed
                 self.unclear_count = 0
                 return speech.confirm_question(fixed, self.today)
-        if answer in (YES, NO) and not collected and says_more(text):
+        if answer in (YES, NO) and not collected and says_more(text, speech.describe(self.current, self.today)):
             # "네, 그리고 모레 은행도 가야 해" → 함께 말한 할 일은 뒤에 줄 세움 (지금 할 일을 다시 뽑은 것은 빼고)
             self._collect(text, message_id, skip=self.current)
         if answer == YES:
@@ -130,6 +146,9 @@ class TodoConversation:
         # 네/아니요가 아님 ("네?"처럼 되물은 것 포함). 그 말에 새 할 일이 있을 수 있으니 뽑아서 뒤에 줄 세운다
         if not collected:
             self._collect(text, message_id)
+        return self._not_understood()
+
+    def _not_understood(self) -> str:
         if self.unclear_count == 0:
             self.unclear_count = 1
             return speech.ask_again(self.current, self.today)
@@ -146,6 +165,12 @@ class TodoConversation:
         1~6시를 오후로 읽는 규칙은 여기서 바로잡을 수 있어야 안전하다 ("아니, 아침 여섯 시").
         "네, 저녁 혈압약 맞아요"처럼 제목에 든 때 낱말을 정정으로 보지 않으려고, 동의했으면 정확한 시각만 본다.
         """
+        if only_time_rejected(text):
+            # "네 시 말고 저녁에" → 대략의 때로 바꿈. "열 시 말고 내일 은행" → 빼 달라는 시각이지 바꾸려는 시각이 아님
+            hint = instead_hint(text)
+            if hint is not None and (self.current.time is not None or hint != self.current.time_hint):
+                return replace(self.current, time=None, time_hint=hint)
+            return None
         text = instead_part(text)  # "세 시 말고 네 시" → 바꾸려는 시각은 "말고" 뒤
         parsed = parse_time_answer(text)
         draft = self.current
