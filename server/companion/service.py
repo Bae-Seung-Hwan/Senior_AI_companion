@@ -113,6 +113,7 @@ class BUrls:
     todos: str = "http://127.0.0.1:8045"
     alerts: str = "http://127.0.0.1:8049"
     users: str = "http://127.0.0.1:8042"   # 명세 6 사용량과 7 사용자 정보가 같은 mock
+    interests: str = "http://127.0.0.1:8057"  # 명세 2 관심사 (명세 5 모임 목록과 같은 mock)
 
 
 def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Path(".conversations"),
@@ -122,6 +123,9 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     client: 여러 어르신의 세션이 Claude client(연결 풀) 하나를 같이 쓰게 넘긴다 (api_server.py).
     queue_dir: 못 보낸 6-2 기록 큐. 어르신마다 파일이 따로라 서로 덮어쓰지 않는다.
     """
+    from .interests.b_client import InterestApi
+    from .interests.extract import ClaudeInterestExtractor
+    from .interests.flow import InterestCollector
     from .llm import voice_client
     from .safety.b_client import AlertApi
     from .safety.detect import (
@@ -143,6 +147,7 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     detectors = [EmergencyDetector(ClaudeEmergencyClassifier(client, api_errors=api_errors)),
                  FraudDetector(ClaudeFraudClassifier(client, api_errors=api_errors))]
     extractor = ClaudeTodoExtractor(client, api_errors=api_errors)
+    interest_extractor, interest_api = ClaudeInterestExtractor(client, api_errors=api_errors), InterestApi(b.interests)
 
     router = TurnRouter(
         usage=UsageGate(user_id=user_id, api=UsageApi(b.users), queue=RecordQueue(queue_dir / f"usage_{user_id}.json" if queue_dir else None)),
@@ -150,6 +155,8 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
                                                    detectors=detectors),
         make_todos=lambda cid: TodoConversation(user_id=user_id, conversation_id=cid, extractor=extractor,
                                                 api=todos),
+        make_interests=lambda cid: InterestCollector(user_id=user_id, conversation_id=cid,
+                                                     extractor=interest_extractor, api=interest_api),
     )
     return CompanionSession(user_id=user_id, router=router, chat=ChatEngine(client, api_errors=api_errors),
                             log=ConversationLog(user_id, log_dir), users=UserApi(b.users))

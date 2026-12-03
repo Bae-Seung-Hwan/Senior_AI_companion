@@ -64,13 +64,17 @@ class UsageGate:
         """어르신이 말할 때마다 먼저 부른다. (지금 대화, 새 대화인지). 네트워크를 쓰지 않는다."""
         now = self.clock()
         conv = self.current
-        if conv is None or now - conv.last_at >= self.silence_gap:
+        if conv is None or self.is_over(conv, now):
             conv = Conversation(conversation_id=self.new_conversation_id(), started_at=now, last_at=now,
                                 request_id=self.new_request_id())
             self.current = conv
             return conv, True
         conv.last_at = now
         return conv, False
+
+    def is_over(self, conv: Conversation, now: dt.datetime) -> bool:
+        """이 대화가 끝났는지 (말이 silence_gap 이상 없음). 대화 경계는 여기서만 판단한다 (명세 2·6 같은 기준)."""
+        return now - conv.last_at >= self.silence_gap
 
     def admit(self, conv: Conversation) -> str:
         """이 대화를 이어 가도 되는지 (OPEN / CLOSED / NO_ACCOUNT). 대화마다 한 번만 확인하고 기록한다."""
