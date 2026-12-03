@@ -1,0 +1,5 @@
+# B 서버 (Python 3.13). 버전은 고정해서 Render와 로컬이 같게
+fastapi==0.142.4
+uvicorn==0.54.0
+psycopg[binary]==3.3.6
+tzdata==2026.5  # Windows에는 시간대 자료가 없어서 (zoneinfo)
