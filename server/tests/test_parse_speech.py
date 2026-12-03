@@ -40,6 +40,17 @@ class YesNoTest(unittest.TestCase):
         for text in ("네?", "예?", "네네?", "등록해 줄래? 뭐라고?"):  # 대답 낱말뿐이거나 되묻는 낱말이 있으면 되묻기
             self.assertIsNone(parse_yes_no(text), text)
 
+    def test_물음표가_붙으면_부탁하는_말투만_동의(self):
+        for text in ("그래?", "그래요?", "맞아?", "맞아요?", "오후 일곱 시 맞아?", "좋아?", "정말 그렇게 해?", "뭐 해 줘?",
+                     "뭘 해 줘?"):
+            self.assertIsNone(parse_yes_no(text), text)
+        for text in ("그래", "맞아요", "좋아"):  # 물음표가 없으면 그대로 동의
+            self.assertEqual(parse_yes_no(text), YES, text)
+
+    def test_물음표와_묻는_낱말이_있으면_부탁하는_말투라도_되묻기(self):
+        for text in ("그걸 왜 등록해?", "누가 해 줘?", "언제 알려 줘?", "어디 등록해?", "어떻게 해 줘?", "몇 시에 알려 줘?"):
+            self.assertIsNone(parse_yes_no(text), text)
+
     def test_아니_뭐라고는_되묻기(self):
         for text in ("아니 뭐라고요?", "아니 잘 안 들려"):
             self.assertIsNone(parse_yes_no(text), text)
@@ -88,6 +99,19 @@ class TimeAnswerTest(unittest.TestCase):
     def test_시간은_시각이_아님(self):
         self.assertIsNone(parse_time_answer("두 시간 있다가요"))
         self.assertIsNone(parse_time_answer("한 시간 뒤에"))
+
+    def test_시로_시작하는_낱말은_시각이_아님(self):
+        for text in ("네, 시키는 대로 해 줘", "네 시작해", "네 시장 가요", "세 시계 봐"):
+            self.assertIsNone(parse_time_answer(text), text)
+        for text, expected in (("세 시에요", dt.time(15, 0)), ("세시쯤", dt.time(15, 0)), ("세시십오분", dt.time(15, 15)),
+                               ("세 시 전에", dt.time(15, 0)), ("세 시.", dt.time(15, 0)), ("세시요", dt.time(15, 0))):
+            self.assertEqual(parse_time_answer(text), expected, text)
+
+    def test_밤_한두_시는_새벽(self):
+        self.assertEqual(parse_time_answer("밤 두 시에 약 먹어"), dt.time(2, 0))
+        self.assertEqual(parse_time_answer("밤 1시"), dt.time(1, 0))
+        self.assertEqual(parse_time_answer("밤 열 시"), dt.time(22, 0))
+        self.assertEqual(parse_time_answer("밤 12시"), dt.time(0, 0))
 
     def test_hint(self):
         self.assertEqual(parse_time_answer("아침에요"), "morning")
