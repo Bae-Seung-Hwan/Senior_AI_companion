@@ -6,7 +6,7 @@
     python tools/mocks/user_mock.py    # 명세 6·7 (8042)
     python tools/mocks/todo_mock.py    # 명세 1 (8045)
     python tools/mocks/alert_mock.py   # 명세 4 (8049)
-    python tools/mocks/meetup_mock.py  # 명세 2 관심사 (8057)
+    python tools/mocks/meetup_mock.py  # 명세 2 관심사·5 모임 목록 (8057)
     cd server
     python -m companion.api_server     # http://127.0.0.1:8040
 
@@ -18,6 +18,12 @@
 - action: 앱이 걸어야 할 전화 (call_119 / call_guardian / call_109), 없으면 null
 - message_id: 앱이 말 한 마디마다 새로 만드는 값 (필수, 영문·숫자·_·- 64자까지). 응답을 못 받아 같은 요청을
   다시 보내면 처리하지 않고 같은 답을 돌려준다 (공통 규칙의 request_id와 같은 생각)
+
+    GET /recommendations?user_id=u_123
+    → 200 {"recommendations": [{"activity": "수중 걷기", "kind": "health", "say": "...", "meetup": {...} | null,
+                                "meetup_say": "..." | null, "notice": "..." | null, "speech": "..."}]}
+
+- 추천(#33)은 홈 카드(#34)용. speech는 소리 내어 읽을 전체 문장. 참여 신청은 앱 화면에서 직접 (명세 5)
 - B에 못 보낸 긴급 알림·선택(명세 4)과 사용량 기록(6-2)은 FLUSH_EVERY마다 다시 보낸다. 어르신이 다시 말하지
   않으셔도 보호자에게 알림이 가야 해서다. 서버 스택(#1)이 정해지면 그 스택의 백그라운드 작업으로 옮긴다
 - 인증은 아직 없다 (#39 회원 가입과 함께). 그래서 기본으로 이 컴퓨터(127.0.0.1)에서만 받는다
@@ -34,6 +40,7 @@ import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from .llm import voice_client
 from .service import BUrls, CompanionSession, build_session
@@ -86,6 +93,20 @@ def flush_forever(sessions: Sessions, stop: threading.Event, every: float = FLUS
 
 def make_handler(sessions: Sessions):
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = urlsplit(self.path)
+            if url.path != "/recommendations":
+                return self._error(404, "NOT_FOUND", "없는 주소입니다")
+            user_id = parse_qs(url.query).get("user_id", [None])[-1]
+            if not isinstance(user_id, str) or not _USER_ID.fullmatch(user_id):
+                return self._error(400, "INVALID_REQUEST", "user_id가 없거나 형식이 다릅니다")
+            try:
+                recs = sessions.get(user_id).recommend()
+            except Exception as e:  # noqa: BLE001 - 맨 바깥 처리
+                log.error("추천 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+                return self._error(500, "INTERNAL", "추천을 만들지 못했습니다")
+            self._send(200, {"recommendations": [r.to_dict() for r in recs]})
+
         def do_POST(self):
             if self.path != "/conversation/turns":
                 return self._error(404, "NOT_FOUND", "없는 주소입니다")
@@ -145,10 +166,12 @@ def main():
     ap.add_argument("--alerts-url", default=BUrls.alerts)
     ap.add_argument("--users-url", default=BUrls.users, help="명세 6 사용량·명세 7 사용자 정보")
     ap.add_argument("--interests-url", default=BUrls.interests, help="명세 2 관심사")
+    ap.add_argument("--meetups-url", default=BUrls.meetups, help="명세 5 모임 목록")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
-    urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url, interests=args.interests_url)
+    urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url, interests=args.interests_url,
+                 meetups=args.meetups_url)
     client = voice_client()[0]  # 모든 세션이 Claude client 하나(연결 풀)를 같이 씀
     sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_dir=args.queue_dir,
                                                   client=client))

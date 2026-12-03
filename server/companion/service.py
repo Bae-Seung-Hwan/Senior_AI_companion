@@ -48,8 +48,9 @@ class Reply:
 class CompanionSession:
     def __init__(self, *, user_id: str, router: TurnRouter, chat: ChatEngine, log: ConversationLog,
                  users: UserApi | None = None, clock=lambda: dt.datetime.now(KST),
-                 new_message_id=lambda: f"m_{uuid.uuid4().hex[:12]}"):
+                 new_message_id=lambda: f"m_{uuid.uuid4().hex[:12]}", recommender=None):
         self.user_id = user_id
+        self.recommender = recommender  # 오늘의 추천 (#33). 없으면 추천하지 않음
         self.router = router
         self.chat = chat
         self.log = log
@@ -98,6 +99,10 @@ class CompanionSession:
                         text=reply.text, at=self.clock(), handled_by=reply.handled_by)
         return reply
 
+    def recommend(self) -> list:
+        """오늘의 추천 2~3개 (홈 카드 #34). 말 처리와 상관없어서 세션 잠금을 잡지 않는다."""
+        return self.recommender.recommend() if self.recommender is not None else []
+
     def flush(self) -> int:
         """B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수. 세션 잠금을 잡지 않아서 B 장애 때도 말 처리를 막지 않는다."""
         return self.router.flush()
@@ -114,6 +119,7 @@ class BUrls:
     alerts: str = "http://127.0.0.1:8049"
     users: str = "http://127.0.0.1:8042"   # 명세 6 사용량과 7 사용자 정보가 같은 mock
     interests: str = "http://127.0.0.1:8057"  # 명세 2 관심사 (명세 5 모임 목록과 같은 mock)
+    meetups: str = "http://127.0.0.1:8057"    # 명세 5 모임 목록
 
 
 def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Path(".conversations"),
@@ -127,6 +133,9 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     from .interests.extract import ClaudeInterestExtractor
     from .interests.flow import InterestCollector
     from .llm import voice_client
+    from .recommend.b_client import MeetupApi
+    from .recommend.engine import Recommender
+    from .recommend.ideas import ClaudeIdeaMaker
     from .safety.b_client import AlertApi
     from .safety.detect import (
         ClaudeEmergencyClassifier,
@@ -158,5 +167,8 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
         make_interests=lambda cid: InterestCollector(user_id=user_id, conversation_id=cid,
                                                      extractor=interest_extractor, api=interest_api),
     )
+    log = ConversationLog(user_id, log_dir)
+    recommender = Recommender(user_id=user_id, log=log, ideas=ClaudeIdeaMaker(client, api_errors=api_errors),
+                              meetups=MeetupApi(b.meetups))
     return CompanionSession(user_id=user_id, router=router, chat=ChatEngine(client, api_errors=api_errors),
-                            log=ConversationLog(user_id, log_dir), users=UserApi(b.users))
+                            log=log, users=UserApi(b.users), recommender=recommender)
