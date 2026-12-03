@@ -8,13 +8,17 @@
 대화가 바뀌면(10분 이상 말이 없다가 다시 말함) 대화마다 만드는 안전·할 일 흐름을 새로 만든다.
 앞 대화의 안전 흐름은 버리지 않는다: 대답을 기다리던 경고는 무응답(no_response)으로 마무리하고, B에 못 보낸
 알림(4-1)·선택(4-2)은 다시 보낸다. 이 일은 B 호출이라 **새 대화의 첫 마디를 막지 않게 뒤에서**(run_later) 하고,
-그래도 못 보낸 것은 retired에 남겨 flush()로 다시 보낸다 (백그라운드 작업에서 부름, 서버 스택 #1 뒤).
+그래도 못 보낸 것은 retired에 남긴다.
+
+flush()는 B에 못 보낸 것을 **모두** 다시 보낸다: 지금 대화와 앞 대화들의 긴급 알림·선택(명세 4), 사용량 기록(6-2).
+서버가 주기적으로 부른다 (api_server.py). 어르신이 넘어져서 더 말을 못 하셔도 보호자에게 알림이 가야 해서다.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+import traceback
 from dataclasses import dataclass
 
 from .usage import speech as usage_speech
@@ -33,6 +37,17 @@ class Turn:
     handled_by: str | None     # safety / usage / todos / None
     conversation_id: str
     action: str | None = None  # 앱이 걸 전화 (call_119 / call_guardian / call_109)
+
+
+def _try_flush(flush, what: str) -> int:
+    """flush()가 예외로 끝나도 다른 것은 계속 보낸다. 실패하면 못 보낸 것이 있다고 본다(1)."""
+    try:
+        return flush()
+    except Exception as e:  # noqa: BLE001 - 다시 보내기는 다음 주기에 또 한다
+        # 예외 메시지에는 원문이 섞일 수 있어서 종류와 위치만 남긴다
+        log.error("%s 다시 보내기 실패 (%s)\n%s", what, type(e).__name__,
+                  "".join(traceback.format_tb(e.__traceback__)))
+        return 1
 
 
 def _in_background(job):
@@ -81,16 +96,24 @@ class TurnRouter:
         return Turn(None, None, conv.conversation_id, action)
 
     def flush(self) -> int:
-        """앞 대화들에서 B에 못 보낸 알림·선택을 다시 보낸다. 아직 못 보낸 흐름 수 (백그라운드 작업에서 부름)."""
+        """B에 못 보낸 것을 모두 다시 보낸다. 아직 못 보낸 수 (긴급 알림 + 앞 대화 흐름 + 사용량 기록).
+
+        말 처리와 동시에 불러도 된다: 긴급 알림은 알림마다, 사용량 큐는 큐에 잠금이 있다. 그래서 B를 기다리는 동안
+        어르신의 말 처리(service.py의 세션 잠금)를 막지 않는다.
+        """
+        current = self.safety  # 말 처리 중에 새 대화로 바뀌어도 앞 흐름은 _retire가 맡는다
+        left = _try_flush(current.flush, "긴급 알림") if current is not None else 0
         with self._retired_lock:
-            self.retired = [s for s in self.retired if s.flush() > 0]
-            return len(self.retired)
+            self.retired = [s for s in self.retired if _try_flush(s.flush, "앞 대화 긴급 알림") > 0]
+            left += len(self.retired)
+        return left + _try_flush(self.usage.flush, "사용량 기록")
 
     def _retire(self, safety):
         """앞 대화의 안전 흐름 마무리: 10분 넘게 대답이 없었으니 무응답으로 보내고, 못 보낸 것을 다시 보낸다."""
         with self._retired_lock:
-            safety.expire()
-            if safety.flush() > 0:
+            # 뒤에서 도는 스레드라 예외가 나면 아무도 모른다 → 잡아서 retired에 남기고 flush()에서 다시
+            left = _try_flush(lambda: (safety.expire(), safety.flush())[1], "앞 대화 마무리")
+            if left > 0:
                 self.retired.append(safety)  # 버리면 보호자가 끝내 알림을 못 받음
                 log.warning("앞 대화의 긴급 알림을 아직 B에 못 보냄, 나중에 다시 보냄")
 

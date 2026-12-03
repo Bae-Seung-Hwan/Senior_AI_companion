@@ -11,7 +11,9 @@ None이면 위험한 말이 아니므로 다음 처리(할 일, 일반 대화)�
    화면 버튼(#27)은 respond()를, 정해진 시간 동안 대답이 없으면 expire()를 부른다 (no_response).
    전화를 걸어야 하는 선택이면 action에 남기고, 앱이 그 번호로 연결한다
 3. 대답을 기다리는 동안에도 **감지는 계속**한다. 더 위급해지거나 다른 위험이 나오면 새로 알린다
-4. B가 응답하지 않아도 경고는 그대로 들려 드리고, 보내지 못한 요청은 같은 request_id로 flush()에서 다시 보낸다
+4. B가 응답하지 않아도 경고는 그대로 들려 드리고, 보내지 못한 요청은 같은 request_id로 flush()에서 다시 보낸다.
+   flush()는 서버가 주기적으로 **말 처리와 동시에** 부른다. 알림마다 잠금(_Alert.lock)이 있어 같은 알림을 두 곳에서
+   보내지 않고, B를 기다리는 동안 어르신의 말 처리를 막지 않는다
 
 한 대화에서 **같은 종류·유형**으로 경고를 되풀이하지 않는다. 더 위급해졌을 때(medium → high)만 새로 알린다.
 """
@@ -21,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
+import threading
 import uuid
 from dataclasses import dataclass, field
 
@@ -133,6 +136,8 @@ class _Alert:
     response_body: dict | None = None
     response_sent: bool = False     # 보냈거나, 다시 보내도 소용없어서 그만둠
     event: dict = field(default_factory=dict)
+    # 4-1·4-2를 보내는 동안 잡는다 (말 처리와 flush()가 같은 알림을 동시에 보내지 않게)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @property
     def is_emergency(self) -> bool:
@@ -256,8 +261,9 @@ class SafetyConversation:
             request_id=self.new_request_id(), user_id=self.user_id, conversation_id=self.conversation_id
         )
         alert = _Alert(detection=detection, post_body=body, event=event)
+        with alert.lock:
+            told_guardian = self._post(alert)
         self.alerts.append(alert)
-        told_guardian = self._post(alert)
         if emergency:
             if detection.category == "self_harm":
                 alert.asked = ASKED_GUARDIAN
@@ -295,7 +301,8 @@ class SafetyConversation:
                 "user_response": _TO_SPEC.get(choice, choice),
                 "responded_at": self.clock().isoformat(timespec="seconds"),
             }
-            self._patch(alert)
+            with alert.lock:
+                self._patch(alert)
         self.action = CALL_ACTIONS.get(choice, self.action)
         if choice == NO_RESPONSE:
             return None
@@ -325,7 +332,7 @@ class SafetyConversation:
 
     # --- B 호출 ---
 
-    def _post(self, alert: _Alert) -> bool:
+    def _post(self, alert: _Alert) -> bool:  # alert.lock을 잡고 부른다
         result = self.api.create(alert.post_body)
         if result.status == ACCEPTED and result.alert_id:
             alert.alert_id = result.alert_id
@@ -340,7 +347,9 @@ class SafetyConversation:
             log.warning("긴급 알림 보내기 실패 (%s), 나중에 같은 request_id로 다시 보냄", result.status)
         return False
 
-    def _patch(self, alert: _Alert):
+    def _patch(self, alert: _Alert):  # alert.lock을 잡고 부른다
+        if alert.response_body is None or alert.response_sent:
+            return  # 보낼 것이 없거나 이미 보냄 (말 처리와 flush() 중 먼저 잡은 쪽이 보냄)
         if alert.alert_id is None:
             return  # 4-1이 아직 안 갔음 → flush()에서 4-1 뒤에 보냄 (4-1을 그만뒀으면 보내지 않음)
         result = self.api.respond(alert.alert_id, alert.response_body)
@@ -353,12 +362,18 @@ class SafetyConversation:
             log.warning("어르신 선택 보내기 실패 (%s), 나중에 같은 request_id로 다시 보냄", result.status)
 
     def flush(self) -> int:
-        """보내지 못한 요청을 같은 request_id로 다시 보낸다. 아직 못 보낸 알림 수를 돌려준다."""
-        for alert in self.alerts:
-            if alert.done:
+        """보내지 못한 요청을 같은 request_id로 다시 보낸다. 아직 못 보낸 알림 수를 돌려준다.
+
+        말 처리와 동시에 불러도 된다. 말 처리가 보내고 있는 알림은 건너뛰고 다음 flush()에 맡긴다.
+        """
+        alerts = list(self.alerts)
+        for alert in alerts:
+            if alert.done or not alert.lock.acquire(blocking=False):
                 continue
-            if alert.alert_id is None:
-                self._post(alert)
-            if alert.alert_id is not None and alert.response_body is not None and not alert.response_sent:
+            try:
+                if alert.alert_id is None and not alert.post_gave_up:
+                    self._post(alert)
                 self._patch(alert)
-        return sum(not a.done for a in self.alerts)
+            finally:
+                alert.lock.release()
+        return sum(not a.done for a in alerts)

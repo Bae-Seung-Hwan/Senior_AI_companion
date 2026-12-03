@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from ..b_http import (
     RETRY_DELAYS,
+    RETRY_LATER,
     VOICE_RETRY_DELAYS,
     VOICE_TIMEOUT,
     BClient,
@@ -80,6 +81,9 @@ class AlertApi:
             return AlertResult(USER_NOT_FOUND, error_code=code)
         if resp.status == 404:
             return AlertResult(NOT_FOUND, error_code=code)
+        if resp.status in RETRY_LATER:
+            # 잠깐의 거절이라 그만두면 안 된다 (그만두면 보호자가 끝내 알림을 못 받음). flush()에서 다시
+            return AlertResult(UNAVAILABLE, error_code=code)
         # 그 밖의 4xx는 A 요청이 명세와 어긋났을 가능성이 커서 찾기 쉽게 warning (원문은 남기지 않음)
         log.warning("긴급 알림 거절: HTTP %d %s", resp.status, code)
         return AlertResult(REJECTED, error_code=code)

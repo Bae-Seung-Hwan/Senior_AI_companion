@@ -1,0 +1,155 @@
+"""어르신 한 분의 대화 세션 (#21). 앱(또는 api_server.py)은 어르신이 말할 때마다 handle()만 부른다.
+
+    TurnRouter (conversation.py): 안전 감지 → 사용량 → 할 일
+        └ 아무도 답하지 않으면 → ChatEngine (chat/engine.py)이 말벗으로 답함
+    ConversationLog (chat/store.py): 어르신 말과 AI 말을 모두 기록 → 하루 요약 배치(#29)의 입력
+
+build_session()은 실제 Claude와 B(또는 B mock)에 붙인 세션을 만든다. 테스트는 CompanionSession에 가짜를 넣는다.
+
+- 같은 message_id가 다시 오면(앱이 응답을 못 받아 다시 보냄) 처리하지 않고 같은 답을 돌려준다.
+  "네"를 두 번 처리하면 어르신이 동의하지 않은 할 일까지 등록되기 때문 (명세 1 "동의한 뒤에만 호출")
+- 안전·사용량·할 일 처리(router)가 끝난 뒤 기록이나 말벗에서 예외가 나도 답을 돌려주고 기억한다. 할 일 등록·
+  긴급 알림은 이미 했으므로, 예외로 끝내면 앱이 다시 보낼 때 그 일을 또 하게 된다
+- flush()는 B에 못 보낸 긴급 알림·선택(명세 4)과 사용량 기록(6-2)을 다시 보낸다 (TurnRouter.flush). 서버가
+  주기적으로 부른다 (api_server.py). 어르신이 넘어져서 더 말을 못 하셔도 보호자에게 알림이 가야 하기 때문
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import threading
+import traceback
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+from .chat.engine import ChatEngine, missed
+from .chat.store import AI, SENIOR, ConversationLog
+from .clock import KST
+from .conversation import TurnRouter
+from .users import UserApi, UserProfile
+
+log = logging.getLogger(__name__)
+
+CHAT = "chat"
+REMEMBER_REPLIES = 20  # 같은 message_id로 다시 오면 같은 답을 돌려주려고 기억해 두는 최근 답 수
+
+
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    handled_by: str             # safety / usage / todos / chat
+    conversation_id: str
+    action: str | None = None   # 앱이 걸 전화 (call_119 / call_guardian / call_109)
+
+
+class CompanionSession:
+    def __init__(self, *, user_id: str, router: TurnRouter, chat: ChatEngine, log: ConversationLog,
+                 users: UserApi | None = None, clock=lambda: dt.datetime.now(KST),
+                 new_message_id=lambda: f"m_{uuid.uuid4().hex[:12]}"):
+        self.user_id = user_id
+        self.router = router
+        self.chat = chat
+        self.log = log
+        self.users = users
+        self.clock = clock
+        self.new_message_id = new_message_id
+        self.lock = threading.Lock()  # 한 분의 말은 차례로 처리 (흐름마다 상태가 있음)
+        self.answered: OrderedDict[str, Reply] = OrderedDict()  # 앱이 준 message_id → 그때 한 답
+
+    def handle(self, text: str, message_id: str | None = None) -> Reply:
+        with self.lock:  # 다시 보낸 요청이 처리 중에 와도 앞 요청이 끝난 뒤 아래에서 걸러짐
+            if message_id is not None and message_id in self.answered:
+                return self.answered[message_id]  # 다시 처리하지도, 다시 기록하지도 않음
+            reply = self._handle(text, message_id)
+            if message_id is not None:
+                self.answered[message_id] = reply
+                if len(self.answered) > REMEMBER_REPLIES:
+                    self.answered.popitem(last=False)
+            return reply
+
+    def _handle(self, text: str, message_id: str | None) -> Reply:
+        message_id = message_id or self.new_message_id()
+        heard_at = self.clock()
+        turn = self.router.handle(text, message_id)  # 여기서 예외면 아직 한 일이 없을 수 있어 기억하지 않음
+        conv = self.router.conversation
+        try:
+            return self._answer(text, turn, conv, heard_at)
+        except Exception as e:  # noqa: BLE001 - router가 한 일(할 일 등록·알림)을 다시 하지 않게 답을 돌려줌
+            log.error("대화 기록·말벗 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+            return Reply(turn.reply or missed(), turn.handled_by or CHAT, conv.conversation_id, turn.action)
+
+    def _answer(self, text: str, turn, conv, heard_at: dt.datetime) -> Reply:
+        self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=SENIOR,
+                        text=text, at=heard_at)
+        if turn.reply is not None:
+            reply = Reply(turn.reply, turn.handled_by, conv.conversation_id, turn.action)
+        else:
+            answer = self.chat.reply(
+                history=self.log.turns(conv.conversation_id),
+                profile=self._profile(),
+                now=heard_at,
+                earlier_today=self.log.earlier_today(conv.conversation_id, heard_at.date()),
+            )
+            reply = Reply(answer.text, CHAT, conv.conversation_id, turn.action)
+        self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=AI,
+                        text=reply.text, at=self.clock(), handled_by=reply.handled_by)
+        return reply
+
+    def flush(self) -> int:
+        """B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수. 세션 잠금을 잡지 않아서 B 장애 때도 말 처리를 막지 않는다."""
+        return self.router.flush()
+
+    def _profile(self) -> UserProfile:
+        found = self.users.profile(self.user_id) if self.users is not None else None
+        return found or UserProfile(self.user_id)
+
+
+@dataclass(frozen=True)
+class BUrls:
+    """B(또는 B mock) 주소. 기본값은 tools/mocks의 mock 포트."""
+    todos: str = "http://127.0.0.1:8045"
+    alerts: str = "http://127.0.0.1:8049"
+    users: str = "http://127.0.0.1:8042"   # 명세 6 사용량과 7 사용자 정보가 같은 mock
+
+
+def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Path(".conversations"),
+                  queue_dir: Path | None = Path(".queue"), client=None) -> CompanionSession:
+    """실제 Claude와 B에 붙인 세션. ANTHROPIC_API_KEY(또는 ant auth login)가 필요하다.
+
+    client: 여러 어르신의 세션이 Claude client(연결 풀) 하나를 같이 쓰게 넘긴다 (api_server.py).
+    queue_dir: 못 보낸 6-2 기록 큐. 어르신마다 파일이 따로라 서로 덮어쓰지 않는다.
+    """
+    from .llm import voice_client
+    from .safety.b_client import AlertApi
+    from .safety.detect import (
+        ClaudeEmergencyClassifier,
+        ClaudeFraudClassifier,
+        EmergencyDetector,
+        FraudDetector,
+    )
+    from .safety.flow import SafetyConversation
+    from .todos.b_client import TodoApi
+    from .todos.extract import ClaudeTodoExtractor
+    from .todos.flow import TodoConversation
+    from .usage.b_client import UsageApi
+    from .usage.gate import UsageGate
+    from .usage.queue import RecordQueue
+
+    client, api_errors = voice_client(client)  # 감지·추출·대화가 한 client를 같이 씀
+    alerts, todos = AlertApi.for_voice(b.alerts), TodoApi.for_voice(b.todos)
+    detectors = [EmergencyDetector(ClaudeEmergencyClassifier(client, api_errors=api_errors)),
+                 FraudDetector(ClaudeFraudClassifier(client, api_errors=api_errors))]
+    extractor = ClaudeTodoExtractor(client, api_errors=api_errors)
+
+    router = TurnRouter(
+        usage=UsageGate(user_id=user_id, api=UsageApi(b.users), queue=RecordQueue(queue_dir / f"usage_{user_id}.json" if queue_dir else None)),
+        make_safety=lambda cid: SafetyConversation(user_id=user_id, conversation_id=cid, api=alerts,
+                                                   detectors=detectors),
+        make_todos=lambda cid: TodoConversation(user_id=user_id, conversation_id=cid, extractor=extractor,
+                                                api=todos),
+    )
+    return CompanionSession(user_id=user_id, router=router, chat=ChatEngine(client, api_errors=api_errors),
+                            log=ConversationLog(user_id, log_dir), users=UserApi(b.users))
