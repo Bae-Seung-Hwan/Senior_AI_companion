@@ -143,10 +143,10 @@ DB에서는 숫자 ID(`bigint`)를 쓰고, API에서는 명세처럼 접두어�
 | `status` | `status` | `queued` / `scheduled` / `sent` / `failed` / `canceled` |
 | `scheduled_at` | `scheduled_at` | `scheduled`와 대기 중인 `re_alert`에 필수 |
 
-- **`opened_at`**: 보호자가 그 내용(요약·알림)을 **앱에서 처음 본 시각**입니다. 푸시를 눌러 열었든 앱 안(홈 배너, 목록)에서 열었든 같습니다 (#76). 보호자가 열면 B는 (1) 그 보호자·같은 대상(`subject_type`, `subject_id`)의 아직 안 보낸 줄(`queued`, `scheduled`)을 `canceled`로 바꾸고 (2) 그 보호자·같은 대상의 줄 중 `opened_at`이 빈 줄에 모두 지금 시각을 넣습니다. 그래서 `CHECK (opened_at IS NULL OR status NOT IN ('queued', 'scheduled'))`입니다. 예전 CHECK(`status = 'sent'`만)는 방해 금지 시간이라 `queued`인 `medium` 알림을 보호자가 먼저 열면 기록이 실패하고, 아침에 같은 푸시가 또 갔습니다
-- `high` 긴급 알림이면 `alert`를 보낼 때 `re_alert`를 `queued` + `scheduled_at`(5분 뒤)로 같이 넣습니다. 그 전에 보호자가 열면 위 (1)로 `canceled`, 5분이 될 때까지 안 열면 보냅니다. severity를 낮출 때도 대기 중인 `re_alert`를 `canceled`로 바꿉니다
+- **`opened_at`**: 보호자가 그 내용(요약·알림)을 **앱에서 처음 본 시각**입니다. 푸시를 눌러 열었든 앱 안(홈 배너, 목록)에서 열었든 같습니다 (#76). 보호자가 열면 B는 (1) 그 보호자·같은 대상(`subject_type`, `subject_id`)의 아직 안 보낸 줄(`queued`, `scheduled`)을 `canceled`로 바꾸고 (2) 그 보호자·같은 대상의 줄 중 `opened_at`이 빈 줄에 모두 지금 시각을 넣습니다. 그래서 `CHECK (opened_at IS NULL OR status NOT IN ('queued', 'scheduled'))`입니다. (1)·(2)는 한 트랜잭션에서 **(1) → (2) 순서로**, 그 줄들을 `FOR UPDATE`로 잠근 뒤 합니다 ((2)를 먼저 하면 CHECK에 걸림). 보내는 워커는 `status = 'queued'`를 조건으로 `sent`로 바꿔서 이미 취소된 줄은 보내지 않습니다. 다시 열어도 (1)·(2)를 그대로 합니다 (처음 연 뒤 생긴 안 보낸 줄도 그 화면에서 봤으므로, `opened_at`은 빈 줄에만 넣어 처음 시각은 그대로). 예전 CHECK(`status = 'sent'`만)는 방해 금지 시간이라 `queued`인 `medium` 알림을 보호자가 먼저 열면 기록이 실패하고, 아침에 같은 푸시가 또 갔습니다
+- `high` 긴급 알림이면 `alert`를 보낼 때 `re_alert`를 `queued` + `scheduled_at`(5분 뒤)로 같이 넣습니다. 그 전에 보호자가 열면 위 (1)로 `canceled`, 5분이 될 때까지 안 열면 보냅니다. severity를 낮출 때도 대기 중인 `re_alert`를 `canceled`로 바꿉니다. 올릴 때(`medium` → `high`)는 같은 알림의 아직 안 보낸 처음 `alert` 줄(방해 금지로 `queued`)을 `canceled`로 바꾸고, "다시 알려 드려요" 문구는 그 보호자의 처음 `alert` 줄이 `sent`일 때만 붙입니다 (명세 4)
 - **`canceled`는 아직 안 보낸 줄에만** 씁니다 (보호자가 이미 봄 / severity를 낮춤). 이미 보낸(`sent`) 줄은 취소하지 않습니다
-- 무료 등급 주 1회 묶음은 요약마다 한 줄(`scheduled`)이고 푸시 하나로 보낸 뒤 모두 `sent`가 됩니다. `opened_at`은 보호자가 앱에서 연 요약의 줄에만 남깁니다. "보호자 요약 열람률"은 요약 단위(보낸 요약 줄 중 `opened_at`이 있는 비율)로 셉니다
+- 무료 등급 주 1회 묶음은 요약마다 한 줄(`scheduled`)이고 푸시 하나로 보낸 뒤 모두 `sent`가 됩니다. `opened_at`은 보호자가 앱에서 연 요약의 줄에만 남깁니다. "보호자 요약 열람률"은 요약 단위로, **보냈거나(`sent`) 열어 본(`opened_at` 있음)** 요약 줄 중 `opened_at`이 있는 비율입니다. 푸시 전에 앱에서 먼저 연 요약은 `canceled`가 되므로 "보낸 줄"만 분모로 삼지 않습니다
 - **줄을 지우지 않고 상태만 바꿉니다.** 4-2 응답에 4-1 때의 줄이 바뀐 상태로 같이 들어갑니다
 - `scheduled_at`은 보낸 뒤·취소한 뒤에도 DB에 남깁니다 (언제 보내려 했는지 기록). API 응답에서 보여 줄지는 명세 규칙을 따릅니다
 - 무료 등급 하루 요약 주 1회 묶음은 `kind = 'report'`, `status = 'scheduled'`입니다. `scheduled`는 요약에만 씁니다 (CHECK)
