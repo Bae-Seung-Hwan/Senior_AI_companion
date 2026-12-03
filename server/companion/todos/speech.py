@@ -112,6 +112,11 @@ def ask_again(draft: TodoDraft, today: dt.date) -> str:
     return f"{describe(draft, today)}, 등록해 드릴까요? 네, 아니요로 말씀해 주세요."
 
 
+def not_registered(draft: TodoDraft) -> str:
+    """두 번 물어도 대답을 알아듣지 못해 접을 때. 등록된 줄 아시지 않게 알려 드린다."""
+    return f"{topic(draft.title)} 등록하지 않았어요. 필요하시면 다시 말씀해 주세요."
+
+
 def already_registered(draft: TodoDraft) -> str:
     return f"{topic(draft.title)} 이미 등록돼 있어요."
 
