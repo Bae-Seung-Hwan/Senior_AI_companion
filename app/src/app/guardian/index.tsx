@@ -1,34 +1,16 @@
+import { router } from 'expo-router';
 import { useCallback } from 'react';
 
-import { fetchAlerts, fetchGuardianReports, fetchSenior, type GuardianAlert } from '@/api/b';
+import { fetchAlerts, fetchGuardianReports, fetchSenior } from '@/api/b';
 import { Api } from '@/api/config';
 import { Card } from '@/components/Card';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
+import { alertTypeLabel, responseText } from '@/lib/guardianAlert';
 import { ongoingAlerts } from '@/lib/guardianHome';
 import { dateLabel, seniorName, todayIn } from '@/lib/speech';
 import { useLoad } from '@/lib/useLoad';
-
-/** G5 "어르신 반응 문구" (#76). 사기의 dismissed는 "괜찮다고"라고 쓰지 않음 */
-function responseText(a: GuardianAlert): string {
-  switch (a.userResponse) {
-    case 'pending':
-      return '아직 대답하지 않으셨어요';
-    case 'guardian_check_requested':
-      return '가족에게 확인해 보겠다고 하셨어요';
-    case 'guardian_call_requested':
-      return '보호자 전화를 원하셨어요';
-    case 'call_119_requested':
-      return '119 연결을 고르셨어요';
-    case 'dismissed':
-      return a.type === 'fraud' ? '확인은 필요 없다고 하셨어요' : '괜찮다고 하셨어요';
-    case 'no_response':
-      return '대답이 없으셨어요';
-    default:
-      return '';
-  }
-}
 
 /**
  * 요약·알림은 꼭 있어야 하고, 어르신 정보(호칭)는 없어도 "어르신"으로 대신 씀.
@@ -51,7 +33,7 @@ export async function loadHome(seniorId: string) {
 
 /**
  * G1 보호자 홈 (#51, 구성안 `docs/screens/guardian.md`).
- * 뼈대: 진행 중 긴급 알림 배너 + 요약 목록. G3 요약 상세, G5 알림 상세, 어르신께 전화 버튼은 다음 PR.
+ * 진행 중 긴급 알림 배너(누르면 G5) + 요약 목록(누르면 G3). 어르신께 전화 버튼은 번호 API(`GET /guardian/seniors`)가 생기면.
  */
 export default function GuardianHome() {
   const load = useCallback(() => loadHome(Api.demoSeniorId), []);
@@ -70,9 +52,15 @@ export default function GuardianHome() {
       <Txt variant="title">{name}</Txt>
 
       {open.map((a) => (
-        <Card key={a.alertId} tone="urgent">
-          <Txt variant="large">{a.type === 'fraud' ? '사기 의심' : '응급'}</Txt>
+        <Card
+          key={a.alertId}
+          tone="urgent"
+          label={`긴급 알림 ${alertTypeLabel(a.type)}, ${responseText(a)}. 자세히 보기`}
+          onPress={() => router.push({ pathname: '/guardian/alerts/[id]', params: { id: a.alertId } })}
+        >
+          <Txt variant="large">{alertTypeLabel(a.type)}</Txt>
           <Txt>{responseText(a)}</Txt>
+          <Txt variant="secondary">자세히 보기 ›</Txt>
         </Card>
       ))}
 
@@ -80,9 +68,14 @@ export default function GuardianHome() {
         <Txt variant="secondary">아직 받은 하루 요약이 없어요</Txt>
       ) : (
         reports.map((r) => (
-          <Card key={r.reportId}>
+          <Card
+            key={r.reportId}
+            label={`${dateLabel(r.date, today)} 하루 요약 보기: ${r.brief}`}
+            onPress={() => router.push({ pathname: '/guardian/reports/[id]', params: { id: r.reportId } })}
+          >
             <Txt variant="secondary">{dateLabel(r.date, today)} 하루 요약</Txt>
             <Txt variant="large">{r.brief}</Txt>
+            <Txt variant="secondary">요약 보기 ›</Txt>
           </Card>
         ))
       )}

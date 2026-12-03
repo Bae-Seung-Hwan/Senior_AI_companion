@@ -15,8 +15,9 @@ MVP는 앱 푸시만 쓴다. 실제로 푸시를 보내지는 않고, 보냈다�
     POST  /alerts               4-1. 감지 즉시 긴급 알림 (보통 user_response: "pending")
     PATCH /alerts/{alert_id}    4-2. 어르신의 선택 전달 → severity 조정, 필요하면 추가 발송
     POST  /alerts/{alert_id}/opened
-                                보호자가 알림을 열어 봄 (mock 전용) → 아직 안 보낸 재알림 취소
+                                보호자가 알림을 열어 봄 (mock 전용) → 아직 안 보낸 줄 모두 취소, 처음 연 시각 기록
     GET   /alerts?user_id=…     받은 알림 보기 (mock 전용, 확인용)
+    GET   /alerts/{alert_id}    알림 하나 (mock 전용). 보호자 앱 G5 화면용, 실제 B 앱 API는 GET /guardian/alerts/{id} (가칭)
     GET   /health               살아 있는지 확인
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
@@ -57,6 +58,11 @@ FINAL_RESPONSES = {
     "no_response",
 }
 USER_RESPONSES = FINAL_RESPONSES | {"pending"}
+# 4-1 선택 필드 (A 제안, #68 안건. 아직 명세에 없음). 유형마다 쓸 수 있는 stage
+STAGES = {
+    "fraud": {"received", "about_to_act", "already_acted"},
+    "emergency": {"acute", "mild", "recent"},
+}
 
 # 이 user_id로 보내면 보호자가 없는 것으로 보고 deliveries: [] 응답
 NO_GUARDIAN_USER_ID = "u_no_guardian"
@@ -100,6 +106,12 @@ def validate_post(body):
     if body.get("user_response") not in USER_RESPONSES:
         raise invalid("user_response는 " + " / ".join(sorted(USER_RESPONSES)) + " 중 하나여야 합니다")
     parse_datetime(body.get("detected_at"), "detected_at")
+    # 선택 필드: 없으면 null로 저장. 보호자 앱은 category가 없는 응급을 self_harm일 수 있다고 보고 다룬다
+    if body.get("category") is not None:
+        require_text(body["category"], "category")
+    stage = body.get("stage")
+    if stage is not None and (not isinstance(stage, str) or stage not in STAGES[body["type"]]):
+        raise invalid(f"{body['type']}의 stage는 " + " / ".join(sorted(STAGES[body["type"]])) + " 중 하나여야 합니다")
 
 
 def validate_patch(body):
@@ -152,17 +164,23 @@ class Store:
         self._push(alert, "alert", "urgent" if alert["severity"] == "high" else "normal")
 
     @staticmethod
-    def _cancel_re_alerts(alert):
-        """아직 보내지 않은 재알림만 취소한다. 이미 보낸(sent) 푸시는 취소하지 않는다."""
+    def _cancel_unsent(alert, kinds):
+        """아직 보내지 않은(queued·scheduled) 줄 중 kinds만 취소한다. 이미 보낸(sent) 푸시는 취소하지 않는다."""
         for d in alert["deliveries"]:
-            if d["kind"] == "re_alert" and d["status"] == "queued":
+            if d["kind"] in kinds and d["status"] in ("queued", "scheduled"):
                 d["status"] = "canceled"
+
+    def _cancel_re_alerts(self, alert):
+        self._cancel_unsent(alert, {"re_alert"})
 
     def _apply_severity(self, alert, severity):
         """severity를 바꾸고 발송을 맞춘다."""
         before, alert["severity"] = alert["severity"], severity
         if before == "medium" and severity == "high":
-            self._send_alert(alert)  # 올릴 때: 긴급 푸시를 다시 보내고 재알림을 건다
+            # 올릴 때: 아직 안 보낸 처음 알림(방해 금지로 queued)은 취소하고, 긴급 푸시를 다시 보내고 재알림을 건다.
+            # "대답이 없으셔서 다시 알려 드려요."는 보호자에게 이미 보낸(sent) 처음 알림이 있을 때만 붙인다 (명세 4)
+            self._cancel_unsent(alert, {"alert"})
+            self._send_alert(alert)
         elif before == "high" and severity == "medium":
             self._cancel_re_alerts(alert)  # 낮출 때: 아직 안 보낸 재알림만 취소
 
@@ -184,12 +202,18 @@ class Store:
                 "alert_id": f"al_{len(self.alerts) + 1:03d}",
                 "user_id": body["user_id"],
                 "type": body["type"],
+                "category": body.get("category"),
+                "stage": body.get("stage"),
+                "reason": body["reason"],
+                "evidence": copy.deepcopy(body["evidence"]),
+                "detected_at": body["detected_at"],
                 "requested_severity": body["severity"],
                 "severity": body["severity"],
                 "user_response": body["user_response"],
                 "deliveries": [],
                 "received_at": self.clock().isoformat(),
                 "responded_at": None,
+                "opened_at": None,  # mock 전용: 보호자가 앱에서 처음 연 시각 (DB notification_deliveries.opened_at)
             }
             # 처음부터 최종 선택을 알고 보냈으면 규칙을 먼저 적용 (이때는 4-2를 보내지 않음)
             if body["user_response"] != "pending":
@@ -226,20 +250,39 @@ class Store:
             alert["responded_at"] = body["responded_at"]
             self._apply_severity(alert, adjusted_severity(alert["type"], alert["severity"], choice))
             if choice == "dismissed":
-                self._push(alert, "follow_up", "normal")  # "어르신이 괜찮다고 응답하셨어요"
+                self._push(alert, "follow_up", "normal")  # 명세 4: 응급 "괜찮다고 하셨어요", 사기 "확인은 필요 없다고 하셨어요"
 
             resp = self._response(alert)
             self.patch_results[rid] = (alert_id, resp)
             return 200, resp
 
     def open(self, alert_id):
-        """POST /alerts/{alert_id}/opened (mock 전용). 보호자가 알림을 열어 본 것으로 보고 재알림을 취소한다."""
+        """POST /alerts/{alert_id}/opened (mock 전용). 보호자가 앱에서 알림을 열어 봄.
+
+        명세 공통 규칙 "열어 본 기록"대로 (1) 이 알림의 아직 안 보낸 줄(alert·re_alert·follow_up)을 모두 취소하고
+        (2) 처음 연 시각을 남긴다. 다시 열면 (1)만 다시 한다 (그 사이 생긴 안 보낸 줄도 이미 G5에서 봤으므로).
+        """
         with self.lock:
             alert = self.alerts.get(alert_id)
             if alert is None:
                 raise not_found("없는 alert_id입니다")
-            self._cancel_re_alerts(alert)
-            return 200, self._response(alert)
+            self._cancel_unsent(alert, {"alert", "re_alert", "follow_up"})
+            if alert["opened_at"] is None:
+                alert["opened_at"] = self.clock().isoformat()
+            return 200, {**self._response(alert), "opened_at": alert["opened_at"]}
+
+    def get(self, alert_id):
+        """GET /alerts/{alert_id} (mock 전용). 보호자 앱 G5 화면이 그리는 알림 하나.
+
+        실제 B 앱 API(GET /guardian/alerts/{id}, #76)는 어르신 번호 phone도 함께 준다.
+        mock은 번호를 모르므로 늘 null (보호자 앱의 "번호가 없을 때" 안내를 볼 수 있음).
+        열어 본 기록(재알림 취소)은 남기지 않는다. 그건 POST /alerts/{alert_id}/opened.
+        """
+        with self.lock:
+            alert = self.alerts.get(alert_id)
+            if alert is None:
+                raise not_found("없는 alert_id입니다")
+            return 200, {**copy.deepcopy(alert), "phone": None}
 
     def list(self, user_id=None):
         with self.lock:
@@ -258,6 +301,8 @@ def make_handler(store):
                 user_id = query.get("user_id", [None])[0]
                 return 200, {"alerts": store.list(user_id)}
             parts = path.strip("/").split("/")
+            if method == "GET" and len(parts) == 2 and parts[0] == "alerts":
+                return store.get(parts[1])
             if method == "PATCH" and len(parts) == 2 and parts[0] == "alerts":
                 return store.respond(parts[1], body)
             if method == "POST" and len(parts) == 3 and parts[0] == "alerts" and parts[2] == "opened":

@@ -123,6 +123,13 @@ class StoreTest(unittest.TestCase):
         _, resp = self.respond(first["alert_id"], "no_response")
         self.assertEqual((resp["severity"], resp["deliveries"]), ("high", [NORMAL, URGENT, RE_ALERT]))
 
+    def test_올릴_때_아직_안_보낸_처음_알림은_취소(self):
+        # 방해 금지로 처음 medium 알림이 queued인 경우 (mock에는 방해 금지가 없어서 직접 만듦)
+        _, first = self.create(type="emergency", severity="medium")
+        self.store.alerts[first["alert_id"]]["deliveries"][0]["status"] = "queued"
+        _, resp = self.respond(first["alert_id"], "no_response")
+        self.assertEqual(resp["deliveries"], [{**NORMAL, "status": "canceled"}, URGENT, RE_ALERT])
+
     def test_사기_no_response는_그대로(self):
         _, first = self.create(type="fraud", severity="medium")
         _, resp = self.respond(first["alert_id"], "no_response")
@@ -190,12 +197,65 @@ class StoreTest(unittest.TestCase):
         _, first = self.create(type="emergency", severity="high")
         status, resp = self.store.open(first["alert_id"])
         self.assertEqual((status, resp["deliveries"]), (200, [URGENT, RE_ALERT_CANCELED]))
+        self.assertEqual(resp["opened_at"], NOW.isoformat())
         # 다시 열어도 그대로, 이후 선택도 정상 처리
         self.assertEqual(self.store.open(first["alert_id"])[1], resp)
         _, resp = self.respond(first["alert_id"], "dismissed")
         self.assertEqual(resp["deliveries"], [URGENT, RE_ALERT_CANCELED, FOLLOW_UP])
         with self.assertRaises(ApiError) as ctx:
             self.store.open("al_999")
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (404, "NOT_FOUND"))
+
+    def test_열면_안_보낸_줄을_종류와_상관없이_취소하고_처음_연_시각만_남김(self):
+        times = iter([NOW, NOW, datetime(2026, 11, 22, 14, 30, tzinfo=KST)])
+        store = Store(clock=lambda: next(times))
+        _, first = store.create(req(type="emergency", severity="medium"))
+        alert = store.alerts[first["alert_id"]]
+        alert["deliveries"][0]["status"] = "queued"  # 방해 금지로 미룬 처음 알림
+        store.respond(first["alert_id"], patch("dismissed"))
+        alert["deliveries"][-1]["status"] = "queued"  # 방해 금지로 미룬 후속 푸시
+        _, resp = store.open(first["alert_id"])
+        self.assertEqual([d["status"] for d in resp["deliveries"]], ["canceled", "canceled"])
+        self.assertEqual(resp["opened_at"], NOW.isoformat())
+        _, again = store.open(first["alert_id"])  # 14:30에 다시 열어도 처음 연 시각 그대로
+        self.assertEqual(again["opened_at"], NOW.isoformat())
+        self.assertEqual(store.list()[0]["opened_at"], NOW.isoformat())
+
+    # --- 보호자 앱 G5용 알림 하나 (mock 전용) ---
+
+    def test_알림_하나에_G5가_그릴_값이_모두_있음(self):
+        _, first = self.create(type="fraud", category="family_impersonation", stage="about_to_act")
+        status, alert = self.store.get(first["alert_id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(alert["reason"], "가족을 사칭해 급하게 송금을 요구하는 메신저 피싱 의심")
+        self.assertEqual(alert["evidence"], {"text": EVIDENCE, "conversation_id": "c_456", "message_id": "m_801"})
+        self.assertEqual((alert["category"], alert["stage"]), ("family_impersonation", "about_to_act"))
+        self.assertEqual(alert["detected_at"], "2026-11-22T14:05:12+09:00")
+        self.assertIsNone(alert["phone"])  # mock은 어르신 번호를 모름
+        # 목록에도 같은 값 (phone만 빠짐)
+        listed = self.store.list()[0]
+        self.assertEqual(listed, {k: v for k, v in alert.items() if k != "phone"})
+
+    def test_category·stage가_없으면_null(self):
+        _, first = self.create(type="emergency")
+        alert = self.store.get(first["alert_id"])[1]
+        self.assertEqual((alert["category"], alert["stage"]), (None, None))
+
+    def test_알림_하나는_선택이_바뀌면_같이_바뀜(self):
+        _, first = self.create(type="fraud", severity="high")
+        self.respond(first["alert_id"], "dismissed")
+        alert = self.store.get(first["alert_id"])[1]
+        self.assertEqual((alert["user_response"], alert["severity"]), ("dismissed", "medium"))
+
+    def test_알림_하나_조회는_재알림을_취소하지_않음(self):
+        # 열어 본 기록은 POST /alerts/{id}/opened만 남긴다 (GET은 아무것도 바꾸지 않음)
+        _, first = self.create(type="emergency", severity="high")
+        self.store.get(first["alert_id"])
+        self.assertEqual(self.store.list()[0]["deliveries"], [URGENT, RE_ALERT])
+
+    def test_없는_알림_하나는_404(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.store.get("al_999")
         self.assertEqual((ctx.exception.status, ctx.exception.code), (404, "NOT_FOUND"))
 
     def test_푸시_발송이_모두_실패하면_alert가_전부_failed(self):
@@ -238,6 +298,13 @@ class StoreTest(unittest.TestCase):
             {"user_response": None},
             {"detected_at": "어제"},
             {"detected_at": "2026-11-22T14:05:12"},  # 시간대 없음
+            {"category": " "},
+            {"category": 3},
+            {"stage": "soon"},
+            {"type": "fraud", "stage": "acute"},  # 응급의 stage
+            {"type": "emergency", "stage": "already_acted"},  # 사기의 stage
+            {"type": "emergency", "stage": ["acute"]},  # 문자열이 아님 → 500이 아니라 400
+            {"type": "fraud", "stage": 1},
         ]
         for over in bad_cases:
             with self.subTest(over=over):
@@ -279,6 +346,16 @@ class HttpTest(unittest.TestCase):
         _, listed = self.call("GET", "/alerts?user_id=u_http")
         self.assertEqual([a["alert_id"] for a in listed["alerts"]], [resp["alert_id"]])
 
+    def test_알림_하나_엔드포인트(self):
+        _, first = self.call("POST", "/alerts", req(type="emergency", category="self_harm", stage="acute"))
+        status, alert = self.call("GET", f"/alerts/{first['alert_id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual((alert["type"], alert["category"], alert["stage"]), ("emergency", "self_harm", "acute"))
+        self.assertEqual(alert["evidence"]["text"], EVIDENCE)
+        self.assertIn("phone", alert)
+        status, resp = self.call("GET", "/alerts/al_999")
+        self.assertEqual((status, resp["error"]["code"]), (404, "NOT_FOUND"))
+
     def test_오류_형식(self):
         status, resp = self.call("POST", "/alerts", req(user_id="u_unknown"))
         self.assertEqual(status, 404)
@@ -315,6 +392,8 @@ class HttpTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.call("POST", "/alerts", req())
             self.call("POST", "/alerts", req(severity="low"))
+            _, first = self.call("POST", "/alerts", req())
+            self.call("GET", f"/alerts/{first['alert_id']}")
         self.assertIn("/alerts", out.getvalue())
         self.assertNotIn(EVIDENCE, out.getvalue())
 

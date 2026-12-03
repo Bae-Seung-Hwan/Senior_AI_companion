@@ -50,7 +50,7 @@ erDiagram
 | | `push_tokens` | 푸시 토큰 | #50 |
 | 할 일·복약 | `todos` | 할 일·복약 (한 번 / 매일 / 매주) | #44, 명세 1 |
 | | `todo_completions` | 회차별 완료 ("약 먹었어") | #44 |
-| | `reminders` | 예약된 알림, 스케줄러가 꺼내 보냄 | #47 |
+| | `reminders` | 예약된 알림 (`kind`: 미리 알림·정한 시각·다시 알림), 스케줄러가 꺼내 보냄 | #47 |
 | 보호자 전송 | `daily_reports` | 하루 요약 (사용자·날짜당 하나) | #48, 명세 3 |
 | | `daily_report_requests` | 요약을 만든 `request_id` 전부 (덮어써도 이전 값 기억) | #48, 명세 3 |
 | | `alerts` | 긴급 알림 (감지 즉시 `pending` → 어르신 선택으로 갱신) | #49, 명세 4 |
@@ -108,7 +108,7 @@ erDiagram
 ### 6. `notification_deliveries.subject_id`에는 FK가 없음
 `subject_type`에 따라 `daily_reports`, `alerts`, `guardian_invites`, `reminders` 중 하나를 가리키기 때문에 FK 하나로 걸 수 없습니다. 발송 기록은 쌓기만 하는 로그라 대상이 지워져도 남아야 해서 FK가 없는 편이 맞다고 봤습니다. 대신 앱 코드에서 `(subject_type, subject_id)`로 대상을 찾고, 인덱스를 걸어 두었습니다. 채널별 테이블로 나누는 방법은 발송 종류가 늘면 다시 봅니다.
 
-MVP 보호자 전송은 앱 푸시만 씁니다. `channel`의 `alimtalk`·`sms`, `fallback_of`(푸시 실패 → 알림톡 대체 발송), `users.phone`의 알림톡 용도는 **MVP 이후**를 위해 남겨 둔 것입니다.
+MVP 보호자 전송은 앱 푸시만 씁니다. `channel`의 `alimtalk`·`sms`, `fallback_of`(푸시 실패 → 알림톡 대체 발송), `users.phone`의 알림톡 용도는 **MVP 이후**를 위해 남겨 둔 것입니다. `users.phone`은 MVP에서도 보호자 앱의 "어르신께 전화" 버튼에 씁니다. 소셜 가입이면 비어 있을 수 있어서, 비었을 때 버튼 처리는 [보호자 화면 구성안](../screens/guardian.md)에 있습니다 (#76).
 
 ### 7. 보호자 초대는 두 가지 방식
 `guardian_invites.invitee_phone`이 null이면 어르신 폰의 카톡 공유(링크)로 보낸 초대, 값이 있으면 알림톡 "보호자 초대" 템플릿으로 보낸 초대입니다. 가입 전 보호자의 전화번호라서 초대가 쓰이거나 만료되면 지웁니다.
@@ -143,8 +143,10 @@ DB에서는 숫자 ID(`bigint`)를 쓰고, API에서는 명세처럼 접두어�
 | `status` | `status` | `queued` / `scheduled` / `sent` / `failed` / `canceled` |
 | `scheduled_at` | `scheduled_at` | `scheduled`와 대기 중인 `re_alert`에 필수 |
 
-- **`opened_at`**: 보호자가 푸시를 열어 본 시각. `high` 긴급 알림이면 `alert`를 보낼 때 `re_alert`를 `queued` + `scheduled_at`(5분 뒤)로 같이 넣고, 그때가 되면 같은 알림(`subject_id`)·같은 보호자의 `alert` 줄에 `opened_at`이 있는지 봅니다. 열어 봤으면 `re_alert`를 `canceled`, 아니면 보냅니다. severity를 낮출 때도 대기 중인 `re_alert`를 `canceled`로 바꿉니다
-- **`canceled`는 아직 안 보낸 재알림에만** 씁니다. 이미 보낸(`sent`) 줄은 취소하지 않습니다
+- **`opened_at`**: 보호자가 그 내용(요약·알림)을 **앱에서 처음 본 시각**입니다. 푸시를 눌러 열었든 앱 안(홈 배너, 목록)에서 열었든 같습니다 (#76). 보호자가 열면 B는 (1) 그 보호자·같은 대상(`subject_type`, `subject_id`)의 아직 안 보낸 줄(`queued`, `scheduled`)을 `canceled`로 바꾸고 (2) 그 보호자·같은 대상의 줄 중 `opened_at`이 빈 줄에 모두 지금 시각을 넣습니다. 그래서 `CHECK (opened_at IS NULL OR status NOT IN ('queued', 'scheduled'))`입니다. (1)·(2)는 한 트랜잭션에서 **(1) → (2) 순서로**, 그 줄들을 `FOR UPDATE`로 잠근 뒤 합니다 ((2)를 먼저 하면 CHECK에 걸림). 보내는 워커는 `status = 'queued'`를 조건으로 `sent`로 바꿔서 이미 취소된 줄은 보내지 않습니다. 다시 열어도 (1)·(2)를 그대로 합니다 (처음 연 뒤 생긴 안 보낸 줄도 그 화면에서 봤으므로, `opened_at`은 빈 줄에만 넣어 처음 시각은 그대로). 예전 CHECK(`status = 'sent'`만)는 방해 금지 시간이라 `queued`인 `medium` 알림을 보호자가 먼저 열면 기록이 실패하고, 아침에 같은 푸시가 또 갔습니다
+- `high` 긴급 알림이면 `alert`를 보낼 때 `re_alert`를 `queued` + `scheduled_at`(5분 뒤)로 같이 넣습니다. 그 전에 보호자가 열면 위 (1)로 `canceled`, 5분이 될 때까지 안 열면 보냅니다. severity를 낮출 때도 대기 중인 `re_alert`를 `canceled`로 바꿉니다. 올릴 때(`medium` → `high`)는 같은 알림의 아직 안 보낸 처음 `alert` 줄(방해 금지로 `queued`)을 `canceled`로 바꾸고, "다시 알려 드려요" 문구는 그 보호자의 처음 `alert` 줄이 `sent`일 때만 붙입니다 (명세 4)
+- **`canceled`는 아직 안 보낸 줄에만** 씁니다 (보호자가 이미 봄 / severity를 낮춤). 이미 보낸(`sent`) 줄은 취소하지 않습니다
+- 무료 등급 주 1회 묶음은 요약마다 한 줄(`scheduled`)이고 푸시 하나로 보낸 뒤 모두 `sent`가 됩니다. `opened_at`은 보호자가 앱에서 연 요약의 줄에만 남깁니다. "보호자 요약 열람률"은 요약 단위로, **보냈거나(`sent`) 열어 본(`opened_at` 있음)** 요약 줄 중 `opened_at`이 있는 비율입니다. 푸시 전에 앱에서 먼저 연 요약은 `canceled`가 되므로 "보낸 줄"만 분모로 삼지 않습니다
 - **줄을 지우지 않고 상태만 바꿉니다.** 4-2 응답에 4-1 때의 줄이 바뀐 상태로 같이 들어갑니다
 - `scheduled_at`은 보낸 뒤·취소한 뒤에도 DB에 남깁니다 (언제 보내려 했는지 기록). API 응답에서 보여 줄지는 명세 규칙을 따릅니다
 - 무료 등급 하루 요약 주 1회 묶음은 `kind = 'report'`, `status = 'scheduled'`입니다. `scheduled`는 요약에만 씁니다 (CHECK)
@@ -163,6 +165,14 @@ DB에서는 숫자 ID(`bigint`)를 쓰고, API에서는 명세처럼 접두어�
 - 알림을 보낼 때는 **받는 사람(`recipient_id`)의 설정**을 봅니다. 어르신에게 가는 할 일 알림은 어르신 값, 보호자에게 가는 요약·`medium` 알림은 그 보호자 값입니다. `priority = 'urgent'`(`high`)는 무시하고 바로 보냅니다
 - 명세 7 `preferences.quiet_hours` `{ start, end }` ↔ `quiet_start`, `quiet_end`. `quiet_hours: null`이면 둘 다 null (CHECK로 한쪽만 있는 경우를 막음). 자정을 넘을 수 있습니다 (예: 22:00~07:00)
 - `user_preferences`에는 어르신 전용 제약이 없습니다. `time_hint` 기본 시각과 `report_send_time`은 어르신 행에만 의미가 있고, 보호자 행에서는 기본값 그대로 둡니다
+
+### 14. 할 일 알림은 `kind`로 나눔 (#77)
+`reminders.kind`는 `before`(일정 미리 알림) / `due`(정한 시각) / `repeat`(다시 알림)입니다. "다시 알림은 한 번만"(어르신 화면 T6)을 같은 회차의 줄 수로 세면, 일정을 1시간 전 + 정각 두 번 알리게 됐을 때 기본 줄이 이미 두 개라 틀리게 셉니다.
+- 정한 시각 알림을 보낼 때 10분 뒤 `repeat` 줄을 같이 만들고, 어르신이 대답(먹었어요·했어요·일정의 알겠어요)하면 `canceled`로 바꿉니다. "10분 뒤에 다시 알려 줘요"는 새 줄 없이 그 줄의 `scheduled_at`을 옮깁니다
+- 회차마다 `repeat`는 하나만: `reminders_one_repeat` 부분 유니크 인덱스 (`kind = 'repeat'`, 취소한 줄 제외). `repeat` 줄을 만들 때는 `ON CONFLICT DO NOTHING`으로 넣어 재시도해도 두 번 생기지 않게 합니다
+- 같은 할 일·같은 시각의 줄도 하나만: `reminders_one_time` 부분 유니크 인덱스 (취소한 줄 제외). 예전 `UNIQUE (todo_id, scheduled_at)`은 취소한 줄도 세서, 제목만 고쳐 08:00 줄을 `canceled` + 08:00 새 줄로 바꾸거나 07:30 → 08:00으로 되돌릴 때 실패했습니다 (#77 A 3차 리뷰)
+- **회차를 끝내면**(T1 버튼, 알림 버튼, 어디서든) 그 회차의 **아직 안 보낸 줄**(`before`·`due`·`repeat`)을 모두 `canceled`로 바꿉니다. 일정의 "알겠어요"는 끝냄이 아니라서 그 회차의 `repeat`만 취소합니다
+- `kind` 기본값은 `due`입니다. 정한 시각 알림만 만드는 코드는 바꾸지 않아도 되지만, **미리 알림을 만드는 곳(`remind_before_minutes` > 0)은 `kind = 'before'`를 넣어야** 합니다. 안 넣으면 미리 알림이 `due`로 붙어서 그 뒤에 `repeat`가 생깁니다
 
 ## 회의에서 정할 것
 

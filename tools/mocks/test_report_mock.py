@@ -26,7 +26,7 @@ def req(**over):
         "request_id": str(uuid.uuid4()),
         "user_id": "u_123",
         "date": "2026-11-22",
-        "brief": "오늘도 편안하게 잘 지내셨어요.",
+        "brief": "AI와 여섯 번 이야기를 나누셨어요.",
         "sections": {
             "schedule": "오후에 치과에 다녀오셨고, 혈압약도 잘 챙겨 드셨어요.",
             "health": HEALTH,
@@ -57,7 +57,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(status, 202)
         self.assertEqual(resp, {"report_id": "r_001", "shared_sections": [], "deliveries": [PUSH_QUEUED]})
         view = self.store.list()[0]["guardian_view"]
-        self.assertEqual(view["brief"], "오늘도 편안하게 잘 지내셨어요.")
+        self.assertEqual(view["brief"], "AI와 여섯 번 이야기를 나누셨어요.")
         self.assertEqual(view["sections"], {})
         self.assertNotIn("mood_level", view)
 
@@ -88,7 +88,7 @@ class StoreTest(unittest.TestCase):
     def test_푸시_본문에는_brief만(self):
         self.submit(user_id="u_share_all")
         saved = self.store.list()[0]
-        self.assertEqual(saved["push_body"], "오늘도 편안하게 잘 지내셨어요.")
+        self.assertEqual(saved["push_body"], "AI와 여섯 번 이야기를 나누셨어요.")
         self.assertNotIn(HEALTH, saved["push_body"])
 
     def test_보호자_없으면_빈_deliveries(self):
@@ -113,7 +113,7 @@ class StoreTest(unittest.TestCase):
         first = self.store.submit(body)
         again = self.store.submit({**body, "brief": "바뀐 요약"})
         self.assertEqual(again, first)
-        self.assertEqual(self.store.list()[0]["brief"], "오늘도 편안하게 잘 지내셨어요.")
+        self.assertEqual(self.store.list()[0]["brief"], "AI와 여섯 번 이야기를 나누셨어요.")
 
     def test_덮어쓴_뒤에도_이전_request_id를_기억(self):
         old = req()
@@ -170,7 +170,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.list()[0]["guardian_view"]["stats"], {"conversation_count": 6})
         self.store.set_scope("u_123", {"schedule": True})
         self.assertEqual(self.store.list()[0]["guardian_view"]["stats"], {"conversation_count": 6, "completed_todos": 2})
-        self.assertEqual(self.store.list()[0]["push_body"], "오늘도 편안하게 잘 지내셨어요.")  # 푸시 본문에는 brief만
+        self.assertEqual(self.store.list()[0]["push_body"], "AI와 여섯 번 이야기를 나누셨어요.")  # 푸시 본문에는 brief만
 
     def test_stats가_없으면_빈_stats(self):
         self.submit(user_id="u_share_all", stats=None)

@@ -1,0 +1,601 @@
+import datetime as dt
+import http.client
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+from companion.api_server import Sessions, flush_forever, make_handler
+from companion.chat import guard
+from companion.chat.engine import (
+    FALLBACK,
+    LLM,
+    ChatEngine,
+    listening,
+    missed,
+    to_messages,
+)
+from companion.chat.persona import context_block
+from companion.chat.store import AI, SENIOR, ConversationLog
+from companion.clock import KST
+from companion.conversation import TurnRouter
+from companion.reports.models import DayLog
+from companion.safety.b_client import UNAVAILABLE, AlertResult
+from companion.service import CHAT, REMEMBER_REPLIES, CompanionSession
+from companion.users import UserApi, UserProfile
+
+from tests.test_b_client import StubB, error
+from tests.test_emergency import FALL, conversation, ev
+from tests.test_safety import FakeAlertApi
+from tests.test_usage import SCAM, Clock, FakeUsageApi, gate, router
+
+NOW = dt.datetime(2026, 11, 30, 15, 20, tzinfo=KST)
+PROFILE = UserProfile("u_123", "김영자 님", ("딸",))
+
+
+class ApiError(Exception):
+    pass
+
+
+def message(text="그러셨군요. 손주가 오니 좋으셨겠어요.", stop_reason="end_turn"):
+    blocks = [SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text=text)]
+    return SimpleNamespace(stop_reason=stop_reason, content=blocks)
+
+
+class FakeClient:
+    """messages.create에 넘긴 값을 남기고, 정해 둔 응답(또는 예외)을 차례로 돌려준다."""
+
+    def __init__(self, *results):
+        self.results = list(results)
+        self.calls = []
+        self.messages = self
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        result = self.results.pop(0) if self.results else message()
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def engine(*results):
+    client = FakeClient(*results)
+    return ChatEngine(client, api_errors=(ApiError,)), client
+
+
+HISTORY = [(SENIOR, "오늘 손주가 다녀갔어요")]
+
+
+class ToMessagesTest(unittest.TestCase):
+    def test_역할_바꾸기와_합치기(self):
+        history = [(AI, "좋은 아침이에요."), (SENIOR, "안녕"), (SENIOR, "밥 먹었어"), (AI, "잘하셨어요."),
+                   (SENIOR, "고마워")]
+        self.assertEqual(to_messages(history), [
+            {"role": "user", "content": "안녕\n밥 먹었어"},
+            {"role": "assistant", "content": "잘하셨어요."},
+            {"role": "user", "content": "고마워"},
+        ])
+
+    def test_오래된_말은_빼고_어르신_말로_시작(self):
+        history = [(SENIOR, f"말{i}") if i % 2 == 0 else (AI, f"답{i}") for i in range(10)]
+        messages = to_messages(history, limit=5)
+        self.assertEqual(messages[0], {"role": "user", "content": "말6"})
+        self.assertEqual(len(messages), 4)  # 답5를 빼고 말6·답7·말8·답9
+
+
+class GuardTest(unittest.TestCase):
+    def test_진단처럼_들리는_말(self):
+        self.assertEqual(guard.banned_words("치매 증상일 수 있어요"), ["치매", "증상"])
+        self.assertEqual(guard.banned_words("보청기를 써 보세요"), ["보청기"])
+        for ok in ("당뇨약 잘 챙겨 드셨네요.", "평소와 다르시면 병원에서 상담해 보세요.", "혈압을 재 보셨군요."):
+            self.assertEqual(guard.banned_words(ok), [], ok)
+
+    def test_음성으로_읽기_좋게(self):
+        self.assertEqual(guard.for_voice("**좋아요!** 😊\n- 산책하기\n- 물 마시기"), "좋아요! 산책하기 물 마시기")
+        self.assertEqual(guard.for_voice("1. 첫째\n2) 둘째"), "첫째 둘째")
+
+    def test_줄_앞의_숫자는_머리표로_보지_않음(self):
+        for text in ("36.5도면 괜찮으신 거예요.", "-5도래요, 따뜻하게 입으세요.", "1.5리터쯤 드세요."):
+            self.assertEqual(guard.for_voice("그럼요.\n" + text), "그럼요. " + text)
+
+    def test_뜻이_있는_기호는_남김(self):
+        for text in ("2~3분 정도 쉬어 보세요.", "3~4시쯤 오세요.", "사과_배"):
+            self.assertEqual(guard.for_voice(text), text)
+
+
+class PersonaTest(unittest.TestCase):
+    def test_호칭과_가족과_앞선_이야기(self):
+        text = context_block(PROFILE, NOW, [(SENIOR, "아침에 약 먹었어"), (AI, "잘하셨어요.")])
+        self.assertIn("호칭: 김영자 님", text)
+        self.assertIn("연결된 가족: 딸", text)
+        self.assertIn("11월 30일 월요일 오후 3시 20분", text)
+        self.assertIn("어르신: 아침에 약 먹었어", text)
+
+    def test_호칭이_없으면_어르신(self):
+        self.assertIn("호칭: 어르신", context_block(UserProfile("u_1"), NOW))
+
+
+class EngineTest(unittest.TestCase):
+    def test_답과_요청_모양(self):
+        e, client = engine()
+        r = e.reply(history=HISTORY, profile=PROFILE, now=NOW)
+        self.assertEqual((r.text, r.source), ("그러셨군요. 손주가 오니 좋으셨겠어요.", LLM))
+        call = client.calls[0]
+        self.assertEqual(call["model"], "claude-haiku-5-5")
+        self.assertEqual(call["output_config"], {"effort": "low"})
+        self.assertEqual(call["messages"], [{"role": "user", "content": "오늘 손주가 다녀갔어요"}])
+        self.assertIn("김영자 님", call["system"][1]["text"])
+        self.assertNotIn("thinking", call)  # Haiku 5.5 기본(adaptive)
+
+    def test_의료_표현이면_한_번_다시_쓰게_함(self):
+        e, client = engine(message("치매 증상일 수 있어요."), message("깜빡하셔서 속상하셨겠어요."))
+        r = e.reply(history=HISTORY, profile=PROFILE, now=NOW)
+        self.assertEqual((r.text, r.source), ("깜빡하셔서 속상하셨겠어요.", LLM))
+        retry = client.calls[1]["messages"]
+        self.assertEqual(retry[-1]["role"], "system")
+        self.assertIn("치매, 증상", retry[-1]["content"])
+        self.assertNotIn("치매 증상일 수 있어요", json.dumps(retry, ensure_ascii=False))  # 나쁜 답은 다시 안 보냄
+
+    def test_다시_써도_의료_표현이면_기본_말(self):
+        e, _ = engine(message("치매일 수 있어요."), message("진단을 받아 보세요."))
+        r = e.reply(history=HISTORY, profile=PROFILE, now=NOW)
+        self.assertEqual((r.text, r.source, r.problem), (listening(), FALLBACK, "medical"))
+
+    def test_API_오류_거절_잘림(self):
+        cases = [(ApiError("x"), missed(), "api_error"),
+                 (message("", stop_reason="refusal"), listening(), "refusal"),
+                 (message("그러셨군요. 그런데 손주가", stop_reason="max_tokens"), listening(), "truncated"),
+                 (message("   "), listening(), "empty")]
+        for result, text, problem in cases:
+            e, _ = engine(result)
+            r = e.reply(history=HISTORY, profile=PROFILE, now=NOW)
+            self.assertEqual((r.text, r.source, r.problem), (text, FALLBACK, problem), problem)
+
+    def test_어르신_말이_없으면_부르지_않음(self):
+        e, client = engine()
+        self.assertEqual(e.reply(history=[(AI, "안녕하세요")], profile=PROFILE, now=NOW).problem, "empty")
+        self.assertEqual(client.calls, [])
+
+
+class StoreTest(unittest.TestCase):
+    def test_하루_요약_배치가_읽는_형식(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = ConversationLog("u_123", Path(tmp))
+            started = NOW
+            log.record(conversation_id="c_1", started_at=started, speaker=SENIOR, text="안녕", at=NOW)
+            log.record(conversation_id="c_1", started_at=started, speaker=AI, text="안녕하세요.", at=NOW,
+                       handled_by=CHAT)
+            day = DayLog.from_dict(json.loads(log.path(NOW.date()).read_text(encoding="utf-8")))
+            self.assertEqual((day.user_id, day.date, day.conversation_count), ("u_123", NOW.date(), 1))
+            self.assertEqual([t.text for t in day.conversations[0].turns], ["안녕", "안녕하세요."])
+            # 서버를 다시 켜도 이어서 기록
+            again = ConversationLog("u_123", Path(tmp))
+            self.assertEqual(again.earlier_today("c_2", NOW.date()), [(SENIOR, "안녕"), (AI, "안녕하세요.")])
+
+    def test_자정을_넘긴_대화는_시작한_날에(self):
+        log = ConversationLog("u_123")
+        start = dt.datetime(2026, 11, 30, 23, 58, tzinfo=KST)
+        log.record(conversation_id="c_1", started_at=start, speaker=SENIOR, text="잘 자", at=start)
+        log.record(conversation_id="c_1", started_at=start, speaker=AI, text="편히 주무세요.",
+                   at=start + dt.timedelta(minutes=3))
+        self.assertEqual(len(log.turns("c_1")), 2)
+        self.assertEqual(log.earlier_today("c_9", dt.date(2026, 12, 1)), [])
+
+    def test_깨진_파일은_옆에_두고_새로(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "u_123_2026-11-30.json"
+            path.write_text("{깨짐", encoding="utf-8")
+            log = ConversationLog("u_123", Path(tmp))
+            log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)
+            self.assertEqual(len(list(Path(tmp).glob("u_123_2026-11-30.broken-*.json"))), 1)
+            self.assertEqual(len(json.loads(path.read_text(encoding="utf-8"))["conversations"]), 1)
+
+
+class StoreFailureTest(unittest.TestCase):
+    def test_읽기만_실패하면_파일을_옮기거나_덮어쓰지_않음(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = ConversationLog("u_123", Path(tmp))
+            log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)
+            before = log.path(NOW.date()).read_text(encoding="utf-8")
+            locked = ConversationLog("u_123", Path(tmp))
+            original = Path.read_text
+
+            def fail(self, *a, **kw):
+                raise PermissionError("잠김")
+
+            Path.read_text = fail
+            try:
+                locked.record(conversation_id="c_2", started_at=NOW, speaker=SENIOR, text="또 왔어", at=NOW)
+                self.assertEqual(locked.earlier_today("c_9", NOW.date()), [])
+            finally:
+                Path.read_text = original
+            self.assertEqual(log.path(NOW.date()).read_text(encoding="utf-8"), before)
+            self.assertEqual(list(Path(tmp).glob("*.broken*")), [])
+            # 잠금이 풀리면 이어서 기록
+            locked.record(conversation_id="c_2", started_at=NOW, speaker=SENIOR, text="또 왔어", at=NOW)
+            self.assertEqual(len(ConversationLog("u_123", Path(tmp)).earlier_today("c_9", NOW.date())), 2)
+
+    def test_깨진_파일이_두_번_나와도_앞의_것을_덮어쓰지_않음(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "u_123_2026-11-30.json"
+            for _ in range(2):
+                path.write_text("{깨짐", encoding="utf-8")
+                ConversationLog("u_123", Path(tmp)).record(conversation_id="c_1", started_at=NOW, speaker=SENIOR,
+                                                           text="안녕", at=NOW)
+            self.assertEqual(len(list(Path(tmp).glob("*.broken-*.json"))), 2)
+
+
+class UserApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.b = StubB(path="/users/", prefix=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.b.server.shutdown()
+
+    def setUp(self):
+        self.b.responses.clear()
+        self.b.requests.clear()
+        self.clock = Clock(NOW)
+        self.api = UserApi(self.b.url, clock=self.clock)
+
+    def test_호칭과_가족_5분_캐시(self):
+        body = {"user_id": "u_123", "display_name": "김영자 님",
+                "guardians": [{"guardian_id": "u_789", "relation": "딸"}, {"guardian_id": "u_790", "relation": None}]}
+        self.b.responses += [(200, body), (200, {**body, "display_name": "영자 님"})]
+        self.assertEqual(self.api.profile("u_123"), UserProfile("u_123", "김영자 님", ("딸",)))
+        self.assertEqual(self.api.profile("u_123").display_name, "김영자 님")  # 캐시
+        self.clock.advance(minutes=6)
+        self.assertEqual(self.api.profile("u_123").display_name, "영자 님")
+        self.assertEqual(self.b.requests, [("GET", "/users/u_123")] * 2)
+
+    def test_실패하면_기본_호칭_1분_동안_다시_묻지_않음_없으면_None(self):
+        self.b.responses += [(500, error("X")), (404, error("USER_NOT_FOUND"))]
+        self.assertEqual(self.api.profile("u_123").call_name, "어르신")
+        self.assertEqual(self.api.profile("u_123").call_name, "어르신")  # B 장애 때 매번 2초씩 기다리지 않음
+        self.assertEqual(len(self.b.requests), 1)
+        self.clock.advance(minutes=1)
+        self.assertIsNone(self.api.profile("u_123"))
+
+
+class FakeChat:
+    def __init__(self):
+        self.calls = []
+
+    def reply(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(text="그러셨군요.", source=LLM)
+
+
+class FakeUsers:
+    def profile(self, user_id):
+        return PROFILE
+
+
+def session(**router_kwargs):
+    r, _, _ = router(**router_kwargs)
+    chat, log = FakeChat(), ConversationLog("u_123")
+    clock = Clock(NOW)
+    ids = iter(f"m_{i}" for i in range(1, 100))
+    s = CompanionSession(user_id="u_123", router=r, chat=chat, log=log, users=FakeUsers(), clock=clock,
+                         new_message_id=lambda: next(ids))
+    return s, chat, log
+
+
+class SessionTest(unittest.TestCase):
+    def test_다른_기능이_안_받으면_말벗이_맥락과_함께_답함(self):
+        s, chat, log = session(todo_replies={"내일 치과 가": "내일 치과, 등록해 드릴까요?"})
+        first = s.handle("내일 치과 가")
+        self.assertEqual((first.text, first.handled_by), ("내일 치과, 등록해 드릴까요?", "todos"))
+        self.assertEqual(chat.calls, [])
+        second = s.handle("근데 혼자 가기 싫어")
+        self.assertEqual((second.text, second.handled_by), ("그러셨군요.", CHAT))
+        # 할 일 흐름이 한 말도 맥락에 들어감
+        self.assertEqual(chat.calls[0]["history"], [(SENIOR, "내일 치과 가"), (AI, "내일 치과, 등록해 드릴까요?"),
+                                                    (SENIOR, "근데 혼자 가기 싫어")])
+        self.assertEqual(chat.calls[0]["profile"], PROFILE)
+        self.assertEqual(len(log.turns(second.conversation_id)), 4)
+
+    def test_사기_경고는_말벗을_부르지_않고_기록(self):
+        s, chat, log = session(safety_replies={SCAM: "잠깐만요. 가족이라며…"})
+        reply = s.handle(SCAM)
+        self.assertEqual(reply.handled_by, "safety")
+        self.assertEqual(chat.calls, [])
+        self.assertEqual(log.turns(reply.conversation_id), [(SENIOR, SCAM), (AI, "잠깐만요. 가족이라며…")])
+
+
+class DuplicateMessageTest(unittest.TestCase):
+    """리뷰: 앱이 응답을 못 받아 같은 message_id로 다시 보내면 "네"가 두 번 처리되어 동의 없이 등록됨."""
+
+    def test_같은_message_id는_다시_처리하지_않고_같은_답(self):
+        s, _, log = session(todo_replies={"네": "치과 예약, 등록해 두었어요. 은행 가기, 등록해 드릴까요?"})
+        first = s.handle("네", "m_2")
+        again = s.handle("네", "m_2")
+        self.assertEqual(again, first)
+        todos = s.router.todos
+        self.assertEqual(todos.seen, ["네"])  # 두 번째 "네"로 은행 가기가 등록되지 않음
+        self.assertEqual(len(log.turns(first.conversation_id)), 2)  # 기록도 한 번만
+
+    def test_다른_message_id면_같은_말이라도_처리(self):
+        s, _, _ = session()
+        s.handle("응", "m_1")
+        s.handle("응", "m_2")
+        self.assertEqual(s.router.todos.seen, ["응", "응"])
+
+    def test_오래된_답은_잊음(self):
+        s, _, _ = session()
+        for i in range(REMEMBER_REPLIES + 1):
+            s.handle("응", f"m_{i}")
+        s.handle("응", "m_0")  # 가장 오래된 것은 잊어서 다시 처리
+        s.handle("응", f"m_{REMEMBER_REPLIES}")  # 최근 것은 기억
+        self.assertEqual(len(s.router.todos.seen), REMEMBER_REPLIES + 2)
+
+    def test_할_일을_처리한_뒤_오류여도_답하고_기억해서_다시_처리하지_않음(self):
+        # 리뷰: router가 할 일을 등록한 뒤 기록에서 예외가 나면, 앱이 다시 보낼 때 "네"를 또 처리함
+        s, _, log = session(todo_replies={"네": "치과 예약, 등록해 두었어요."})
+        log.record = lambda **kw: (_ for _ in ()).throw(OSError("x"))
+        with self.assertLogs("companion.service", "ERROR"):
+            first = s.handle("네", "m_1")
+        self.assertEqual((first.text, first.handled_by), ("치과 예약, 등록해 두었어요.", "todos"))
+        self.assertEqual(s.handle("네", "m_1"), first)
+        self.assertEqual(s.router.todos.seen, ["네"])
+
+    def test_말벗이_오류면_다시_말해_달라고_함(self):
+        s, chat, _ = session()
+        chat.reply = lambda **kw: (_ for _ in ()).throw(ValueError("x"))
+        with self.assertLogs("companion.service", "ERROR"):
+            reply = s.handle("날씨 좋네", "m_1")
+        self.assertEqual((reply.text, reply.handled_by), (missed(), CHAT))
+
+    def test_router에서_오류면_기억하지_않고_다시_보낼_때_처리(self):
+        s, _, _ = session()
+        handle = s.router.handle
+        s.router.handle = lambda *a: (_ for _ in ()).throw(OSError("x"))
+        with self.assertRaises(OSError):
+            s.handle("날씨 좋네", "m_1")
+        s.router.handle = handle
+        self.assertEqual(s.handle("날씨 좋네", "m_1").handled_by, CHAT)
+
+
+def emergency_session(api):
+    """실제 안전 흐름(SafetyConversation)에 가짜 B를 붙인 세션."""
+    usage = FakeUsageApi()
+    r = TurnRouter(usage=gate(usage), make_safety=lambda cid: conversation([ev()], api=api), run_later=lambda job: job())
+    s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=ConversationLog("u_123"), users=FakeUsers(),
+                         clock=Clock(NOW))
+    return s, usage
+
+
+class FlushTest(unittest.TestCase):
+    """리뷰: 턴 안에서 4-1이 실패하면 새 대화가 시작될 때까지 보호자에게 알림이 가지 않음."""
+
+    def test_말이_없어도_flush하면_못_보낸_긴급_알림이_감(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])  # B 장애
+        s, _ = emergency_session(api)
+        reply = s.handle(FALL, "m_1")
+        self.assertEqual((reply.handled_by, len(api.created)), ("safety", 1))
+        self.assertEqual(s.flush(), 0)  # 어르신이 더 말하지 않아도 다시 보냄
+        self.assertEqual(len(api.created), 2)
+        self.assertEqual(api.created[0]["request_id"], api.created[1]["request_id"])  # 같은 request_id
+        self.assertEqual(s.flush(), 0)
+        self.assertEqual(len(api.created), 2)  # 다 보냈으면 B를 다시 부르지 않음
+
+    def test_B가_계속_안_되면_남은_수(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)] * 2)  # 턴 안에서 한 번, 첫 flush에서 한 번
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        self.assertEqual(s.flush(), 1)
+        self.assertEqual(s.flush(), 0)
+
+    def test_고른_답도_4_1_뒤에_보냄(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        self.assertEqual(s.handle("119 불러 줘", "m_2").action, "call_119")
+        self.assertEqual(api.responded, [])  # 4-1이 아직 안 가서 4-2도 못 보냄
+        s.flush()
+        self.assertEqual(api.responded[0][1]["user_response"], "call_119_requested")
+
+    def test_대화_전이면_아무것도_안_함(self):
+        s, _ = emergency_session(FakeAlertApi())
+        self.assertEqual(s.flush(), 0)
+
+    def test_말_처리_중에도_세션_잠금을_기다리지_않음(self):
+        # 리뷰: B 장애 때 flush가 세션 잠금을 잡고 B를 기다리면 그동안 어르신의 말이 멈춤
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        with s.lock:  # 말을 처리하는 중
+            done = threading.Event()
+            threading.Thread(target=lambda: (s.flush(), done.set()), daemon=True).start()
+            self.assertTrue(done.wait(2))
+        self.assertEqual(len(api.created), 2)
+
+    def test_말_처리가_보내고_있는_알림은_건너뜀(self):
+        api = FakeAlertApi(create=[AlertResult(UNAVAILABLE)])
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        alert = s.router.safety.alerts[0]
+        with alert.lock:  # 말 처리가 이 알림을 보내는 중
+            self.assertEqual(s.flush(), 1)  # 같은 알림을 두 곳에서 보내지 않음
+        self.assertEqual(len(api.created), 1)
+        self.assertEqual(s.flush(), 0)
+
+    def test_사용량_기록도_다시_보냄(self):
+        s, _ = emergency_session(FakeAlertApi())
+        flushed = []
+        s.router.usage.flush = lambda: flushed.append(1) or 2
+        self.assertEqual(s.flush(), 2)
+        self.assertEqual(flushed, [1])
+
+
+class RouterFlushErrorTest(unittest.TestCase):
+    """리뷰: 뒤에서 도는 _retire가 예외로 끝나면 앞 대화의 못 보낸 알림이 버려짐."""
+
+    def test_앞_대화_마무리가_예외여도_버리지_않고_다시_보냄(self):
+        clock = Clock()
+        r, _, made = router(clock=clock)
+        r.handle("안녕")
+        first = made["safety"][0][1]
+        first.expire = lambda: (_ for _ in ()).throw(ValueError("x"))
+        clock.advance(minutes=11)
+        with self.assertLogs("companion.conversation", "ERROR"):
+            r.handle("또 왔어")
+        self.assertEqual(r.retired, [first])
+        self.assertEqual(r.flush(), 0)  # 다시 보내 보니 다 감
+        self.assertEqual(r.retired, [])
+
+    def test_하나가_예외여도_나머지는_보내고_원문은_남기지_않음(self):
+        secret = "넘어져서 " + "못 일어나겠어"
+        r, _, made = router()
+        r.handle("안녕")
+        current = made["safety"][0][1]
+        current.flush = lambda: (_ for _ in ()).throw(OSError(secret))
+        flushed = []
+        r.usage.flush = lambda: flushed.append(1) or 0
+        with self.assertLogs("companion.conversation", "ERROR") as logs:
+            self.assertEqual(r.flush(), 1)  # 실패한 것은 못 보낸 것으로 셈
+        self.assertEqual(flushed, [1])
+        self.assertNotIn(secret, "".join(logs.output))
+
+
+class SessionsFlushTest(unittest.TestCase):
+    def test_한_분이_실패해도_다른_분은_보내고_원문은_남기지_않음(self):
+        secret = "넘어져서 " + "못 일어나겠어"
+
+        class Broken:
+            def flush(self):
+                raise OSError(secret)
+
+        class Ok:
+            flushed = 0
+
+            def flush(self):
+                self.flushed += 1
+                return 1
+
+        ok = Ok()
+        sessions = Sessions(lambda uid: Broken() if uid == "u_1" else ok)
+        sessions.get("u_1"), sessions.get("u_2")
+        with self.assertLogs("companion.api_server", "ERROR") as logs:
+            self.assertEqual(sessions.flush(), 1)
+        self.assertEqual(ok.flushed, 1)
+        self.assertNotIn(secret, "".join(logs.output))
+
+    def test_멈추라고_할_때까지_주기적으로(self):
+        calls, stop = [], threading.Event()
+
+        class Counting:
+            def flush(self):
+                calls.append(1)
+                if len(calls) == 3:
+                    stop.set()
+                return 0
+
+        t = threading.Thread(target=flush_forever, args=(Counting(), stop, 0.01))
+        t.start()
+        t.join(timeout=2)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(len(calls), 3)
+
+
+class ApiServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.made = []
+
+        def factory(uid):
+            s, _, _ = session()
+            cls.made.append(uid)
+            return s
+
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Sessions(factory)))
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def post(self, body, path="/conversation/turns"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        req = urllib.request.Request(self.url + path, data=data, method="POST")
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_한_마디_주고받기(self):
+        status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네", "message_id": "m_a1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"reply": "그러셨군요.", "handled_by": CHAT, "conversation_id": "c_1",
+                                "action": None})
+        self.post({"user_id": "u_123", "text": "산책 갈까", "message_id": "m_a2"})
+        self.assertEqual(self.made.count("u_123"), 1)  # 같은 분은 같은 세션
+
+    def test_잘못된_요청(self):
+        for body in (b"{", [], {"text": "안녕"}, {"user_id": "123", "text": "안녕"}, {"user_id": "u_1", "text": " "},
+                     {"user_id": "u_1", "text": "가" * 1001}, {"user_id": "u_1", "text": "안녕", "message_id": 3},
+                     {"user_id": "u_1", "text": "안녕"}, {"user_id": "u_1", "text": "안녕", "message_id": ""},
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m 1"},
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m" * 65},
+                     {"user_id": "u_1\n", "text": "안녕", "message_id": "m_1"},  # 파일 이름에 줄바꿈이 들어감
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m_1\n"}):
+            status, resp = self.post(body)
+            self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
+        self.assertEqual(self.post({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}, path="/x")[0], 404)
+
+    def test_같은_message_id로_다시_보내면_같은_답(self):
+        body = {"user_id": "u_dup", "text": "오늘 날씨 좋네", "message_id": "m_d1"}
+        self.assertEqual(self.post(body), self.post(body))
+
+    def raw(self, content_length):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=3)
+        conn.putrequest("POST", "/conversation/turns")
+        conn.putheader("Content-Length", content_length)
+        conn.endheaders()
+        try:
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+        finally:
+            conn.close()
+
+    def test_본문_길이가_이상하면_기다리지_않고_거절(self):
+        for length in ("-1", "abc", "2000000000", "0"):
+            status, body = self.raw(length)
+            self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"), length)
+
+
+class ApiServerErrorTest(unittest.TestCase):
+    def test_처리_중_오류는_JSON_500이고_예외_메시지는_남기지_않음(self):
+        secret = "오늘 " + "손주가 왔어요"  # 예외 메시지에 원문이 섞인 경우
+
+        class Broken:
+            def handle(self, text, message_id=None):
+                raise OSError(secret)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Sessions(lambda uid: Broken())))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/conversation/turns",
+                                         data=json.dumps({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}).encode(),
+                                         method="POST")
+            with (self.assertLogs("companion.api_server", "ERROR") as logs,
+                  self.assertRaises(urllib.error.HTTPError) as caught):
+                urllib.request.urlopen(req)
+            self.assertEqual(caught.exception.code, 500)
+            self.assertEqual(json.loads(caught.exception.read())["error"]["code"], "INTERNAL")
+            self.assertNotIn(secret, "".join(logs.output))
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()
