@@ -66,7 +66,11 @@ class BClient:
         """JSON PATCH (명세 4-2). 본문에 request_id가 있어서 다시 보내도 안전하다."""
         return self._send("PATCH", path, body)
 
-    def _send(self, method: str, path: str, body: dict) -> Response:
+    def get(self, path: str) -> Response:
+        """JSON GET (명세 6-1, 7). 재시도 간격은 만들 때 정한 대로 (6-1은 재시도하지 않음)."""
+        return self._send("GET", path, None)
+
+    def _send(self, method: str, path: str, body: dict | None) -> Response:
         for attempt in range(len(self.retry_delays) + 1):
             if attempt:
                 self.sleep(self.retry_delays[attempt - 1])
@@ -76,12 +80,12 @@ class BClient:
                 log.warning("B %s 재시도 대상 (%d번째 시도): %s", path, attempt + 1, e)
         raise Unavailable(path)
 
-    def _send_once(self, method: str, path: str, body: dict) -> Response:
+    def _send_once(self, method: str, path: str, body: dict | None) -> Response:
         req = urllib.request.Request(
             f"{self.base_url}{path}",
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            data=None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
             method=method,
-            headers={"Content-Type": "application/json; charset=utf-8"},
+            headers={} if body is None else {"Content-Type": "application/json; charset=utf-8"},
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:

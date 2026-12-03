@@ -31,7 +31,7 @@ class StubB:
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
-                stub.received.append(json.loads(self.rfile.read(length)))
+                stub.received.append(json.loads(self.rfile.read(length)) if length else None)
                 stub.requests.append((self.command, self.path))
                 if not (self.path.startswith(path) if prefix else self.path == path):
                     status, body = 404, {"error": {"code": "NOT_FOUND", "message": self.path}}
@@ -45,6 +45,7 @@ class StubB:
                 self.wfile.write(data)
 
             do_PATCH = do_POST
+            do_GET = do_POST  # GET은 본문이 없어서 received에 None
 
             def log_message(self, *args):
                 pass
