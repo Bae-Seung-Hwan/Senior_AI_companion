@@ -21,7 +21,8 @@ export default function SeniorTodos() {
   if (state.status === 'loading') return <Screen><Loading /></Screen>;
   if (state.status === 'error') return <Screen><LoadFailed onRetry={reload} /></Screen>;
 
-  const timed = state.data.filter((t) => t.nextAt).sort((a, b) => a.nextAt!.localeCompare(b.nextAt!));
+  // 글자가 아니라 시각 값으로 정렬 (시간대 표기가 섞여도 순서가 맞게)
+  const timed = state.data.filter((t) => t.nextAt).sort((a, b) => Date.parse(a.nextAt!) - Date.parse(b.nextAt!));
   const untimed = state.data.filter((t) => !t.nextAt);
   const today = todayIn();
 

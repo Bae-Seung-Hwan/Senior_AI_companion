@@ -6,6 +6,7 @@ import { Card } from '@/components/Card';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
+import { ongoingAlerts } from '@/lib/guardianHome';
 import { dateLabel, seniorName, todayIn } from '@/lib/speech';
 import { useLoad } from '@/lib/useLoad';
 
@@ -29,13 +30,23 @@ function responseText(a: GuardianAlert): string {
   }
 }
 
-async function loadHome(seniorId: string) {
-  const [senior, reports, alerts] = await Promise.all([
+/**
+ * 요약·알림은 꼭 있어야 하고, 어르신 정보(호칭)는 없어도 "어르신"으로 대신 씀.
+ * 호칭만 못 받았다고 긴급 배너까지 안 보이면 안 되어서 따로 받습니다 (#83 A 리뷰)
+ */
+export async function loadHome(seniorId: string) {
+  const [senior, reports, alerts] = await Promise.allSettled([
     fetchSenior(seniorId),
     fetchGuardianReports(seniorId),
     fetchAlerts(seniorId),
   ]);
-  return { senior, reports, alerts };
+  if (reports.status === 'rejected') throw reports.reason;
+  if (alerts.status === 'rejected') throw alerts.reason;
+  return {
+    senior: senior.status === 'fulfilled' ? senior.value : null,
+    reports: reports.value,
+    alerts: alerts.value,
+  };
 }
 
 /**
@@ -50,8 +61,8 @@ export default function GuardianHome() {
   if (state.status === 'error') return <Screen><LoadFailed onRetry={reload} /></Screen>;
 
   const { senior, reports, alerts } = state.data;
-  const name = seniorName(senior.displayName);
-  const open = alerts.filter((a) => a.userResponse === 'pending' || a.userResponse === 'no_response');
+  const name = seniorName(senior?.displayName ?? null);
+  const open = ongoingAlerts(alerts);
   const today = todayIn();
 
   return (

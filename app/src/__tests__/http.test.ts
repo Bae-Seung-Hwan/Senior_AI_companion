@@ -46,3 +46,13 @@ it('시간이 지나면 요청을 끊고 NETWORK', async () => {
   jest.advanceTimersByTime(1000);
   await expect(pending).rejects.toMatchObject({ code: 'NETWORK' });
 });
+
+it('헤더가 온 뒤 본문이 멈춰도 시간이 지나면 NETWORK', async () => {
+  jest.useFakeTimers();
+  globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: () => new Promise(() => {}) });
+  const pending = getJson('http://x', 1000);
+  await Promise.resolve();
+  await Promise.resolve();
+  jest.advanceTimersByTime(1000);
+  await expect(pending).rejects.toMatchObject({ code: 'NETWORK' });
+});

@@ -61,7 +61,10 @@ export function repeatLabel(repeat: Todo['repeat']): string | null {
   return `매주 ${days.join('·')}요일`;
 }
 
-/** "어제" / "오늘" / "내일" / "모레" / "12월 6일 (일)". today는 "YYYY-MM-DD" (사용자 시간대 기준 오늘) */
+/**
+ * "어제" / "오늘" / "내일" / "모레" / "12월 6일 (일)". today는 "YYYY-MM-DD" (사용자 시간대 기준 오늘).
+ * 해가 다르면 연도를 붙임: "2027년 12월 6일 (월)" (A `date_phrase`도 연도를 붙임)
+ */
 export function dateLabel(date: string, today: string): string {
   const day = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 86_400_000;
   const diff = day(date) - day(today);
@@ -71,7 +74,8 @@ export function dateLabel(date: string, today: string): string {
   if (diff === 2) return '모레';
   const d = new Date(day(date) * 86_400_000);
   const weekday = '일월화수목금토'[d.getUTCDay()];
-  return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 (${weekday})`;
+  const year = date.slice(0, 4) === today.slice(0, 4) ? '' : `${d.getUTCFullYear()}년 `;
+  return `${year}${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 (${weekday})`;
 }
 
 /** 지금 한국 시각 기준 오늘 날짜. 사용자 시간대(명세 7 `timezone`)는 로그인 뒤 받아서 씀 */
