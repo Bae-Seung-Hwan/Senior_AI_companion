@@ -50,7 +50,7 @@ erDiagram
 | | `push_tokens` | 푸시 토큰 | #50 |
 | 할 일·복약 | `todos` | 할 일·복약 (한 번 / 매일 / 매주) | #44, 명세 1 |
 | | `todo_completions` | 회차별 완료 ("약 먹었어") | #44 |
-| | `reminders` | 예약된 알림, 스케줄러가 꺼내 보냄 | #47 |
+| | `reminders` | 예약된 알림 (`kind`: 미리 알림·정한 시각·다시 알림), 스케줄러가 꺼내 보냄 | #47 |
 | 보호자 전송 | `daily_reports` | 하루 요약 (사용자·날짜당 하나) | #48, 명세 3 |
 | | `daily_report_requests` | 요약을 만든 `request_id` 전부 (덮어써도 이전 값 기억) | #48, 명세 3 |
 | | `alerts` | 긴급 알림 (감지 즉시 `pending` → 어르신 선택으로 갱신) | #49, 명세 4 |
@@ -165,6 +165,14 @@ DB에서는 숫자 ID(`bigint`)를 쓰고, API에서는 명세처럼 접두어�
 - 알림을 보낼 때는 **받는 사람(`recipient_id`)의 설정**을 봅니다. 어르신에게 가는 할 일 알림은 어르신 값, 보호자에게 가는 요약·`medium` 알림은 그 보호자 값입니다. `priority = 'urgent'`(`high`)는 무시하고 바로 보냅니다
 - 명세 7 `preferences.quiet_hours` `{ start, end }` ↔ `quiet_start`, `quiet_end`. `quiet_hours: null`이면 둘 다 null (CHECK로 한쪽만 있는 경우를 막음). 자정을 넘을 수 있습니다 (예: 22:00~07:00)
 - `user_preferences`에는 어르신 전용 제약이 없습니다. `time_hint` 기본 시각과 `report_send_time`은 어르신 행에만 의미가 있고, 보호자 행에서는 기본값 그대로 둡니다
+
+### 14. 할 일 알림은 `kind`로 나눔 (#77)
+`reminders.kind`는 `before`(일정 미리 알림) / `due`(정한 시각) / `repeat`(다시 알림)입니다. "다시 알림은 한 번만"(어르신 화면 T6)을 같은 회차의 줄 수로 세면, 일정을 1시간 전 + 정각 두 번 알리게 됐을 때 기본 줄이 이미 두 개라 틀리게 셉니다.
+- 정한 시각 알림을 보낼 때 10분 뒤 `repeat` 줄을 같이 만들고, 어르신이 대답(먹었어요·했어요·일정의 알겠어요)하면 `canceled`로 바꿉니다. "10분 뒤에 다시 알려 줘요"는 새 줄 없이 그 줄의 `scheduled_at`을 옮깁니다
+- 회차마다 `repeat`는 하나만: `reminders_one_repeat` 부분 유니크 인덱스 (`kind = 'repeat'`, 취소한 줄 제외). `repeat` 줄을 만들 때는 `ON CONFLICT DO NOTHING`으로 넣어 재시도해도 두 번 생기지 않게 합니다
+- 같은 할 일·같은 시각의 줄도 하나만: `reminders_one_time` 부분 유니크 인덱스 (취소한 줄 제외). 예전 `UNIQUE (todo_id, scheduled_at)`은 취소한 줄도 세서, 제목만 고쳐 08:00 줄을 `canceled` + 08:00 새 줄로 바꾸거나 07:30 → 08:00으로 되돌릴 때 실패했습니다 (#77 A 3차 리뷰)
+- **회차를 끝내면**(T1 버튼, 알림 버튼, 어디서든) 그 회차의 **아직 안 보낸 줄**(`before`·`due`·`repeat`)을 모두 `canceled`로 바꿉니다. 일정의 "알겠어요"는 끝냄이 아니라서 그 회차의 `repeat`만 취소합니다
+- `kind` 기본값은 `due`입니다. 정한 시각 알림만 만드는 코드는 바꾸지 않아도 되지만, **미리 알림을 만드는 곳(`remind_before_minutes` > 0)은 `kind = 'before'`를 넣어야** 합니다. 안 넣으면 미리 알림이 `due`로 붙어서 그 뒤에 `repeat`가 생깁니다
 
 ## 회의에서 정할 것
 
