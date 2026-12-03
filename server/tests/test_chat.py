@@ -1,16 +1,12 @@
 import datetime as dt
-import http.client
 import json
 import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from companion.api_server import Sessions, flush_forever, make_handler
+from companion.api_server import Sessions, create_app, flush_forever
 from companion.chat import guard
 from companion.chat.engine import (
     FALLBACK,
@@ -28,6 +24,7 @@ from companion.reports.models import DayLog
 from companion.safety.b_client import UNAVAILABLE, AlertResult
 from companion.service import CHAT, REMEMBER_REPLIES, CompanionSession
 from companion.users import UserApi, UserProfile
+from fastapi.testclient import TestClient
 
 from tests.test_b_client import StubB, error
 from tests.test_emergency import FALL, conversation, ev
@@ -515,22 +512,14 @@ class ApiServerTest(unittest.TestCase):
             cls.made.append(uid)
             return s
 
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Sessions(factory)))
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}"
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
+        cls.client = TestClient(create_app(Sessions(factory), flush_every=None))
 
     def post(self, body, path="/conversation/turns"):
-        data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        req = urllib.request.Request(self.url + path, data=data, method="POST")
-        try:
-            with urllib.request.urlopen(req) as r:
-                return r.status, json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+        if isinstance(body, bytes):
+            r = self.client.post(path, content=body, headers={"Content-Type": "application/json"})
+        else:
+            r = self.client.post(path, json=body)
+        return r.status_code, r.json()
 
     def test_한_마디_주고받기(self):
         status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네", "message_id": "m_a1"})
@@ -547,30 +536,54 @@ class ApiServerTest(unittest.TestCase):
                      {"user_id": "u_1", "text": "안녕", "message_id": "m 1"},
                      {"user_id": "u_1", "text": "안녕", "message_id": "m" * 65},
                      {"user_id": "u_1\n", "text": "안녕", "message_id": "m_1"},  # 파일 이름에 줄바꿈이 들어감
-                     {"user_id": "u_1", "text": "안녕", "message_id": "m_1\n"}):
+                     {"user_id": "u_1", "text": "안녕", "message_id": "m_1\n"},
+                     {"user_id": 123, "text": "안녕", "message_id": "m_1"}):
             status, resp = self.post(body)
             self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
         self.assertEqual(self.post({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}, path="/x")[0], 404)
+
+    def test_잘못된_칸마다_알맞은_안내(self):
+        cases = (({"user_id": "123", "text": "안녕", "message_id": "m_1"}, "user_id"),
+                 ({"user_id": "u_1", "text": " ", "message_id": "m_1"}, "text"),
+                 ({"user_id": "u_1", "text": "안녕"}, "message_id"))
+        for body, field in cases:
+            self.assertIn(field, self.post(body)[1]["error"]["message"], body)
 
     def test_같은_message_id로_다시_보내면_같은_답(self):
         body = {"user_id": "u_dup", "text": "오늘 날씨 좋네", "message_id": "m_d1"}
         self.assertEqual(self.post(body), self.post(body))
 
-    def raw(self, content_length):
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=3)
-        conn.putrequest("POST", "/conversation/turns")
-        conn.putheader("Content-Length", content_length)
-        conn.endheaders()
-        try:
-            resp = conn.getresponse()
-            return resp.status, json.loads(resp.read())
-        finally:
-            conn.close()
-
     def test_본문_길이가_이상하면_기다리지_않고_거절(self):
         for length in ("-1", "abc", "2000000000", "0"):
-            status, body = self.raw(length)
-            self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"), length)
+            r = self.client.post("/conversation/turns", content=b"", headers={"Content-Length": length})
+            self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, "INVALID_REQUEST"), length)
+
+    def test_상태_확인(self):
+        r = self.client.get("/health")
+        self.assertEqual((r.status_code, r.json()), (200, {"status": "ok"}))
+
+    def test_없는_방법은_예전처럼_없는_주소(self):
+        r = self.client.get("/conversation/turns")
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, "NOT_FOUND"))
+
+    def test_없는_주소는_본문이_없어도_404(self):
+        r = self.client.post("/x", content=b"")
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, "NOT_FOUND"))
+
+    def test_Content_Type이_JSON이_아니어도_받음(self):
+        # curl -d 처럼 form 형식 헤더로 보내도 예전 서버처럼 본문을 JSON으로 읽는다
+        body = '{"user_id": "u_form", "text": "안녕", "message_id": "m_f1"}'.encode()
+        for ctype in ("application/x-www-form-urlencoded", "text/plain"):
+            r = self.client.post("/conversation/turns", content=body, headers={"Content-Type": ctype})
+            self.assertEqual((r.status_code, r.json()["handled_by"]), (200, CHAT), ctype)
+
+    def test_API_문서는_기본으로_꺼짐(self):
+        self.assertEqual(self.client.get("/docs").status_code, 404)
+        self.assertEqual(self.client.get("/openapi.json").status_code, 404)
+        on = TestClient(create_app(Sessions(lambda uid: None), flush_every=None, docs=True))
+        schema = on.get("/openapi.json").json()
+        body = schema["paths"]["/conversation/turns"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(set(body["required"]), {"user_id", "text", "message_id"})
 
 
 class ApiServerErrorTest(unittest.TestCase):
@@ -581,20 +594,38 @@ class ApiServerErrorTest(unittest.TestCase):
             def handle(self, text, message_id=None):
                 raise OSError(secret)
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Sessions(lambda uid: Broken())))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            req = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/conversation/turns",
-                                         data=json.dumps({"user_id": "u_1", "text": "안녕", "message_id": "m_1"}).encode(),
-                                         method="POST")
-            with (self.assertLogs("companion.api_server", "ERROR") as logs,
-                  self.assertRaises(urllib.error.HTTPError) as caught):
-                urllib.request.urlopen(req)
-            self.assertEqual(caught.exception.code, 500)
-            self.assertEqual(json.loads(caught.exception.read())["error"]["code"], "INTERNAL")
-            self.assertNotIn(secret, "".join(logs.output))
-        finally:
-            server.shutdown()
+        client = TestClient(create_app(Sessions(lambda uid: Broken()), flush_every=None))
+        with self.assertLogs("companion.api_server", "ERROR") as logs:
+            r = client.post("/conversation/turns", json={"user_id": "u_1", "text": "안녕", "message_id": "m_1"})
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (500, "INTERNAL"))
+        self.assertNotIn(secret, "".join(logs.output))
+
+
+class ApiServerBadReplyTest(unittest.TestCase):
+    def test_답_모양이_이상해도_JSON_500(self):
+        class Odd:
+            def handle(self, text, message_id=None):
+                return SimpleNamespace(text="네", handled_by="chat", conversation_id=None, action=None)
+
+        client = TestClient(create_app(Sessions(lambda uid: Odd()), flush_every=None))
+        with self.assertLogs("companion.api_server", "ERROR"):
+            r = client.post("/conversation/turns", json={"user_id": "u_1", "text": "안녕", "message_id": "m_1"})
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (500, "INTERNAL"))
+
+
+class ApiServerFlushTest(unittest.TestCase):
+    def test_서버가_켜져_있는_동안_다시_보내기가_돎(self):
+        calls = threading.Event()
+
+        class Counting:
+            def flush(self):
+                calls.set()
+                return 0
+
+        sessions = Sessions(lambda uid: Counting())
+        sessions.get("u_1")
+        with TestClient(create_app(sessions, flush_every=0.01)):  # with: lifespan(시작·끝)을 돌림
+            self.assertTrue(calls.wait(2))
 
 
 if __name__ == "__main__":

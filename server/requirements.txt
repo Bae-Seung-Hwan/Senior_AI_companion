@@ -1,1 +1,4 @@
 anthropic>=2.13
+fastapi>=0.115
+pydantic>=2
+uvicorn>=0.30
