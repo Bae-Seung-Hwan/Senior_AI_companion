@@ -329,6 +329,13 @@ curl -X POST http://127.0.0.1:8049/alerts -H "Content-Type: application/json" -d
 }
 ```
 
+**선택 필드 `category`·`stage`** (A 제안, #68 안건. 아직 명세 4-1에는 없음): 보내면 저장해서 `GET /alerts/{alert_id}`에 그대로 보입니다. 없으면 `null`.
+
+| 필드 | 값 | 보호자 앱(G5)에서 |
+| --- | --- | --- |
+| `category` | A의 `EMERGENCY_CATEGORIES`·`FRAUD_CATEGORIES` 키 (예: `self_harm`, `fall`, `family_impersonation`). 빈 문자열만 막음 | `self_harm`이면 109 버튼, 근거 발화를 한 번 더 눌러야 보임. **응급인데 `category`가 없으면** `self_harm`일 수 있다고 보고 근거 발화를 숨김 |
+| `stage` | 사기 `received` / `about_to_act` / `already_acted`, 응급 `acute` / `mild` / `recent`. 유형에 맞지 않는 값은 `400` | 사기 `already_acted`면 "이미 돈을 보내셨다면 은행과 112에…" 안내. 사기인데 `stage`가 없으면 기본 안내와 함께 둠 |
+
 ### 4-2. 어르신의 선택: `PATCH /alerts/{alert_id}`
 
 ```bash
@@ -390,7 +397,7 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 | `user_id`가 `u_no_guardian` | `deliveries: []` (보호자 없음). severity 조정은 똑같이 함 |
 | `user_id`가 `u_push_fail` | 모든 푸시가 `failed`. 실패한 긴급 푸시에는 재알림을 걸지 않음 |
 | `user_id`가 `u_unknown` | `404 USER_NOT_FOUND` |
-| 형식 오류 (UUID 아님, 없는 enum 값, 빈 `reason`·`evidence.text`, 시간대 없는 시각 등) | `400 INVALID_REQUEST` |
+| 형식 오류 (UUID 아님, 없는 enum 값, 빈 `reason`·`evidence.text`·`category`, 유형에 맞지 않는 `stage`, 시간대 없는 시각 등) | `400 INVALID_REQUEST` |
 
 보호자는 사용자마다 `u_789` 한 명이 연결되어 있다고 가정합니다. 보호자 ID도 어르신과 같은 `u_` 접두어를 씁니다 (명세 공통 규칙).
 
@@ -403,12 +410,17 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 > - POST에서 처음부터 `dismissed`를 보내면 후속 푸시(`follow_up`)는 보내지 않음 (첫 알림과 동시에 가서)
 > - POST 같은 `request_id` 재요청도 `202` (1번처럼 `200`으로 바꿀지 미정)
 > - `evidence.conversation_id`·`message_id`는 검사하지 않음 (표에 필수 표시가 없음)
+> - 선택 필드 `category`·`stage`를 받음 (#68에서 명세에 넣기로 하면 그대로, 빼기로 하면 지움)
 > - "같은 사용자·같은 `type` 10분 안 알림 합치기", 방해 금지 시간(`medium`은 아침까지 미룸)은 회의 확정 전이라 넣지 않음. 매번 바로 `sent`
 
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
 - `POST /alerts/{alert_id}/opened`: 보호자가 앱에서 알림을 열어 본 것으로 보고 아직 안 보낸 줄(`alert`·`re_alert`·`follow_up`)을 모두 `canceled`로, 처음 연 시각을 `opened_at`에 남김 (다시 열면 취소만 다시 하고 시각은 그대로). 본문 없음, 응답은 PATCH와 같은 모양에 `opened_at`을 더함. `GET /alerts`의 알림에도 `opened_at`이 보임
-- `GET /alerts?user_id=u_123`: 받은 알림 목록. 지금 `severity`와 원래 요청값 `requested_severity`, `user_response`, `responded_at`도 함께 보임
+- `GET /alerts?user_id=u_123`: 받은 알림 목록. 지금 `severity`와 원래 요청값 `requested_severity`, `user_response`, `responded_at`, 받은 `reason`·`evidence`·`category`·`stage`·`detected_at`도 함께 보임
+- `GET /alerts/{alert_id}`: 알림 하나. 목록 한 줄과 같은 모양에 어르신 번호 `phone`을 더함. 앱의 보호자 G5 화면(긴급 알림 상세)이 씁니다. 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76 구성안)
+  - `phone`은 mock이 번호를 몰라서 **늘 `null`** → 앱에서 전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요" 안내가 뜹니다
+  - 근거 발화(`evidence.text`)는 실제 API에서는 어르신이 긴급 알림 동의(`emergency_alert`)를 켰을 때만 줍니다. mock에는 동의 값이 없어서 그대로 주고, **앱이 일단 숨깁니다**
+  - 열어 본 기록(재알림 취소)은 남기지 않습니다. 그건 위 `POST /alerts/{alert_id}/opened`
 - `GET /health`, `X-Mock-Fail`, `X-Mock-Delay`: 1번 mock과 같음
 
 ## 6·7. 사용자·공유 범위 + 대화 사용량 mock

@@ -221,6 +221,43 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(again["opened_at"], NOW.isoformat())
         self.assertEqual(store.list()[0]["opened_at"], NOW.isoformat())
 
+    # --- 보호자 앱 G5용 알림 하나 (mock 전용) ---
+
+    def test_알림_하나에_G5가_그릴_값이_모두_있음(self):
+        _, first = self.create(type="fraud", category="family_impersonation", stage="about_to_act")
+        status, alert = self.store.get(first["alert_id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(alert["reason"], "가족을 사칭해 급하게 송금을 요구하는 메신저 피싱 의심")
+        self.assertEqual(alert["evidence"], {"text": EVIDENCE, "conversation_id": "c_456", "message_id": "m_801"})
+        self.assertEqual((alert["category"], alert["stage"]), ("family_impersonation", "about_to_act"))
+        self.assertEqual(alert["detected_at"], "2026-11-22T14:05:12+09:00")
+        self.assertIsNone(alert["phone"])  # mock은 어르신 번호를 모름
+        # 목록에도 같은 값 (phone만 빠짐)
+        listed = self.store.list()[0]
+        self.assertEqual(listed, {k: v for k, v in alert.items() if k != "phone"})
+
+    def test_category·stage가_없으면_null(self):
+        _, first = self.create(type="emergency")
+        alert = self.store.get(first["alert_id"])[1]
+        self.assertEqual((alert["category"], alert["stage"]), (None, None))
+
+    def test_알림_하나는_선택이_바뀌면_같이_바뀜(self):
+        _, first = self.create(type="fraud", severity="high")
+        self.respond(first["alert_id"], "dismissed")
+        alert = self.store.get(first["alert_id"])[1]
+        self.assertEqual((alert["user_response"], alert["severity"]), ("dismissed", "medium"))
+
+    def test_알림_하나_조회는_재알림을_취소하지_않음(self):
+        # 열어 본 기록은 POST /alerts/{id}/opened만 남긴다 (GET은 아무것도 바꾸지 않음)
+        _, first = self.create(type="emergency", severity="high")
+        self.store.get(first["alert_id"])
+        self.assertEqual(self.store.list()[0]["deliveries"], [URGENT, RE_ALERT])
+
+    def test_없는_알림_하나는_404(self):
+        with self.assertRaises(ApiError) as ctx:
+            self.store.get("al_999")
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (404, "NOT_FOUND"))
+
     def test_푸시_발송이_모두_실패하면_alert가_전부_failed(self):
         # A는 kind: "alert"인 줄이 전부 failed면 어르신에게 119 직접 전화를 안내한다
         _, resp = self.create(user_id="u_push_fail", type="emergency", severity="medium")
@@ -261,6 +298,13 @@ class StoreTest(unittest.TestCase):
             {"user_response": None},
             {"detected_at": "어제"},
             {"detected_at": "2026-11-22T14:05:12"},  # 시간대 없음
+            {"category": " "},
+            {"category": 3},
+            {"stage": "soon"},
+            {"type": "fraud", "stage": "acute"},  # 응급의 stage
+            {"type": "emergency", "stage": "already_acted"},  # 사기의 stage
+            {"type": "emergency", "stage": ["acute"]},  # 문자열이 아님 → 500이 아니라 400
+            {"type": "fraud", "stage": 1},
         ]
         for over in bad_cases:
             with self.subTest(over=over):
@@ -302,6 +346,16 @@ class HttpTest(unittest.TestCase):
         _, listed = self.call("GET", "/alerts?user_id=u_http")
         self.assertEqual([a["alert_id"] for a in listed["alerts"]], [resp["alert_id"]])
 
+    def test_알림_하나_엔드포인트(self):
+        _, first = self.call("POST", "/alerts", req(type="emergency", category="self_harm", stage="acute"))
+        status, alert = self.call("GET", f"/alerts/{first['alert_id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual((alert["type"], alert["category"], alert["stage"]), ("emergency", "self_harm", "acute"))
+        self.assertEqual(alert["evidence"]["text"], EVIDENCE)
+        self.assertIn("phone", alert)
+        status, resp = self.call("GET", "/alerts/al_999")
+        self.assertEqual((status, resp["error"]["code"]), (404, "NOT_FOUND"))
+
     def test_오류_형식(self):
         status, resp = self.call("POST", "/alerts", req(user_id="u_unknown"))
         self.assertEqual(status, 404)
@@ -338,6 +392,8 @@ class HttpTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.call("POST", "/alerts", req())
             self.call("POST", "/alerts", req(severity="low"))
+            _, first = self.call("POST", "/alerts", req())
+            self.call("GET", f"/alerts/{first['alert_id']}")
         self.assertIn("/alerts", out.getvalue())
         self.assertNotIn(EVIDENCE, out.getvalue())
 
