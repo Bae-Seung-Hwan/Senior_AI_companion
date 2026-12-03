@@ -153,7 +153,7 @@ export type GuardianAlert = {
   receivedAt: string;
   /**
    * 보호자가 앱에서 처음 연 시각. null이면 아직 안 열어 봄.
-   * undefined면 서버가 알려 주지 않음 (지금 mock은 #76이 들어가야 `opened_at`을 줌)
+   * undefined면 서버가 알려 주지 않음 (#76 전의 mock)
    */
   openedAt?: string | null;
 };
@@ -200,6 +200,7 @@ export type GuardianAlertDetail = GuardianAlert & {
 /**
  * 알림 하나. mock 전용 `GET /alerts/{alert_id}`. 없는 알림이면 null.
  * 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76): phone을 함께 주고, 열면 "열어 본 기록"을 남김.
+ * mock의 GET은 아무것도 바꾸지 않아서, 열어 본 기록은 따로 `markAlertOpened`로 남깁니다.
  */
 export async function fetchGuardianAlert(alertId: string): Promise<GuardianAlertDetail | null> {
   let a: {
@@ -238,4 +239,14 @@ export async function fetchGuardianAlert(alertId: string): Promise<GuardianAlert
     emergencyAlertConsent: null,
     phone: a.phone ?? null,
   };
+}
+
+/**
+ * 보호자가 G5에서 알림을 봤다고 남김 (#76 "열어 본 기록"). mock 전용 `POST /alerts/{alert_id}/opened`:
+ * 아직 안 보낸 줄(5분 뒤 재알림, 방해 금지로 미룬 알림·후속 푸시)을 모두 취소하고 처음 연 시각을 `opened_at`에 남김.
+ * 다시 불러도 취소만 다시 하고 처음 시각은 그대로라 여러 번 불러도 됩니다.
+ * TODO: 실제 B 앱 API에서는 `GET /guardian/alerts/{id}`가 이걸 같이 하므로 이 호출을 지움
+ */
+export async function markAlertOpened(alertId: string): Promise<void> {
+  await sendJson('POST', `${Api.alert}/alerts/${encodeURIComponent(alertId)}/opened`);
 }

@@ -56,7 +56,7 @@ b-stack.md 0장 비교 그대로입니다.
 - **FastAPI를 쓰는 이유**: A의 지금 HTTP 서버(`api_server.py`, 표준 라이브러리)를 옮기기 쉽고, 요청 본문 검사(Pydantic)와 API 문서(`/docs`)가 저절로 생겨서 앱을 만들 때 그대로 봅니다
 - **A ↔ B 서버 사이 인증**: 서버끼리만 아는 키를 `Authorization: Bearer …`로 보냄 (Render 환경 변수). 명세 공통 규칙에 한 줄 더합니다
 - **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰을 보내고, A·B 서버는 그 토큰(JWT)만 확인합니다
-- **A의 대화 기록과 재전송 큐**: 지금은 둘 다 로컬 파일입니다 (대화 기록 `.conversations/`, B에 못 보낸 4-1·4-2·6-2를 다시 보내는 큐 `--queue-dir ../.queue`, #79). Render는 배포·재시작마다 디스크를 지워서, 그대로 두면 B 장애 중에 쌓인 기록이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **둘 다 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰)
+- **A의 대화 기록과 재전송할 것들(4-1·4-2·6-2)**: 지금은 로컬 파일과 메모리에 있습니다. 대화 기록은 `.conversations/`, B에 못 보낸 6-2는 파일 큐(`RecordQueue`, `--queue-dir ../.queue`), 못 보낸 4-1·4-2(긴급 알림)는 `SafetyFlow.flush()`가 **메모리**에 들고 다시 보냅니다 (#79). Render는 배포·재시작마다 디스크를 지우고, 메모리에 든 것은 A가 다시 켜지기만 해도 사라져서, 그대로 두면 B 장애 중에 쌓인 기록과 긴급 알림이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰, #82 A 재리뷰)
 - 검사: `ruff` + `pytest` (A가 이미 씀). CI `server` 검사 자리를 이걸로 채웁니다
 - **CI가 `server-b/`를 보게 하기**: 지금 `.github/workflows/ci.yml`의 경로 필터는 `server/**`만이라, `server-b/`만 바꾼 PR은 검사를 건너뛰고 `ci-ok`는 건너뛴 것을 통과로 봅니다. 그대로 `main`에 머지되면 Render가 자동 배포합니다. `server-b/`를 만드는 첫 PR에서 필터에 `server-b/**`와 `server-b` 검사를 같이 넣습니다 (7장 1주차)
 
@@ -108,7 +108,7 @@ b-stack.md 0장 비교 그대로입니다.
 | --- | --- | --- |
 | 1 | B | Supabase 프로젝트(서울) 만들고 `schema.sql` 넣기, 두 사람 초대 |
 | 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. **같은 PR에서 CI 경로 필터에 `server-b/**`와 검사 더하기** (2장) |
-| 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송 큐를 `companion` 스키마로** (2장) |
+| 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 `companion` 스키마로** (2장) |
 | 4 | A·B | Render에 두 서버 올리기 (`render.yaml`, 시연용은 Starter), 서버 사이 키 |
 | 5 | A | 3번 뒤에 하루 요약 Cron Job 켜기 (스키마 → cron 순서, 3장) |
 | 6 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험. 카카오 비즈 앱 여부·"Allow users without an email"·OpenID Connect 확인 (5장 위험) |
