@@ -1,0 +1,52 @@
+import { act, renderHook } from '@testing-library/react-native';
+
+import { useLoad } from '@/lib/useLoad';
+
+jest.mock('expo-router', () => ({
+  // 화면에 보일 때 한 번 부르는 것으로 흉내
+  useFocusEffect: (run: () => void) => {
+    jest.requireActual('react').useEffect(run, []);
+  },
+}));
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+it('먼저 시작한 요청이 늦게 와도 마지막 요청의 결과만 반영', async () => {
+  const calls: ReturnType<typeof deferred<string>>[] = [];
+  const load = () => {
+    const d = deferred<string>();
+    calls.push(d);
+    return d.promise;
+  };
+  const { result } = await renderHook(() => useLoad(load));
+  await act(async () => calls[0].resolve('첫 목록'));
+  expect(result.current[0]).toEqual({ status: 'ok', data: '첫 목록' });
+
+  await act(async () => result.current[1]()); // R1
+  await act(async () => result.current[1]()); // R2
+  await act(async () => calls[2].resolve('R2 목록'));
+  await act(async () => calls[1].resolve('R1 목록 (낡음)'));
+  expect(result.current[0]).toEqual({ status: 'ok', data: 'R2 목록' });
+});
+
+it('다시 불러오기가 실패해도 보이던 목록을 둠', async () => {
+  const calls: ReturnType<typeof deferred<string>>[] = [];
+  const load = () => {
+    const d = deferred<string>();
+    calls.push(d);
+    return d.promise;
+  };
+  const { result } = await renderHook(() => useLoad(load));
+  await act(async () => calls[0].resolve('목록'));
+  await act(async () => result.current[1]());
+  await act(async () => calls[1].reject(new Error('network')));
+  expect(result.current[0]).toEqual({ status: 'ok', data: '목록' });
+});
