@@ -216,7 +216,13 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
                 length = -1
             if not 0 < length <= MAX_BODY:
                 return _invalid("본문이 없거나 너무 큽니다")
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        except Exception as e:  # noqa: BLE001
+            # 여기서 받아야 한다. 아래 Exception 핸들러까지 가면 Starlette가 예외를 다시 던져서
+            # uvicorn이 예외 메시지(원문이 섞일 수 있음)를 그대로 로그에 남긴다
+            _log_failure("처리 실패", e)
+            return _error(500, "INTERNAL", "요청을 처리하지 못했습니다")
 
     @app.exception_handler(RequestValidationError)
     async def on_invalid(_request: Request, exc: RequestValidationError):
@@ -231,7 +237,7 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
 
     @app.exception_handler(Exception)
     async def on_unexpected(_request: Request, exc: Exception):
-        # 어디서 났든 앱이 읽을 수 있는 JSON으로. 예외 메시지(원문이 섞일 수 있음)는 남기지 않는다
+        # 미들웨어 밖에서 난 경우의 마지막 처리. 앱이 읽을 수 있는 JSON으로. 예외 메시지(원문이 섞일 수 있음)는 남기지 않는다
         _log_failure("처리 실패", exc)
         return _error(500, "INTERNAL", "요청을 처리하지 못했습니다")
 
@@ -280,7 +286,7 @@ def main():
     ap = argparse.ArgumentParser(description="대화 API (#21). 인자를 안 주면 환경 변수, 그것도 없으면 기본값")
     ap.add_argument("--host", default=_env("COMPANION_HOST", "127.0.0.1"),
                     help="Render 같은 서버에서는 0.0.0.0 (환경 변수 COMPANION_HOST)")
-    ap.add_argument("--port", type=int, default=int(_env("PORT", "8040")), help="환경 변수 PORT (Render가 줌)")
+    ap.add_argument("--port", type=int, default=_env("PORT", "8040"), help="환경 변수 PORT (Render가 줌)")
     ap.add_argument("--log-dir", type=Path, default=Path(_env("COMPANION_LOG_DIR", "../.conversations")),
                     help="대화 기록 폴더 (민감정보)")
     ap.add_argument("--queue-dir", type=Path, default=Path(_env("COMPANION_QUEUE_DIR", "../.queue")),
@@ -290,8 +296,9 @@ def main():
     ap.add_argument("--users-url", default=_env("B_USERS_URL", BUrls.users), help="명세 6 사용량·명세 7 사용자 정보")
     ap.add_argument("--interests-url", default=_env("B_INTERESTS_URL", BUrls.interests), help="명세 2 관심사")
     ap.add_argument("--meetups-url", default=_env("B_MEETUPS_URL", BUrls.meetups), help="명세 5 모임 목록")
-    ap.add_argument("--docs", action="store_true", default=_env("COMPANION_DOCS", "") == "1",
-                    help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1). 인증(#39) 전에는 배포 서버에서 끔")
+    ap.add_argument("--docs", action=argparse.BooleanOptionalAction, default=_env("COMPANION_DOCS", "") == "1",
+                    help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1, --no-docs로 끔). "
+                         "인증(#39) 전에는 배포 서버에서 끔")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 

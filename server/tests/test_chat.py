@@ -600,6 +600,21 @@ class ApiServerErrorTest(unittest.TestCase):
         self.assertEqual((r.status_code, r.json()["error"]["code"]), (500, "INTERNAL"))
         self.assertNotIn(secret, "".join(logs.output))
 
+    def test_경로_밖으로_나온_예외도_다시_던지지_않음(self):
+        # Exception 핸들러까지 가면 Starlette가 다시 던져서 uvicorn이 예외 메시지를 로그에 남긴다
+        secret = "오늘 " + "손주가 왔어요"
+        app = create_app(Sessions(lambda uid: None), flush_every=None)
+
+        @app.get("/boom")
+        def boom():
+            raise OSError(secret)
+
+        client = TestClient(app)  # 다시 던지면 여기서 예외가 남
+        with self.assertLogs("companion.api_server", "ERROR") as logs:
+            r = client.get("/boom")
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (500, "INTERNAL"))
+        self.assertNotIn(secret, "".join(logs.output))
+
 
 class ApiServerBadReplyTest(unittest.TestCase):
     def test_답_모양이_이상해도_JSON_500(self):
