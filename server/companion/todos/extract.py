@@ -10,6 +10,7 @@ import logging
 import re
 
 from ..llm import LLMCallError, LLMOutputError, call_json, voice_client
+from .gate import is_candidate
 from .models import KINDS, TIME_HINTS, WEEKDAYS, Repeat, TodoDraft
 
 log = logging.getLogger(__name__)
@@ -134,10 +135,13 @@ def to_draft(raw: dict, *, utterance: str, today: dt.date, message_id: str | Non
 
 
 class ClaudeTodoExtractor:
-    def __init__(self, client=None, model: str = DEFAULT_MODEL, effort: str = "low", api_errors=None):
+    def __init__(self, client=None, model: str = DEFAULT_MODEL, effort: str = "low", api_errors=None,
+                 gate=is_candidate):
         self.client, self.api_errors = voice_client(client, api_errors)  # 대화 턴 안이라 짧게 기다림
         self.model = model
         self.effort = effort  # 음성 대화라 지연이 중요 → low
+        # 할 일일 수 없는 말이면 부르지 않음 (gate.py, #94). None이면 늘 부름
+        self.gate = gate
 
     def extract(
         self,
@@ -147,6 +151,8 @@ class ClaudeTodoExtractor:
         message_id: str | None = None,
         recent: list[str] | tuple[str, ...] = (),
     ) -> list[TodoDraft]:
+        if self.gate is not None and not self.gate(utterance, recent):
+            return []
         try:
             raw = call_json(self.client, self.api_errors, model=self.model, system=SYSTEM_PROMPT,
                             content=build_user_message(utterance, today, recent), schema=TODO_SCHEMA,
