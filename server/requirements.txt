@@ -1,1 +1,6 @@
 anthropic>=2.13
+anyio>=4
+fastapi>=0.115
+pydantic>=2
+starlette>=0.40
+uvicorn>=0.30
