@@ -268,7 +268,7 @@ curl "http://127.0.0.1:8040/recommendations?user_id=u_123"   # 오늘의 추천 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
 
-`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`)로 줍니다 (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`)로 줍니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
 
 ### 정해야 할 것
 

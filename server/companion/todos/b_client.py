@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from ..b_http import (
     RETRY_DELAYS,
+    RETRY_LATER,
     VOICE_RETRY_DELAYS,
     VOICE_TIMEOUT,
     BClient,
@@ -28,7 +29,7 @@ REPLAYED = "replayed"          # 200 같은 request_id 재요청 (처음 결과)
 DUPLICATE = "duplicate"        # 409 DUPLICATE_TODO
 REJECTED = "rejected"          # 그 밖의 4xx
 USER_NOT_FOUND = "user_not_found"
-UNAVAILABLE = "unavailable"    # 재시도를 다 해도 5xx·시간 초과
+UNAVAILABLE = "unavailable"    # 재시도를 다 해도 5xx·시간 초과, 또는 잠깐의 거절 (b_http.RETRY_LATER)
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,8 @@ class TodoApi:
             return RegisterResult(DUPLICATE, error_code=code, existing_todo_id=resp.error.get("existing_todo_id"))
         if resp.status == 404 and code == "USER_NOT_FOUND":
             return RegisterResult(USER_NOT_FOUND, error_code=code)
+        if resp.status in RETRY_LATER:  # 서버 키 설정 문제 등. 요청이 틀린 게 아니라 "조금 있다가"로 안내
+            return RegisterResult(UNAVAILABLE, error_code=code)
         # 그 밖의 4xx는 A 요청이 명세와 어긋났을 가능성이 커서 찾기 쉽게 warning (message·원문은 남기지 않음)
         log.warning("할 일 등록 거절: HTTP %d %s", resp.status, code)
         return RegisterResult(REJECTED, error_code=code)
