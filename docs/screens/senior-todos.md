@@ -440,7 +440,7 @@ A와 B가 같은 규칙을 따로 만들면 언젠가 어긋나므로, **표 하
 | `POST /senior/todos/{id}/completions` | T1, T6 | `{ occurrence_date, source: "tap" \| "reminder_button" }`. 같은 회차를 두 번 눌러도 한 줄 (DB UNIQUE) |
 | `DELETE /senior/todos/{id}/completions/{occurrence_date}` | T2 | 되돌리기 (오늘 회차만) |
 
-> 위 표에서 알림(`snooze`·`ack`) 말고는 B 서버(`server-b/`)에 있습니다. 상세 응답 모양과 고치기 규칙은 [`server-b/README.md`](../../server-b/README.md). 반복을 고치면 같은 할 일 줄을 고칩니다 (시작일·지난 완료 기록은 그대로, 지난 회차를 따로 남기지는 않음). 그래서 T2 "이번 주"는 고친 뒤의 요일로 그립니다
+> 위 표는 모두 B 서버(`server-b/`)에 있습니다 (알림 보내기 포함, #47). 상세 응답 모양, 고치기 규칙, 알림 규칙은 [`server-b/README.md`](../../server-b/README.md). 반복을 고치면 같은 할 일 줄을 고칩니다 (시작일·지난 완료 기록은 그대로, 지난 회차를 따로 남기지는 않음). 그래서 T2 "이번 주"는 고친 뒤의 요일로 그립니다
 | `POST /senior/reminders/{id}/snooze` | T6 | 10분 뒤 다시 알림. 그 회차의 `kind = 'repeat'` 줄을 누른 때부터 10분 뒤로 옮김 (새 줄을 만들지 않음) |
 | `POST /senior/reminders/{id}/ack` | T6 | 일정의 "알겠어요". 그 회차의 `repeat` 줄을 취소 (`todo_completions`에는 적지 않음) |
 

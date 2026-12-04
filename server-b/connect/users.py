@@ -9,6 +9,7 @@ from .ids import from_ref, to_ref
 
 # user_preferences 행이 없을 때 (schema.sql 기본값과 같음)
 DEFAULT_HINT_TIMES = {"morning": time(8), "noon": time(12), "evening": time(18), "bedtime": time(21)}
+DEFAULT_QUIET = (time(22), time(7))
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,16 @@ class User:
     role: str
     tz: ZoneInfo
     hint_times: dict[str, time] = field(default_factory=lambda: dict(DEFAULT_HINT_TIMES))
+    # 방해 금지 시간 (받는 사람 자신의 값, DB README 13). 둘 다 None이면 없음. 자정을 넘을 수 있음 (22:00~07:00)
+    quiet_start: time | None = DEFAULT_QUIET[0]
+    quiet_end: time | None = DEFAULT_QUIET[1]
+
+    def is_quiet(self, at: time) -> bool:
+        if self.quiet_start is None or self.quiet_end is None:
+            return False
+        if self.quiet_start <= self.quiet_end:
+            return self.quiet_start <= at < self.quiet_end
+        return at >= self.quiet_start or at < self.quiet_end
 
     @property
     def ref(self) -> str:
@@ -33,7 +44,8 @@ def load_user(conn, ref: object) -> User:
     row = conn.execute(
         """
         SELECT u.id, u.role, u.timezone,
-               p.morning_time, p.noon_time, p.evening_time, p.bedtime_time
+               p.morning_time, p.noon_time, p.evening_time, p.bedtime_time,
+               p.user_id IS NOT NULL AS has_prefs, p.quiet_start, p.quiet_end
           FROM users u
           LEFT JOIN user_preferences p ON p.user_id = u.id
          WHERE u.id = %s AND u.deleted_at IS NULL
@@ -50,4 +62,5 @@ def load_user(conn, ref: object) -> User:
     for name in hints:
         if row[f"{name}_time"] is not None:
             hints[name] = row[f"{name}_time"]
-    return User(id=row["id"], role=row["role"], tz=tz, hint_times=hints)
+    quiet = (row["quiet_start"], row["quiet_end"]) if row["has_prefs"] else DEFAULT_QUIET
+    return User(id=row["id"], role=row["role"], tz=tz, hint_times=hints, quiet_start=quiet[0], quiet_end=quiet[1])
