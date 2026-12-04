@@ -31,3 +31,11 @@ def test_ID_읽기(ref, num):
 
 def test_ID_만들기():
     assert to_ref("t", 7) == "t_7"
+
+
+def test_알림_스레드는_기본이_로그만이고_끌_수_있음():
+    base = {"DATABASE_URL": "postgresql://x", "CONNECT_ENV": "dev"}
+    assert load_settings(base).notifier == "log"
+    assert load_settings({**base, "B_NOTIFIER": "off"}).notifier == "off"
+    with pytest.raises(ConfigError):
+        load_settings({**base, "B_NOTIFIER": "expo"})  # Expo 계정이 생기면 더함
