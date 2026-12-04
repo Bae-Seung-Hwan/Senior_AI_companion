@@ -301,10 +301,14 @@ class FakeTodos:
     def __init__(self, replies=None):
         self.replies = dict(replies or {})
         self.seen = []
+        self.overheard = []
 
     def handle(self, text, message_id=None):
         self.seen.append(text)
         return self.replies.get(text)
+
+    def overhear(self, text):
+        self.overheard.append(text)
 
 
 SCAM = "아들이 급하게 돈 보내 달래"
@@ -342,6 +346,7 @@ class RouterTest(unittest.TestCase):
         self.assertFalse(any(ch.isdigit() for ch in first.reply))
         self.assertEqual(r.handle("근데 있잖아").reply, speech.closing_again())
         self.assertEqual(made["todos"][0][1].seen, [])  # 할 일·일반 대화로 넘기지 않음
+        self.assertEqual(made["todos"][0][1].overheard, ["오늘 손주 왔어", "근데 있잖아"])
 
     def test_한도를_다_써도_사기_응급_감지는_동작(self):
         api = FakeUsageApi(today=[UsageResult(LIMITED, body=LIMIT_BODY)])
@@ -358,6 +363,14 @@ class RouterTest(unittest.TestCase):
         self.assertEqual((api.checked, api.recorded), ([], []))  # 확인·기록 안 함
         r.handle("손주가 왔어")                                  # 안전 감지가 안 받은 첫 마디에서 확인·기록
         self.assertEqual((len(api.checked), len(api.recorded)), (1, 1))
+
+    def test_안전_감지가_받은_말도_할_일_흐름의_바로_앞_말이_됨(self):
+        # 문지기(#94)가 몇 마디 전의 "다음 주에"를 바로 앞 말로 보지 않게
+        r, _, made = router(safety_replies={SCAM: "잠깐만요."})
+        r.handle("손주가 다음 주에 시험이래요")
+        r.handle(SCAM)
+        todos = made["todos"][0][1]
+        self.assertEqual((todos.seen, todos.overheard), (["손주가 다음 주에 시험이래요"], [SCAM]))
 
     def test_전화_요청은_한_번만_넘김(self):
         r, _, _ = router(safety_replies={"119 불러 줘": ("119에 연결해 드릴게요.", "call_119")})

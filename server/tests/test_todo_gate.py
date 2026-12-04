@@ -69,6 +69,11 @@ class TodoGateTest(unittest.TestCase):
         # 더 앞의 말은 보지 않음 (대화가 이미 넘어감)
         self.assertFalse(is_candidate("치과 가야 하거든", recent=("내일은 좀 바빠", "손주가 왔었어")))
 
+    def test_사기_감지가_받은_말을_사이에_두면_더_앞의_때는_안_봄(self):
+        # 대화 측정(voice-stack.md 6장)에서 "다음 주에" → 사기 2마디 → 노래교실 이야기가 통과했던 경우
+        u = "요즘 노래교실 다니는 게 제일 재밌어요"
+        self.assertFalse(is_candidate(u, recent=("손주가 다음 주에 시험이래요", "가족한테 확인해 볼게요")))
+
     def test_할_일다운_말이_없으면_앞_말에_때가_있어도_거름(self):
         self.assertFalse(is_candidate("그냥 집에 있으려고", recent=("내일은 좀 바빠",)))
 
