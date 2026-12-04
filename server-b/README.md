@@ -3,7 +3,7 @@
 할 일·보호자·모임·구독을 맡는 서버입니다. **Python 3.13 + FastAPI + PostgreSQL** ([기술 스택](../docs/tech-stack.md) 2·4장).
 A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로 HTTP로만 주고받습니다.
 
-> 지금은 **뼈대 + 할 일 API(#44)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기). 할 일 mock(`tools/mocks/todo_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
+> 지금은 **뼈대 + 할 일 API(#44) + 할 일 알림(#47)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기, 알림 예약·보내기·T6 버튼). 할 일 mock(`tools/mocks/todo_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
 
 ## 지금 있는 API
 
@@ -16,7 +16,9 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `PATCH /senior/todos/{todo_id}` | 앱 (T3) | 고치기. 보낸 칸만 바꾸고 상세와 같은 모양을 돌려줌 (아래 "고치기 규칙") |
 | `DELETE /senior/todos/{todo_id}?user_id=` | 앱 (T4) | 지우기. `deleted_at`만 채우고(지난 완료 기록은 남음) 안 보낸 알림 취소. 이미 지운 자기 할 일이면 다시 `200` |
 | `POST /senior/todos/{todo_id}/completions` | 앱 (T1) | 오늘 회차 끝냄. 처음이면 `201`, 이미 끝낸 회차면 `200` + 처음 기록. 그 회차의 안 보낸 알림(`reminders`)은 취소 |
-| `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만) |
+| `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만). 끝낼 때 취소한 알림은 아직 그 시각 전이면 다시 예약 |
+| `POST /senior/reminders/{reminder_id}/snooze` | 앱 (T6) | "10분 뒤에 다시 알려 줘요". 그 회차의 안 보낸 다시 알림을 누른 때부터 10분 뒤로. 이미 보냈거나 대답했으면 `409 REPEAT_NOT_AVAILABLE` |
+| `POST /senior/reminders/{reminder_id}/ack` | 앱 (T6) | 일정의 "알겠어요". 그 회차의 다시 알림만 취소 (끝냄으로 적지 않음) |
 | `GET /health` | Render | 살아 있는지 |
 | `GET /docs` | 사람 | FastAPI가 만드는 API 문서 |
 
@@ -56,6 +58,34 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 바꾼 결과가 다른 할 일과 같으면 `409 DUPLICATE_TODO` + `existing_todo_id` (등록과 같은 기준)
 - 말로 등록한 것을 고쳐도 근거 발화(`original_text`)는 그대로 (그때 하신 말)
 
+## 할 일 알림 (#47)
+
+서버 안 스레드(`connect/notifier.py`)가 30초마다 돕니다 (tech-stack 3장: 시연까지는 Worker 대신 스레드). 규칙은 `docs/screens/senior-todos.md` T6과 `docs/db/README.md` 14.
+
+- **줄 만들기**: 시각이 있는 할 일은 회차마다 정한 시각(`due`) 줄 하나. 등록·손으로 추가·고치기·되돌리기 때 **오늘·내일 회차**까지 만들고, 스레드가 10분마다 채워서 날이 바뀌면 다음 날 줄이 생깁니다. 시각 미정·지난 시각·끝낸 회차는 만들지 않음
+- **고치기**: 날짜·시각·반복이 바뀌면 안 보낸 줄을 모두 취소하고 새로 예약. 그 회차가 이미 울렸으면 그날은 다시 울리지 않음
+- **보내기**: 때가 된 줄을 `FOR UPDATE SKIP LOCKED`로 하나씩 잠가 보냄 (서버가 둘이어도 한 번만). 보낸 줄은 `sent` + `notification_deliveries`(subject_type `reminder`) 한 줄
+- **다시 알림**: 정한 시각 알림을 보내면 10분 뒤 `repeat` 줄 하나 (회차마다 한 번). 끝내거나(어디서든) "알겠어요"면 취소
+- **버리는 줄** (`canceled`): 지운 할 일, 끝낸 회차, **30분 넘게 늦은 줄**(서버가 꺼져 있었음. 몇 시간 늦은 약 알림은 두 번 드시게 할 수 있어서), **방해 금지 시간에 걸린 다시 알림** (#77 정할 것 4)
+- 정한 시각 알림은 방해 금지 시간이어도 보냄 (어르신이 직접 정한 시각, 정할 것 4 B 추천)
+- 아직 안 함: 일정 1시간 전 미리 알림(`before`, 정할 것 5), 실패한 줄 다시 보내기, 보호자가 기본 시각을 바꿨을 때 다시 예약(#43)
+
+### 알림 내용
+
+| 할 일 | 푸시 제목 | 본문 |
+| --- | --- | --- |
+| 약 (`time_hint: morning`) | 약 드실 시간이에요 | 아침 (오전 8시) 혈압약 |
+| 일정 | 치과 예약 | 오후 3시 반에 치과 예약이 있어요 |
+| 할 일 | 은행 가기 | 오후 2시 은행 가기, 잊지 마세요 |
+| 다시 알림 | (처음과 같음) | 혈압약, 다시 알려 드려요 |
+
+시각은 A와 같은 읽는 법(`connect/speech.py`, 화면 문서 "시각 읽는 법" 표로 테스트). 푸시 `data`에는 앱이 T6을 열 값을 넣습니다: `{"type": "todo_reminder", "reminder_id", "reminder_kind", "todo_id", "todo_kind", "occurrence_date"}`.
+
+### 보내는 쪽 (`B_NOTIFIER`)
+- `log` (기본): 실제로 보내지 않고 로그만 남김. **로그에는 제목(약 이름)·본문을 남기지 않음** (사용자·알림 ID만)
+- `off`: 스레드를 켜지 않음
+- Expo 푸시: Expo(EAS) 계정과 기기 푸시 토큰(`push_tokens`)이 생기면 `Sender`를 하나 더 만듦. 토큰이 없으면 `failed` + `NO_PUSH_TOKEN`으로 적고 다시 알림을 만들지 않음 (이미 들어 있음)
+
 ### mock과 다른 점
 - 저장이 DB라 **껐다 켜도 남습니다**. 할 일 ID는 `t_001`이 아니라 `t_1`처럼 DB 번호입니다
 - 끝냄의 `request_id`는 형식만 봅니다. `todo_completions`에 `request_id` 칸이 없어서, 같은 회차를 두 번 보내면 DB UNIQUE로 처음 기록이 돌아옵니다 (결과는 mock과 같음, #85)
@@ -70,6 +100,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `CONNECT_ENV` | `dev`면 로컬 개발. 기본(`prod`)은 아래 두 줄을 지킴 |
 | `B_SERVER_KEY` | A → B 서버끼리 키 (`Authorization: Bearer …`). `prod`에서는 없으면 켜지지 않음 |
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
+| `B_NOTIFIER` | 할 일 알림 스레드. `log`(기본, 로그만) / `off` |
 
 **로그인(#4) 전이라 앱 API는 `CONNECT_ENV=dev`에서만 열립니다.** 지금은 `user_id`를 그대로 믿어서, 배포한 서버에서 열면 누구나 남의 할 일을 보고 끝낼 수 있기 때문입니다. `prod`에서는 `401 UNAUTHORIZED`이고, Supabase Auth 토큰 확인을 붙이면 엽니다 (`connect/main.py` `app_user_ref`).
 
@@ -110,6 +141,10 @@ server-b/
   connect/
     main.py      FastAPI 앱, 경로, 의존성 (DB 연결, 지금 시각, 서버 키, 앱 사용자)
     todos.py     할 일 규칙: 명세 1 검사·등록, 회차 펼치기, 상세·고치기·지우기, 끝냄·되돌리기
+    occurrences.py  회차 계산 (어느 날 몇 시에 있는지)
+    reminders.py 알림 줄 예약·취소, T6 버튼 (미루기·알겠어요)
+    notifier.py  알림 보내는 스레드, 보내는 쪽(Sender)
+    speech.py    알림 문구, 시각 읽는 법
     users.py     사용자·시간대·time_hint 기본 시각 읽기
     config.py    환경 변수
     errors.py    명세 공통 에러 형식
@@ -123,7 +158,8 @@ server-b/
 - [ ] 로그인(#4): Supabase Auth 토큰 확인 → 앱 API를 배포에서도 열기
 - [x] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
 - [ ] 앱 T2~T4 화면 (#46)
-- [ ] 알림 예약·보내기 (#47): 등록·고칠 때 `reminders` 줄 만들기(고치기는 지금 취소만 함), B 서버 안 스레드로 보내기 (tech-stack 3장)
+- [x] 알림 예약·보내기 (#47): `reminders` 줄, 서버 안 스레드, T6 버튼
+- [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
 - [ ] 명세 3·4·6·7 (하루 요약·긴급 알림·사용량·사용자)을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)

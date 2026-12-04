@@ -77,15 +77,14 @@ def test_끝내면_201_두_번이면_처음_기록_그대로(client, clock):
 def test_끝내면_그_회차의_안_보낸_알림은_취소(client, db):
     t = add(client, kind="medication", title="혈압약", date=None, time="21:00", repeat={"freq": "daily"})
     tid = int(t[2:])
+    # 오늘·내일 21:00 정한 시각 줄은 등록할 때 생김 (#47). 다시 알림은 보낸 뒤에 생기니 여기서 넣음
     db.execute(
         """INSERT INTO reminders (todo_id, occurrence_date, scheduled_at, kind, status) VALUES
-           (%s, '2026-12-03', '2026-12-03T21:00+09:00', 'due', 'scheduled'),
-           (%s, '2026-12-03', '2026-12-03T21:10+09:00', 'repeat', 'scheduled'),
-           (%s, '2026-12-04', '2026-12-04T21:00+09:00', 'due', 'scheduled')""",
-        (tid, tid, tid),
+           (%s, '2026-12-03', '2026-12-03T21:10+09:00', 'repeat', 'scheduled')""",
+        (tid,),
     )
     done(client, t)
-    rows = db.execute("SELECT occurrence_date::text, kind, status FROM reminders ORDER BY id").fetchall()
+    rows = db.execute("SELECT occurrence_date::text, kind, status FROM reminders ORDER BY occurrence_date, kind").fetchall()
     assert rows == [("2026-12-03", "due", "canceled"), ("2026-12-03", "repeat", "canceled"),
                     ("2026-12-04", "due", "scheduled")]  # 내일 회차는 그대로
 
