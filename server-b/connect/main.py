@@ -5,6 +5,10 @@
 엔드포인트 (할 일 mock과 같은 경로·모양, README 참고):
     POST   /todos                                          명세 1 할 일 등록 (A → B, 서버 키)
     GET    /senior/todos?user_id=…&date=…                  그날의 회차 목록 (T1, 앱)
+    POST   /senior/todos                                   손으로 추가 (T3, 앱)
+    GET    /senior/todos/{todo_id}?user_id=…               할 일 상세 (T2, 앱)
+    PATCH  /senior/todos/{todo_id}                         고치기 (T3, 앱)
+    DELETE /senior/todos/{todo_id}?user_id=…               지우기 (T4, 앱)
     POST   /senior/todos/{todo_id}/completions             오늘 회차 끝냄 (T1, 앱)
     DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
     GET    /health                                         살아 있는지
@@ -128,6 +132,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = senior(conn, user_id, settings)
         the_date = todos.parse_date(date, "date") if date is not None else now.astimezone(user.tz).date()
         return {"date": the_date.isoformat(), "todos": todos.occurrences(conn, user, the_date)}
+
+    @app.post("/senior/todos")
+    def add_todo(body: Body, conn: Db, now: Now, settings: Conf):
+        # 검사·중복·request_id는 명세 1과 같고, 근거 발화·대화 출처만 없음 (source_type "manual")
+        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        status, resp = todos.create(conn, user, body, now, source_type="manual")
+        return JSONResponse(resp, status_code=status)
+
+    @app.get("/senior/todos/{todo_id}")
+    def todo_detail(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
+        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now)
+
+    @app.patch("/senior/todos/{todo_id}")
+    def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        return todos.update(conn, user, todo_id, body, now)
+
+    @app.delete("/senior/todos/{todo_id}")
+    def delete_todo(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
+        return todos.delete(conn, senior(conn, user_id, settings), todo_id, now)
 
     @app.post("/senior/todos/{todo_id}/completions")
     def complete_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
