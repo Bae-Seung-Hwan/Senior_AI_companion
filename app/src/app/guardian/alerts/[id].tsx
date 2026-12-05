@@ -1,7 +1,7 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 
-import { fetchGuardianAlert, type GuardianAlertDetail } from '@/api/b';
+import { fetchGuardianAlert, markAlertOpened, type GuardianAlertDetail } from '@/api/b';
 import { BigButton } from '@/components/BigButton';
 import { CallButton } from '@/components/CallButton';
 import { Card } from '@/components/Card';
@@ -16,6 +16,7 @@ import { useLoad } from '@/lib/useLoad';
  * G5 긴급 알림 상세 (#51, 구성안 `docs/screens/guardian.md` G5).
  * 긴급 푸시·G1 배너에서 바로 열리는 화면. 급할 때 보는 화면이라 가장 크게, 가장 단순하게.
  * 화면이 보일 때마다 다시 불러와서 어르신 반응이 바뀌면 다시 그림.
+ * 알림 내용이 화면에 보이면 "열어 본 기록"을 남겨 재알림을 멈춤 (`AlertDetail`).
  */
 export default function GuardianAlertScreen() {
   const { id: raw } = useLocalSearchParams<{ id: string | string[] }>();
@@ -39,6 +40,16 @@ export default function GuardianAlertScreen() {
 
 function AlertDetail({ alert }: { alert: GuardianAlertDetail }) {
   const help = helpLine(alert);
+  const { alertId } = alert;
+  // 보호자가 알림을 봤으니 아직 안 보낸 재알림·후속 푸시를 취소하고 `opened_at`을 남김 (#76 "열어 본 기록").
+  // - 불러오기에 실패했거나 없는 알림이면 이 부품이 그려지지 않아서 남기지 않음 (못 본 알림의 재알림을 막으면 안 됨)
+  // - 다시 열 때(화면이 다시 보일 때)도 남김: 처음 연 뒤 생긴 재알림도 이 화면에서 봤으므로 (#76 "다시 열 때")
+  // - 실패해도 화면은 그대로. 다음에 화면이 보일 때 다시 남김 (여러 번 불러도 처음 연 시각은 그대로)
+  useFocusEffect(
+    useCallback(() => {
+      markAlertOpened(alertId).catch(() => {});
+    }, [alertId]),
+  );
   return (
     <>
       <Card tone="urgent">

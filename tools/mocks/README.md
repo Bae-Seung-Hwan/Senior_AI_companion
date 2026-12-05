@@ -483,7 +483,7 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 - `GET /alerts/{alert_id}`: 알림 하나. 목록 한 줄과 같은 모양에 어르신 번호 `phone`을 더함. 앱의 보호자 G5 화면(긴급 알림 상세)이 씁니다. 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76 구성안)
   - `phone`은 mock이 번호를 몰라서 **늘 `null`** → 앱에서 전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요" 안내가 뜹니다
   - 근거 발화(`evidence.text`)는 실제 API에서는 어르신이 긴급 알림 동의(`emergency_alert`)를 켰을 때만 줍니다. mock에는 동의 값이 없어서 그대로 주고, **앱이 일단 숨깁니다**
-  - 열어 본 기록(재알림 취소)은 남기지 않습니다. 그건 위 `POST /alerts/{alert_id}/opened`
+  - 열어 본 기록(재알림 취소)은 남기지 않습니다. 그건 위 `POST /alerts/{alert_id}/opened`이고, 앱은 G5에 알림이 보이면 이걸 부릅니다
 - `GET /health`, `X-Mock-Fail`, `X-Mock-Delay`: 1번 mock과 같음
 
 ## 6·7. 사용자·공유 범위 + 대화 사용량 mock
