@@ -1,0 +1,134 @@
+"""B 서버 FastAPI 앱.
+
+    CONNECT_ENV=dev DATABASE_URL=postgresql://… uvicorn connect.main:app --port 8100   (server-b/ 안에서)
+
+엔드포인트 (할 일 mock과 같은 경로·모양, README 참고):
+    POST   /todos                                          명세 1 할 일 등록 (A → B, 서버 키)
+    GET    /senior/todos?user_id=…&date=…                  그날의 회차 목록 (T1, 앱)
+    POST   /senior/todos/{todo_id}/completions             오늘 회차 끝냄 (T1, 앱)
+    DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
+    GET    /health                                         살아 있는지
+"""
+
+import hmac
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+import psycopg
+from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from psycopg.rows import dict_row
+
+from . import errors, todos
+from .config import Settings, load_settings
+from .errors import ApiError, invalid
+from .users import User, load_user
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+Conf = Annotated[Settings, Depends(get_settings)]
+
+
+def get_db(settings: Conf) -> Iterator[psycopg.Connection]:
+    """요청마다 연결 하나. 끝까지 오류가 없으면 commit. (사용자가 늘면 연결 풀로 바꿈)"""
+    with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
+        yield conn  # with 블록이 오류 없으면 commit, 오류면 rollback
+
+
+def get_now() -> datetime:
+    return datetime.now(UTC)
+
+
+# scope="function": 응답을 보내기 **전에** commit. 기본("request")은 응답을 보낸 뒤에 commit해서,
+# 앱이 끝냄 응답을 받자마자 목록을 다시 받으면 아직 안 보일 수 있음
+Db = Annotated[psycopg.Connection, Depends(get_db, scope="function")]
+Now = Annotated[datetime, Depends(get_now)]
+
+
+def require_server_key(request: Request, settings: Conf) -> None:
+    """A → B 호출 (docs/tech-stack.md 2장: 서버끼리만 아는 키를 Authorization: Bearer로)."""
+    if settings.server_key is None:  # CONNECT_ENV=dev에서만 가능 (config.Settings가 막음)
+        return
+    given = request.headers.get("authorization", "")
+    if not hmac.compare_digest(given.encode(), f"Bearer {settings.server_key}".encode()):
+        raise ApiError(401, "UNAUTHORIZED", "서버 키가 맞지 않습니다")
+
+
+def app_user_ref(user_id: str | None, settings: Settings) -> str | None:
+    """앱 API의 사용자. 로그인(#4) 전까지는 로컬 개발에서만 user_id를 그대로 믿음.
+
+    TODO(#4): Supabase Auth 토큰(JWT)을 확인해 그 사용자로 바꿈. 그 전에는 배포한 서버에서 앱 API를 막음
+    (누구나 남의 user_id로 할 일을 보고 끝낼 수 있어서).
+    """
+    if not settings.dev:
+        raise ApiError(401, "UNAUTHORIZED", "로그인이 아직 없습니다")
+    return user_id
+
+
+async def json_body(request: Request):
+    try:
+        return await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise invalid("JSON 형식이 아닙니다") from None
+
+
+Body = Annotated[Any, Depends(json_body)]
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    app = FastAPI(title="시니어 AI 동반자 B 서버", version="0.1.0")
+    app.state.settings = settings or load_settings()
+    errors.install(app)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(app.state.settings.cors_origins),
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "Authorization"],
+    )
+
+    @app.get("/health")
+    def health():
+        return {"ok": True}
+
+    @app.post("/todos", dependencies=[Depends(require_server_key)])
+    def create_todo(body: Body, conn: Db, now: Now):
+        user = load_user(conn, body.get("user_id") if isinstance(body, dict) else None)
+        status, resp = todos.create(conn, user, body, now)
+        return JSONResponse(resp, status_code=status)
+
+    def senior(conn, ref, settings) -> User:
+        return load_user(conn, app_user_ref(ref, settings))
+
+    @app.get("/senior/todos")
+    def list_todos(conn: Db, now: Now, settings: Conf, user_id: str | None = None, date: str | None = None):
+        user = senior(conn, user_id, settings)
+        the_date = todos.parse_date(date, "date") if date is not None else now.astimezone(user.tz).date()
+        return {"date": the_date.isoformat(), "todos": todos.occurrences(conn, user, the_date)}
+
+    @app.post("/senior/todos/{todo_id}/completions")
+    def complete_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        status, resp = todos.complete(conn, user, todo_id, body, now)
+        return JSONResponse(resp, status_code=status)
+
+    @app.delete("/senior/todos/{todo_id}/completions/{occurrence_date}")
+    def uncomplete_todo(todo_id: str, occurrence_date: str, conn: Db, now: Now, settings: Conf,
+                        user_id: str | None = None):
+        user = senior(conn, user_id, settings)
+        status, resp = todos.uncomplete(conn, user, todo_id, occurrence_date, now)
+        return JSONResponse(resp, status_code=status)
+
+    return app
+
+
+def __getattr__(name):
+    # `uvicorn connect.main:app`일 때만 환경 변수를 읽어 만듦 (테스트는 create_app을 바로 부름)
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)
