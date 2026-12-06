@@ -1,29 +1,44 @@
-import { act, render, screen } from '@testing-library/react-native';
+import { act, render, screen, waitFor } from '@testing-library/react-native';
+import { AppState, type AppStateStatus } from 'react-native';
 
 import type { GuardianAlertDetail } from '@/api/b';
 import GuardianAlertScreen from '@/app/guardian/alerts/[id]';
 
-// 화면이 보일 때 부르는 함수들. focusAgain()으로 "화면이 다시 보임"을 흉내 냄
-const mockFocusRuns = new Set<() => void>();
+// 화면이 보일 때 부르는 함수와 그 정리 함수. focusAgain()으로 "화면이 잠깐 가려졌다 다시 보임"을 흉내 냄
+type FocusRun = () => void | (() => void);
+const mockFocusRuns = new Map<FocusRun, void | (() => void)>();
 async function focusAgain() {
-  await act(async () => mockFocusRuns.forEach((run) => run()));
+  await act(async () => {
+    mockFocusRuns.forEach((cleanup) => cleanup?.());
+    mockFocusRuns.forEach((_, run) => mockFocusRuns.set(run, run()));
+  });
 }
 jest.mock('expo-router', () => {
   const React = jest.requireActual('react');
   return {
     Stack: { Screen: () => null },
     useLocalSearchParams: () => ({ id: 'al_001' }),
-    useFocusEffect: (run: () => void) => {
+    useFocusEffect: (run: FocusRun) => {
       React.useEffect(() => {
-        mockFocusRuns.add(run);
-        run();
+        mockFocusRuns.set(run, run());
         return () => {
+          mockFocusRuns.get(run)?.();
           mockFocusRuns.delete(run);
         };
       }, [run]);
     },
   };
 });
+
+// 앱이 앞에 있는지(AppState). setAppState()로 "앱이 백그라운드로 감 / 다시 앞으로 옴"을 흉내 냄
+// (jest-expo의 AppState 흉내는 currentState가 함수라서 값으로 바꿔 둠)
+let mockAppState: AppStateStatus = 'active';
+Object.defineProperty(AppState, 'currentState', { get: () => mockAppState, configurable: true });
+const appStateListeners = new Set<(next: AppStateStatus) => void>();
+async function setAppState(next: AppStateStatus) {
+  mockAppState = next;
+  await act(async () => appStateListeners.forEach((listener) => listener(next)));
+}
 
 jest.mock('react-native-safe-area-context', () => {
   const { View } = jest.requireActual('react-native');
@@ -61,6 +76,16 @@ beforeEach(() => {
   mockFocusRuns.clear();
   mockFetchAlert.mockReset().mockResolvedValue(alert);
   mockMarkOpened.mockReset().mockResolvedValue();
+  appStateListeners.clear();
+  mockAppState = 'active';
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, listener) => {
+    appStateListeners.add(listener);
+    return { remove: () => appStateListeners.delete(listener) };
+  });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 it('알림이 보이면 열어 본 기록을 남김 (재알림 취소)', async () => {
@@ -75,7 +100,8 @@ it('화면이 다시 보이면 다시 남김 (#76 "다시 열 때")', async () =
   await render(<GuardianAlertScreen />);
   await screen.findByText('넘어지셨다고 하심');
   await focusAgain();
-  expect(mockMarkOpened).toHaveBeenCalledTimes(2);
+  expect(mockFetchAlert).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(mockMarkOpened).toHaveBeenCalledTimes(2));
 });
 
 it('불러오기에 실패하면 남기지 않음 (보호자가 못 본 알림의 재알림을 막지 않게)', async () => {
@@ -99,4 +125,44 @@ it('기록 남기기가 실패해도 화면은 그대로', async () => {
   await act(async () => {}); // 실패가 처리될 때까지
   expect(screen.getByText('넘어지셨다고 하심')).toBeTruthy();
   expect(screen.queryByText(/다시 불러오기/)).toBeNull();
+});
+
+it('다시 보일 때 다시 불러오기가 실패하면 남기지 않음 (보이던 내용은 그대로)', async () => {
+  await render(<GuardianAlertScreen />);
+  await screen.findByText('넘어지셨다고 하심');
+  await waitFor(() => expect(mockMarkOpened).toHaveBeenCalledTimes(1));
+
+  mockFetchAlert.mockRejectedValue(new Error('network'));
+  await focusAgain();
+  await act(async () => {}); // 실패가 처리될 때까지
+  expect(mockFetchAlert).toHaveBeenCalledTimes(2);
+  expect(mockMarkOpened).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('넘어지셨다고 하심')).toBeTruthy();
+});
+
+it('앱이 백그라운드일 때 받아 왔으면 남기지 않고, 다시 앞으로 오면 다시 불러와서 남김', async () => {
+  mockAppState = 'background';
+  await render(<GuardianAlertScreen />);
+  expect(await screen.findByText('넘어지셨다고 하심')).toBeTruthy();
+  await act(async () => {});
+  expect(mockMarkOpened).not.toHaveBeenCalled();
+
+  await setAppState('active'); // 잠금 해제·앱 전환·같은 알림 푸시로 돌아옴
+  expect(mockFetchAlert).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(mockMarkOpened).toHaveBeenCalledTimes(1));
+  expect(mockMarkOpened).toHaveBeenCalledWith('al_001');
+});
+
+it('받아 오는 사이 화면을 떠나면 남기지 않고, 떠난 뒤에는 앱이 앞으로 와도 다시 불러오지 않음', async () => {
+  let finish: (value: GuardianAlertDetail) => void = () => {};
+  mockFetchAlert.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+  const { unmount } = await render(<GuardianAlertScreen />);
+  await unmount();
+  await act(async () => finish(alert));
+  expect(mockMarkOpened).not.toHaveBeenCalled();
+
+  await setAppState('background');
+  await setAppState('active');
+  expect(mockFetchAlert).toHaveBeenCalledTimes(1);
+  expect(mockMarkOpened).not.toHaveBeenCalled();
 });
