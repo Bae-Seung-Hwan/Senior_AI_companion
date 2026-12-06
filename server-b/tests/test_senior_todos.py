@@ -1,8 +1,13 @@
 """어르신 앱 할 일 API: 회차 목록 (T1), 끝냄, 되돌리기. 앱(app/src/api/b.ts)이 지금 쓰는 경로·모양."""
 
+import threading
 import uuid
 
+import psycopg
+from psycopg.rows import dict_row
+
 from conftest import SERVER_KEY, make_client
+from connect.main import get_db
 
 AUTH = {"Authorization": f"Bearer {SERVER_KEY}"}
 
@@ -114,10 +119,69 @@ def test_끝냄_오류(client, db):
     assert error(done(client, "t_99999")) == (404, "TODO_NOT_FOUND")
     assert error(done(client, "u_123")) == (404, "TODO_NOT_FOUND")
     assert error(done(client, t, source="voice")) == (400, "INVALID_REQUEST")
+    assert error(done(client, t, source=["tap"])) == (400, "INVALID_REQUEST")  # 배열·객체도 500이 아니라 400
+    assert error(done(client, t, source={"tap": 1})) == (400, "INVALID_REQUEST")
     assert error(done(client, t, request_id="x")) == (400, "INVALID_REQUEST")
     assert error(done(client, t, user="u_999")) == (404, "USER_NOT_FOUND")
     res = client.delete(f"/senior/todos/{t}/completions/2026-12-02", params={"user_id": "u_123"})
     assert error(res) == (400, "INVALID_DATE")
+
+
+class UndoRightAfterInsert:
+    """끝냄의 INSERT 바로 뒤에, 다른 연결의 되돌리기(DELETE)가 끼어드는 연결."""
+
+    def __init__(self, conn, db_url):
+        self._conn, self._db_url, self.thread = conn, db_url, None
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, query, *args, **kwargs):
+        cur = self._conn.execute(query, *args, **kwargs)
+        if "INSERT INTO todo_completions" in query and self.thread is None:
+            self.thread = threading.Thread(target=self._undo)
+            self.thread.start()
+            # 줄을 잠그지 않으면 DELETE가 여기서 끝나고 다음 문장이 기록을 못 찾음 (리뷰 전: 500).
+            # 잠그면 DELETE는 이 요청이 commit할 때까지 기다림
+            self.thread.join(timeout=1)
+        return cur
+
+    def _undo(self):
+        with psycopg.connect(self._db_url, autocommit=True) as other:
+            other.execute("DELETE FROM todo_completions")
+
+
+def test_끝냄과_되돌리기가_동시에_와도_500이_아님(client, db, db_url):
+    t = add(client, title="관리비 내기")
+    first = done(client, t)
+    assert first.status_code == 201
+
+    conns = []
+
+    def racing_db():
+        with psycopg.connect(db_url, row_factory=dict_row) as conn:
+            conns.append(UndoRightAfterInsert(conn, db_url))
+            yield conns[-1]
+
+    client.app.dependency_overrides[get_db] = racing_db
+    try:
+        again = done(client, t)
+    finally:
+        del client.app.dependency_overrides[get_db]
+    conns[0].thread.join(timeout=10)
+    assert not conns[0].thread.is_alive()
+    # 이미 끝낸 회차라 처음 기록 그대로, 되돌리기는 그 뒤에 적용됨
+    assert (again.status_code, again.json()) == (200, first.json())
+    assert todos(client)["todos"][0]["completed"] is False
+
+
+def test_보호자_계정은_403(client):
+    # 보호자는 어르신의 할 일을 보거나 끝낼 수 없음 (senior-todos.md, MVP). 시드 u_789는 보호자
+    t = add(client, title="관리비 내기")
+    assert error(client.get("/senior/todos", params={"user_id": "u_789"})) == (403, "NOT_SENIOR")
+    assert error(done(client, t, user="u_789")) == (403, "NOT_SENIOR")
+    res = client.delete(f"/senior/todos/{t}/completions/2026-12-03", params={"user_id": "u_789"})
+    assert error(res) == (403, "NOT_SENIOR")
 
 
 def test_목록_오류(client):
@@ -145,3 +209,9 @@ def test_배포_모드에서는_앱_API를_막음(db, db_url, clock):
 
 def test_없는_경로는_명세_에러_형식(client):
     assert error(client.get("/nope")) == (404, "NOT_FOUND")
+
+
+def test_허용하지_않는_메서드는_405와_Allow_헤더(client):
+    res = client.put("/todos", json={})
+    assert error(res) == (405, "METHOD_NOT_ALLOWED")
+    assert res.headers["allow"] == "POST"

@@ -33,6 +33,11 @@ def require_uuid(value, field="request_id") -> str:
         raise invalid(f"{field}는 UUID여야 합니다") from None
 
 
+def one_of(value, choices) -> bool:
+    """정해진 문자열 중 하나인지. 배열·객체는 set에 찾으면 TypeError(unhashable)라 문자열인지 먼저 봄."""
+    return isinstance(value, str) and value in choices
+
+
 def parse_date(value, field) -> date:
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value, re.ASCII):
         raise invalid(f"{field}는 YYYY-MM-DD 형식이어야 합니다")
@@ -56,7 +61,7 @@ def validate_new(body, user: User, now: datetime) -> dict:
     """명세 1 요청 검사. DB에 넣을 값을 돌려줌 (date가 없는 반복은 오늘로 채움)."""
     if not isinstance(body, dict):
         raise invalid("요청 본문은 JSON 객체여야 합니다")
-    if body.get("kind") not in KINDS:
+    if not one_of(body.get("kind"), KINDS):
         raise invalid("kind는 appointment / medication / task 중 하나여야 합니다")
 
     title = body.get("title")
@@ -71,12 +76,12 @@ def validate_new(body, user: User, now: datetime) -> dict:
     repeat = body.get("repeat")
     freq = weekdays = None
     if repeat is not None:
-        if not isinstance(repeat, dict) or repeat.get("freq") not in {"daily", "weekly"}:
+        if not isinstance(repeat, dict) or not one_of(repeat.get("freq"), {"daily", "weekly"}):
             raise invalid('repeat.freq는 "daily" 또는 "weekly"여야 합니다')
         freq = repeat["freq"]
         if freq == "weekly":
             days = repeat.get("weekdays")
-            if not isinstance(days, list) or not days or any(d not in WEEKDAYS for d in days):
+            if not isinstance(days, list) or not days or any(not one_of(d, WEEKDAYS) for d in days):
                 raise invalid("weekly 반복에는 weekdays(MON~SUN)가 필요합니다")
             weekdays = sorted(set(days), key=WEEKDAYS.index)
 
@@ -89,7 +94,7 @@ def validate_new(body, user: User, now: datetime) -> dict:
         the_date = today  # 반복은 받은 날부터 (명세 1, DB todos.date = 시작일)
 
     hint = body.get("time_hint")
-    if hint is not None and hint not in TIME_HINTS:
+    if hint is not None and not one_of(hint, TIME_HINTS):
         raise invalid("time_hint는 morning / noon / evening / bedtime 중 하나여야 합니다")
     if body.get("time") is not None and hint is not None:
         raise invalid("time과 time_hint는 둘 중 하나만 보내야 합니다")
@@ -166,10 +171,14 @@ def iso(at: datetime | None, user: User) -> str | None:
 def _created_response(todo: dict, user: User) -> dict:
     # 재요청에도 "처음 결과 그대로"가 되게 만든 시각을 기준으로 다음 알림을 셈
     at = next_at(todo, user, todo["created_at"])
-    return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user), "reminder": at is not None}
+    # reminder: 아직 알림 줄(reminders)을 만들지 않아서 항상 false. #47에서 알림 줄을 만들면 실제 값
+    # (A가 "알림 맞춰 드렸어요"라고 잘못 말하지 않게)
+    return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user), "reminder": False}
 
 
 def _by_request_id(conn, request_id: str) -> dict | None:
+    # 지운 할 일(deleted_at)도 찾음 (일부러). 같은 request_id 재시도는 지운 뒤에도 "처음 결과 그대로" 200
+    # (명세 공통 재시도 규칙, #92 제안 2). 새로 만들지 않으니 지운 할 일이 되살아나지 않음
     return conn.execute(f"SELECT {_TODO_COLUMNS} FROM todos WHERE request_id = %s", (request_id,)).fetchone()
 
 
@@ -222,13 +231,6 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
 
 
 # ─── 어르신 앱: 회차 목록·끝냄·되돌리기 ─────────────
-
-
-def _completion_row(conn, todo_id: int, the_date: date) -> dict | None:
-    return conn.execute(
-        "SELECT completed_at, source FROM todo_completions WHERE todo_id = %s AND occurrence_date = %s",
-        (todo_id, the_date),
-    ).fetchone()
 
 
 def occurrences(conn, user: User, the_date: date) -> list[dict]:
@@ -302,22 +304,24 @@ def complete(conn, user: User, todo_ref: str, body, now: datetime) -> tuple[int,
         raise invalid("요청 본문은 JSON 객체여야 합니다")
     require_uuid(body.get("request_id"))
     todo = _todo_for(conn, user, todo_ref)
-    if body.get("source") not in COMPLETION_SOURCES:
+    if not one_of(body.get("source"), COMPLETION_SOURCES):
         raise invalid('source는 "tap" 또는 "reminder_button"이어야 합니다')
     the_date = _today_occurrence(todo, body.get("occurrence_date"), user, now)
 
     with conn.transaction():
+        # 한 문장으로: 새로 넣거나, 이미 있으면 그 줄을 잠그고 처음 기록을 그대로 돌려줌.
+        # DO NOTHING 뒤에 따로 SELECT하면 그 사이에 되돌리기(DELETE)가 끝나 None → 500이 될 수 있음 (PR #87 리뷰).
+        # DO UPDATE는 겹친 줄이 동시에 지워지면 PostgreSQL이 INSERT를 다시 시도함. 바꾸는 값은 없음 (todo_id 그대로)
         row = conn.execute(
             """
             INSERT INTO todo_completions (todo_id, occurrence_date, completed_at, source)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT DO NOTHING
-            RETURNING completed_at, source
+            ON CONFLICT (todo_id, occurrence_date, occurrence_time) DO UPDATE SET todo_id = EXCLUDED.todo_id
+            RETURNING completed_at, source, (xmax = 0) AS inserted
             """,
             (todo["id"], the_date, now.replace(microsecond=0), body["source"]),
         ).fetchone()
-        status = 201 if row else 200
-        row = row or _completion_row(conn, todo["id"], the_date)
+        status = 201 if row["inserted"] else 200  # xmax = 0: 이 문장이 새로 넣은 줄
         # 끝낸 회차의 안 보낸 알림(미리·정각·다시)은 모두 취소 (#77 "B 서버에 필요한 것")
         conn.execute(
             "UPDATE reminders SET status = 'canceled' WHERE todo_id = %s AND occurrence_date = %s AND status = 'scheduled'",

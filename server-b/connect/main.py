@@ -25,7 +25,7 @@ from psycopg.rows import dict_row
 from . import errors, todos
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
-from .users import User, load_user
+from .users import User, load_user, require_senior
 
 
 def get_settings(request: Request) -> Settings:
@@ -98,12 +98,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/todos", dependencies=[Depends(require_server_key)])
     def create_todo(body: Body, conn: Db, now: Now):
-        user = load_user(conn, body.get("user_id") if isinstance(body, dict) else None)
+        user = require_senior(load_user(conn, body.get("user_id") if isinstance(body, dict) else None))
         status, resp = todos.create(conn, user, body, now)
         return JSONResponse(resp, status_code=status)
 
     def senior(conn, ref, settings) -> User:
-        return load_user(conn, app_user_ref(ref, settings))
+        return require_senior(load_user(conn, app_user_ref(ref, settings)))
 
     @app.get("/senior/todos")
     def list_todos(conn: Db, now: Now, settings: Conf, user_id: str | None = None, date: str | None = None):

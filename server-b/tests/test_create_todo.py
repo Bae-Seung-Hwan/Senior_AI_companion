@@ -38,7 +38,7 @@ def test_한_번짜리_일정_등록(client, db):
     assert res.status_code == 201
     data = res.json()
     assert data == {"todo_id": data["todo_id"], "title": "치과 예약",
-                    "next_at": "2026-12-04T15:30:00+09:00", "reminder": True}
+                    "next_at": "2026-12-04T15:30:00+09:00", "reminder": False}  # 알림 줄은 #47에서
     # 어르신 계정에 source_type voice, 원문·대화 참조와 함께 저장
     saved = db.execute(
         "SELECT user_id, source_type, original_text, conversation_id, message_id FROM todos WHERE id = %s",
@@ -109,6 +109,13 @@ def test_아침_약과_저녁_약은_다른_할_일(client):
     ({"source": None}, (400, "INVALID_REQUEST")),
     ({"repeat": {"freq": "weekly"}}, (400, "INVALID_REQUEST")),
     ({"repeat": {"freq": "weekly", "weekdays": ["THURSDAY"]}}, (400, "INVALID_REQUEST")),
+    # 문자열 칸에 배열·객체가 와도 500이 아니라 400 (PR #87 리뷰)
+    ({"kind": ["task"]}, (400, "INVALID_REQUEST")),
+    ({"kind": {"task": 1}}, (400, "INVALID_REQUEST")),
+    ({"repeat": {"freq": ["daily"]}}, (400, "INVALID_REQUEST")),
+    ({"repeat": {"freq": "weekly", "weekdays": [["MON"]]}}, (400, "INVALID_REQUEST")),
+    ({"time": None, "time_hint": ["morning"]}, (400, "INVALID_REQUEST")),
+    ({"time": None, "time_hint": {"morning": True}}, (400, "INVALID_REQUEST")),
     ({"user_id": "u_999"}, (404, "USER_NOT_FOUND")),
     ({"user_id": "abc"}, (404, "USER_NOT_FOUND")),
     ({"user_id": None}, (400, "INVALID_REQUEST")),
@@ -120,6 +127,22 @@ def test_요청_오류(client, over, expected):
 def test_JSON이_아니면_400(client):
     res = client.post("/todos", content=b"{not json", headers={**AUTH, "Content-Type": "application/json"})
     assert error(res) == (400, "INVALID_REQUEST")
+
+
+def test_지운_할_일을_같은_request_id로_다시_보내면_처음_결과_그대로(client, db):
+    # 명세 공통 재시도 규칙 (#92 제안 2): 지웠어도 새로 만들지 않고 처음 결과를 200으로
+    b = body()
+    first = post(client, b)
+    db.execute("UPDATE todos SET deleted_at = now() WHERE id = %s", (int(first.json()["todo_id"][2:]),))
+    again = post(client, b)
+    assert (again.status_code, again.json()) == (200, first.json())
+    assert db.execute("SELECT count(*) FROM todos").fetchone()[0] == 1
+
+
+def test_보호자_계정은_403(client, db):
+    # 보호자는 어르신의 할 일을 추가할 수 없음 (senior-todos.md, MVP). 시드 u_789는 보호자
+    assert error(post(client, body(user_id="u_789"))) == (403, "NOT_SENIOR")
+    assert db.execute("SELECT count(*) FROM todos").fetchone()[0] == 0
 
 
 def test_다른_사람에게_쓴_request_id(client, db):

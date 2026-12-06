@@ -9,7 +9,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 | API | 누가 부름 | 내용 |
 | --- | --- | --- |
-| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과, 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` |
+| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` |
 | `GET /senior/todos?user_id=&date=` | 앱 (T1) | 그날(없으면 오늘)의 회차 목록. 반복은 그날 회차로 펼치고 `time_hint`는 그 사람의 기본 시각(`user_preferences`)으로 바꿔 `at`에 |
 | `POST /senior/todos/{todo_id}/completions` | 앱 (T1) | 오늘 회차 끝냄. 처음이면 `201`, 이미 끝낸 회차면 `200` + 처음 기록. 그 회차의 안 보낸 알림(`reminders`)은 취소 |
 | `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만) |
@@ -18,10 +18,12 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - 날짜·시각은 **그 어르신의 시간대**(`users.timezone`)로 셈하고, 응답 시각에도 그 시간대 오프셋을 붙입니다 (`2026-12-03T15:30:00+09:00`)
 - 오류는 명세 공통 형식 `{"error": {"code", "message"}}`. 형식 오류는 FastAPI 기본(422)이 아니라 명세대로 `400 INVALID_REQUEST`
+- 할 일 API는 **어르신 계정(`role: "senior"`)만** 씁니다. 보호자 `user_id`(시드 `u_789`)면 `403 NOT_SENIOR` (등록·목록·끝냄·되돌리기 모두)
 - ID는 DB 숫자에 접두어: 사용자 `u_123`, 할 일 `t_1` (`docs/db/schema.sql` 규칙)
 
 ### mock과 다른 점
 - 저장이 DB라 **껐다 켜도 남습니다**. 할 일 ID는 `t_001`이 아니라 `t_1`처럼 DB 번호입니다
+- 명세 1 응답의 `reminder`는 아직 항상 `false`입니다. 알림 줄(`reminders`)을 만드는 것은 #47이라서, 그 전까지 A가 "알림 맞춰 드렸어요"라고 말하지 않게
 - 끝냄의 `request_id`는 형식만 봅니다. `todo_completions`에 `request_id` 칸이 없어서, 같은 회차를 두 번 보내면 DB UNIQUE로 처음 기록이 돌아옵니다 (결과는 mock과 같음, #85)
 - mock 전용 헤더(`X-Mock-Fail`, `X-Mock-Delay`)와 확인용 `GET /todos`는 없습니다
 

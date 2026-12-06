@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .errors import invalid, user_not_found
+from .errors import ApiError, invalid, user_not_found
 from .ids import from_ref, to_ref
 
 # user_preferences 행이 없을 때 (schema.sql 기본값과 같음)
@@ -51,3 +51,10 @@ def load_user(conn, ref: object) -> User:
         if row[f"{name}_time"] is not None:
             hints[name] = row[f"{name}_time"]
     return User(id=row["id"], role=row["role"], tz=tz, hint_times=hints)
+
+
+def require_senior(user: User) -> User:
+    """할 일 API는 어르신 계정만. 보호자는 어르신의 할 일을 추가·고치기·끝내기 할 수 없음 (senior-todos.md, MVP)."""
+    if user.role != "senior":
+        raise ApiError(403, "NOT_SENIOR", "어르신 계정만 할 일을 쓸 수 있습니다")
+    return user
