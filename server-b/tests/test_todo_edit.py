@@ -147,7 +147,7 @@ def test_상세_없는_할_일(client, db):
 def test_손으로_추가(client, db):
     res = manual(client, kind="appointment", title=" 은행 ", time="10:30")
     assert ok(res, 201) == {"todo_id": res.json()["todo_id"], "title": "은행",
-                            "next_at": "2026-12-05T10:30:00+09:00", "reminder": True}
+                            "next_at": "2026-12-05T10:30:00+09:00", "reminder": False}  # 알림 줄은 #47에서
     row = db.execute("SELECT source_type, original_text, conversation_id FROM todos").fetchone()
     assert row == ("manual", None, None)
     assert [t["title"] for t in ok(client.get("/senior/todos", params={"user_id": "u_123",
@@ -235,6 +235,55 @@ def test_반복_시각을_고쳐도_시작일과_지난_기록은_그대로(clie
     assert d["week"][1] == {"date": "2026-12-01", "occurs": True, "completed": True}
 
 
+def test_반복_시각을_고쳐도_종료일은_그대로이고_반복을_끌_때만_지움(client, db):
+    tid = voice(client, kind="medication", title="혈압약", date=None, time="08:00", repeat={"freq": "daily"})
+    db.execute("UPDATE todos SET repeat_until = '2026-12-10' WHERE id = %s", (num(tid),))
+
+    def until():
+        return db.execute("SELECT repeat_until::text FROM todos WHERE id = %s", (num(tid),)).fetchone()[0]
+
+    ok(patch(client, tid, time="09:00"))
+    assert until() == "2026-12-10"
+    ok(patch(client, tid, repeat={"freq": "weekly", "weekdays": ["MON", "THU"]}, date="2026-12-04"))
+    assert until() == "2026-12-10"
+    ok(patch(client, tid, repeat=None, date="2026-12-05"))
+    assert until() is None
+
+
+def test_편집_폼이_안_바꾼_지난_날짜를_같이_보내도_됨(client, db, clock):
+    rep = voice(client, kind="medication", title="혈압약", date=None, time="08:00", repeat={"freq": "daily"})
+    db.execute("UPDATE todos SET date = '2026-11-30' WHERE id = %s", (num(rep),))
+    d = ok(patch(client, rep, date="2026-11-30", title="혈압약 (아침)"))
+    assert (d["date"], d["title"]) == ("2026-11-30", "혈압약 (아침)")
+    d = ok(patch(client, rep, date="2026-11-30", time="09:00", repeat={"freq": "daily"}))  # 시각만 바뀜
+    assert (d["date"], d["clock"]) == ("2026-11-30", "09:00")
+
+    once = voice(client, date="2026-12-03", time="11:00")
+    clock.set(2026, 12, 3, 12, 0)  # 오늘 11시는 지남. 폼은 모든 칸을 그대로 보내고 제목만 바꿈
+    d = ok(patch(client, once, kind="appointment", title="치과 (스케일링)", date="2026-12-03", time="11:00",
+                 time_hint=None, repeat=None))
+    assert d["title"] == "치과 (스케일링)"
+
+
+def test_한_번짜리를_반복으로_바꿀_때_지난_날짜를_그대로_보내면_오늘부터(client, db):
+    tid = voice(client, kind="medication", title="감기약", date="2026-12-04", time="20:00")
+    db.execute("UPDATE todos SET date = '2026-12-01' WHERE id = %s", (num(tid),))
+    d = ok(patch(client, tid, date="2026-12-01", repeat={"freq": "daily"}))
+    assert d["date"] == "2026-12-03"  # 지난 12/1·12/2 회차가 생기지 않게
+
+
+def test_요일을_바꾸면_회차가_없어진_날의_예전_기록은_끝냄으로_안_보임(client, db):
+    tid = voice(client, kind="medication", title="골다공증약", date=None, time="09:00",
+                repeat={"freq": "weekly", "weekdays": ["MON", "THU"]})
+    db.execute("UPDATE todos SET date = '2026-11-30' WHERE id = %s", (num(tid),))
+    db.execute("INSERT INTO todo_completions (todo_id, occurrence_date, source) VALUES (%s, '2026-11-30', 'tap')",
+               (num(tid),))
+    d = ok(patch(client, tid, repeat={"freq": "weekly", "weekdays": ["TUE", "THU"]}))
+    assert d["week"][0] == {"date": "2026-11-30", "occurs": False, "completed": False}
+    assert d["week"][1] == {"date": "2026-12-01", "occurs": True, "completed": False}
+    assert db.execute("SELECT count(*) FROM todo_completions").fetchone()[0] == 1  # 기록은 지우지 않음
+
+
 def test_반복_요일_고치기(client):
     tid = voice(client, kind="medication", title="골다공증약", date=None, time="09:00",
                 repeat={"freq": "weekly", "weekdays": ["MON"]})
@@ -289,6 +338,20 @@ def test_고치기_형식_오류(client, db):
     assert error(patch(client, tid, title="")) == (400, "MISSING_TITLE")
     assert error(patch(client, tid, user="u_124", title="남의 것")) == (404, "TODO_NOT_FOUND")
     assert error(client.patch(f"/senior/todos/{tid}", json=["x"])) == (400, "INVALID_REQUEST")
+
+
+@pytest.mark.parametrize("fields", [
+    {"kind": ["task"]}, {"kind": {"x": 1}},
+    {"time_hint": ["morning"]}, {"time_hint": {"x": 1}},
+    {"time": ["09:00"]}, {"date": ["2026-12-05"]},
+    {"repeat": {"freq": ["daily"]}}, {"repeat": {"freq": {"x": 1}}}, {"repeat": ["daily"]},
+    {"repeat": {"freq": "weekly", "weekdays": [["MON"]]}}, {"repeat": {"freq": "weekly", "weekdays": [{"x": 1}]}},
+])
+def test_문자열_칸에_배열이나_객체가_오면_500이_아니라_400(client, fields):
+    tid = voice(client)
+    assert error(patch(client, tid, **fields)) == (400, "INVALID_REQUEST")
+    assert error(manual(client, **fields)) == (400, "INVALID_REQUEST")  # 손으로 추가도 같은 검사
+    assert error(patch(client, tid, title=["x"])) == (400, "MISSING_TITLE")
 
 
 # ─── 지우기 (T4) ────────────────────────────────
