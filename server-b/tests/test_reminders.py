@@ -3,9 +3,12 @@
 import uuid
 from datetime import datetime, time
 
+import psycopg
 import pytest
 
 from conftest import KST, SERVER_KEY, make_client
+from connect import notifier as notifier_module
+from connect import reminders as reminders_module
 from connect.notifier import Notifier, Push, SendResult
 from connect.speech import korean_time, reminder_message, subject_particle
 
@@ -109,6 +112,31 @@ def test_등록하면_오늘_내일_회차에_정한_시각_줄(client, db):
     assert len(rows(db, evening)) == 2 and len(rows(db, morning)) == 1
 
 
+def test_등록_응답의_reminder는_실제로_예약됐는지(client, db):
+    def created(**over):
+        b = {"request_id": str(uuid.uuid4()), "user_id": "u_123", "kind": "task", "title": "할 일",
+             "date": "2026-12-03", "time": "21:00", "time_hint": None, "repeat": None,
+             "original_text": "말", "source": {}, **over}
+        res = client.post("/todos", json=b, headers=AUTH)
+        assert res.status_code == 201, res.text
+        return b, res.json()
+
+    body, today = created()
+    assert today["reminder"] is True and len(rows(db, today["todo_id"])) == 1
+    assert created(title="다음 주", date="2026-12-10")[1]["reminder"] is True  # 줄은 스레드가 그날 앞두고 채움
+    assert created(title="시간 모름", time=None)[1]["reminder"] is False
+    # 손으로 추가도 같음
+    manual = client.post("/senior/todos", json={"request_id": str(uuid.uuid4()), "user_id": "u_123", "kind": "task",
+                                                "title": "손으로", "date": "2026-12-04", "time": "09:00",
+                                                "time_hint": None, "repeat": None})
+    assert manual.status_code == 201, manual.text
+    assert manual.json()["reminder"] is True and len(rows(db, manual.json()["todo_id"])) == 1
+    # 알림 줄이 안 만들어졌으면 false (같은 request_id 재요청도 실제 줄을 봄)
+    db.execute("DELETE FROM reminders WHERE todo_id = %s", (num(today["todo_id"]),))
+    again = client.post("/todos", json=body, headers=AUTH)
+    assert again.status_code == 200 and again.json()["reminder"] is False
+
+
 def test_스레드가_날마다_다음_날_줄을_채움(client, db, notifier):
     tid = add(client)
     notifier.run_once(at(2026, 12, 4, 10, 0))
@@ -208,10 +236,111 @@ def test_토큰은_지운_것을_빼고_넘김(client, db, db_url):
     assert s.pushes[0].tokens == ("tok-a",)
 
 
-def test_보내는_쪽_오류는_그_줄만_실패(client, db, db_url):
+def test_보내는_쪽_오류는_그_줄만_실패하고_다시_보내지_않음(client, db, db_url):
     tid = add(client)
-    assert Notifier(db_url, FakeSender(boom=True)).run_once(at(2026, 12, 3, 21, 0))["failed"] == 1
+    n = Notifier(db_url, FakeSender(boom=True))
+    assert n.run_once(at(2026, 12, 3, 21, 0))["failed"] == 1
     assert rows(db, tid)[0][2] == "failed"
+    assert tuple(db.execute("SELECT status, error_code, sent_at FROM notification_deliveries").fetchone()) == (
+        "failed", "SEND_ERROR", None)
+    assert len(rows(db, tid)) == 2  # 다시 알림 없음 (내일 줄만)
+    assert n.run_once(at(2026, 12, 3, 21, 0, 30))["failed"] == 0  # 30초 뒤에 또 보내지 않음
+
+
+# ─── 리뷰 반영 (#90): 최대 한 번, 한 줄·한 할 일의 오류가 전체를 멈추지 않음 ───
+
+
+class PeekSender(FakeSender):
+    """보내는 순간 다른 연결로 그 줄의 상태를 봄 (보내기 전에 커밋했는지)."""
+
+    def __init__(self, db_url):
+        super().__init__()
+        self.db_url = db_url
+        self.seen: list[tuple] = []
+
+    def send(self, push):
+        with psycopg.connect(self.db_url) as other:
+            self.seen.append(tuple(other.execute(
+                "SELECT r.status, d.status FROM reminders r JOIN notification_deliveries d ON d.subject_id = r.id"
+                " WHERE r.id = %s", (num(push.data["reminder_id"]),)).fetchone()))
+        return super().send(push)
+
+
+def test_보내기_전에_sent로_커밋함(client, db, db_url):
+    add(client)
+    s = PeekSender(db_url)
+    Notifier(db_url, s).run_once(at(2026, 12, 3, 21, 0))
+    assert s.seen == [("sent", "queued")]
+    assert db.execute("SELECT status FROM notification_deliveries").fetchone()[0] == "sent"
+
+
+def test_보낸_뒤_DB_오류가_나도_같은_줄을_다시_보내지_않음(client, db, notifier, sender, monkeypatch):
+    tid = add(client)
+
+    def broken(*_):
+        raise psycopg.OperationalError("db gone")
+
+    monkeypatch.setattr(reminders_module, "add_repeat", broken)  # 보낸 뒤 기록하다 DB 오류
+    assert notifier.run_once(at(2026, 12, 3, 21, 0))["sent"] == 1
+    for minute, sec in ((0, 30), (1, 0), (1, 30)):  # 30초마다 다시 돌아도
+        notifier.run_once(at(2026, 12, 3, 21, minute, sec))
+    assert len(sender.pushes) == 1  # 복약 푸시는 한 번만
+    assert rows(db, tid)[0] == ("12-03 21:00", "due", "sent")
+    # 기록이 롤백돼서 발송 기록은 queued로 남음 (보냈는지 모름 = 다시 보내지 않음)
+    assert [r[0] for r in db.execute("SELECT status FROM notification_deliveries")] == ["queued"]
+
+
+def test_한_줄_준비가_실패해도_다른_사람_알림은_보냄(client, db, notifier, sender, monkeypatch):
+    db.execute("INSERT INTO users (id, role, name, timezone) OVERRIDING SYSTEM VALUE VALUES "
+               "(124, 'senior', '이순자', 'Asia/Seoul')")
+    bad = add(client, title="깨진 약")
+    good = add(client, user_id="u_124", title="관절약")
+    real = notifier_module.reminder_message
+
+    def flaky(kind, title, *args):
+        if title == "깨진 약":
+            raise KeyError("boom")
+        return real(kind, title, *args)
+
+    monkeypatch.setattr(notifier_module, "reminder_message", flaky)
+    counts = notifier.run_once(at(2026, 12, 3, 21, 0))
+    assert (counts["sent"], counts["failed"]) == (1, 1)
+    assert [p.user_id for p in sender.pushes] == [124]
+    assert rows(db, bad)[0][2] == "failed" and rows(db, good)[0][2] == "sent"
+    assert notifier.run_once(at(2026, 12, 3, 21, 0, 30))["failed"] == 0  # 실패한 줄을 30초마다 되풀이하지 않음
+
+
+def test_할_일_하나_채우기가_실패해도_다른_사용자_알림은_보냄(client, db, notifier, sender, monkeypatch):
+    db.execute("INSERT INTO users (id, role, name, timezone) OVERRIDING SYSTEM VALUE VALUES "
+               "(124, 'senior', '이순자', 'Asia/Seoul')")
+    bad = add(client, title="깨진 약")
+    good = add(client, user_id="u_124", title="관절약")
+    later = add(client, user_id="u_124", title="저녁약", time="22:00")
+    db.execute("DELETE FROM reminders")  # 줄은 스레드가 채우게
+    real = reminders_module.plan
+
+    def flaky(conn, todo, user, now):
+        if todo["id"] == num(bad):
+            conn.execute("SELECT 1/0")  # DB 오류 (savepoint로 되돌려야 뒤 할 일이 됨)
+        return real(conn, todo, user, now)
+
+    monkeypatch.setattr(reminders_module, "plan", flaky)
+    counts = notifier.run_once(at(2026, 12, 3, 21, 0))
+    assert counts["planned"] == 4  # 깨진 할 일만 빼고 오늘·내일 두 개씩
+    assert counts["sent"] == 1 and [p.user_id for p in sender.pushes] == [124]
+    assert rows(db, bad) == [] and len(rows(db, good)) == 3 and len(rows(db, later)) == 2
+    assert notifier._last_top_up == at(2026, 12, 3, 21, 0)  # 30초마다 다시 채우지 않음
+
+
+def test_채우기가_통째로_실패해도_이미_있는_줄은_보냄(client, db, notifier, sender, monkeypatch):
+    add(client)
+
+    def broken(conn, now):
+        conn.execute("SELECT 1/0")
+
+    monkeypatch.setattr(notifier_module, "top_up", broken)
+    counts = notifier.run_once(at(2026, 12, 3, 21, 0))
+    assert counts["sent"] == 1 and counts["planned"] == 0
 
 
 # ─── T6 버튼 ────────────────────────────────────
@@ -231,6 +360,27 @@ def test_10분_뒤에_다시_알려_줘요(client, db, notifier, sender, clock):
     clock.set(2026, 12, 3, 21, 15)
     again = client.post(f"/senior/reminders/{due}/snooze", json={"user_id": "u_123"})
     assert error(again) == (409, "REPEAT_NOT_AVAILABLE")  # 다시 알림은 한 번
+
+
+def test_방해_금지_시간에_걸리는_미루기는_거절하고_원래_다시_알림은_둠(client, db, notifier, sender, clock):
+    tid = add(client, time="21:45")
+    notifier.run_once(at(2026, 12, 3, 21, 45))
+    due = reminder_id(db, tid)
+    clock.set(2026, 12, 3, 21, 52)  # 10분 뒤 22:02는 방해 금지 (22~7시)
+    res = client.post(f"/senior/reminders/{due}/snooze", json={"user_id": "u_123"})
+    assert error(res) == (409, "QUIET_HOURS")
+    assert res.json()["error"]["message"] == "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요"
+    assert rows(db, tid)[1] == ("12-03 21:55", "repeat", "scheduled")  # 원래 다시 알림은 그대로
+    assert notifier.run_once(at(2026, 12, 3, 21, 55))["sent"] == 1
+
+
+def test_방해_금지_시간을_끈_사람은_밤에도_미룰_수_있음(client, db, notifier, clock):
+    db.execute("UPDATE user_preferences SET quiet_start = NULL, quiet_end = NULL WHERE user_id = 123")
+    tid = add(client, time="21:45")
+    notifier.run_once(at(2026, 12, 3, 21, 45))
+    clock.set(2026, 12, 3, 21, 52)
+    res = client.post(f"/senior/reminders/{reminder_id(db, tid)}/snooze", json={"user_id": "u_123"})
+    assert res.status_code == 200 and res.json()["repeat_at"] == "2026-12-03T22:02:00+09:00"
 
 
 def test_울리기_전에는_미루기가_없음(client, db):

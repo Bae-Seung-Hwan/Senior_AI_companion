@@ -8,7 +8,13 @@ FLUSH_EVERY마다:
    - STALE_AFTER보다 늦음 (서버가 꺼져 있었음) → 버림. 몇 시간 늦은 "약 드실 시간이에요"는 두 번 드시게 할 수 있어서
    - 다시 알림이 방해 금지 시간에 걸림 → 버림 (#77 정할 것 4, 23:10 다시 알림이 아침에 가면 아침 약으로 읽힘)
    - 정한 시각 알림은 방해 금지 시간이어도 보냄 (어르신이 직접 정한 시각, 정할 것 4)
-3. 보낸 줄은 `sent` + 발송 기록(`notification_deliveries`, subject_type `reminder`). 정한 시각 알림이면 10분 뒤 다시 알림 줄
+3. 보내기로 한 줄은 **보내기 전에** `sent` + 발송 기록(`notification_deliveries`, subject_type `reminder`, `queued`)을
+   커밋하고 나서 보냄. 보낸 뒤 발송 기록을 `sent`/`failed`로 고치고, 정한 시각 알림을 보냈으면 10분 뒤 다시 알림 줄.
+   보내기가 실패하면 줄도 `failed`. 보낸 뒤 DB 오류가 나도 줄은 이미 `sent`라 다시 보내지 않음 (최대 한 번: 약 알림이
+   두 번 가면 두 번 드실 수 있어서). 서버가 보내는 도중 꺼지면 발송 기록이 `queued`로 남음 (보냈는지 모름)
+
+오류는 한 할 일·한 줄에서 끝냄: 채우기는 할 일마다 savepoint, 보내기는 줄마다 트랜잭션. 채우기가 실패해도 보내기는 함.
+준비하다 오류가 난 줄은 보내지 않고 `failed`. 로그에는 id와 예외 종류만 남김 (예외 메시지에 제목·원문이 섞일 수 있어서)
 
 실제로 보내는 것은 Sender가 함. 지금은 로그만 남기는 LogSender (Expo 계정·기기 푸시 토큰이 생기면 Expo 푸시 API로).
 로그에는 할 일 제목(약 이름)을 남기지 않음.
@@ -78,11 +84,24 @@ SELECT r.id, r.todo_id, r.occurrence_date, r.scheduled_at, r.kind AS reminder_ki
        EXISTS (SELECT 1 FROM todo_completions c
                 WHERE c.todo_id = r.todo_id AND c.occurrence_date = r.occurrence_date) AS completed
   FROM reminders r JOIN todos t ON t.id = r.todo_id
- WHERE r.status = 'scheduled' AND r.scheduled_at <= %s
+ WHERE r.status = 'scheduled' AND r.scheduled_at <= %s AND NOT (r.id = ANY(%s::bigint[]))
  ORDER BY r.scheduled_at, r.id
  LIMIT 1
    FOR UPDATE OF r SKIP LOCKED
 """
+
+
+@dataclass(frozen=True)
+class Claim:
+    """보내기로 하고 커밋한 줄 (reminders는 이미 `sent`, 발송 기록은 `queued`)."""
+
+    push: Push
+    delivery_id: int
+
+
+def _fail(e: BaseException) -> str:
+    """로그에 남길 오류: 예외 종류만 (메시지에 제목·본문·원문이 섞일 수 있어서)."""
+    return type(e).__name__
 
 
 class Notifier:
@@ -110,7 +129,7 @@ class Notifier:
             try:
                 self.run_once(datetime.now(UTC))
             except Exception as e:  # noqa: BLE001 - 한 번 실패해도 다음 차례에 다시
-                log.error("알림 차례 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
+                log.error("알림 차례 실패 (%s)\n%s", _fail(e), "".join(traceback.format_tb(e.__traceback__)))
 
     # ─── 한 차례 ───
 
@@ -118,20 +137,45 @@ class Notifier:
         counts = {"planned": 0, "sent": 0, "failed": 0, "dropped": 0}
         with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
             if self._last_top_up is None or now - self._last_top_up >= TOP_UP_EVERY:
-                counts["planned"] = top_up(conn, now)
-                conn.commit()
-                self._last_top_up = now
+                try:
+                    counts["planned"] = top_up(conn, now)
+                    conn.commit()
+                except Exception as e:  # noqa: BLE001 - 채우기가 안 돼도 이미 있는 줄은 보냄
+                    conn.rollback()
+                    log.error("할 일 알림 채우기 실패 (%s)", _fail(e))
+                self._last_top_up = now  # 실패해도 30초마다 되풀이하지 않고 TOP_UP_EVERY 뒤에 다시
+            skip: list[int] = []  # 이번 차례에 준비하다 실패한 줄 (같은 줄을 또 고르지 않게)
             for _ in range(BATCH):
-                with conn.transaction():
-                    row = conn.execute(_DUE_ROW, (now,)).fetchone()
-                    if row is None:
+                if conn.broken:
+                    break
+                row = None
+                try:
+                    with conn.transaction():
+                        row = conn.execute(_DUE_ROW, (now, skip)).fetchone()
+                        if row is None:
+                            break
+                        claim = self._claim(conn, row, now)
+                except Exception as e:  # noqa: BLE001 - 한 줄의 오류가 다른 사람의 알림을 막지 않게
+                    if row is None:  # 고르는 것부터 안 됨 (DB 연결 등): 이번 차례는 그만
+                        log.error("할 일 알림 고르기 실패 (%s)", _fail(e))
                         break
-                    counts[self._handle(conn, row, now)] += 1
+                    log.error("할 일 알림 준비 실패: reminder=r_%s (%s)", row["id"], _fail(e))
+                    skip.append(row["id"])
+                    self._give_up(conn, row["id"])
+                    counts["failed"] += 1
+                    continue
+                if isinstance(claim, str):
+                    counts[claim] += 1
+                else:
+                    counts[self._send(conn, row, claim, now)] += 1
         if any(counts.values()):
             log.info("할 일 알림: %s", counts)
         return counts
 
-    def _handle(self, conn, row: dict, now: datetime) -> str:
+    def _claim(self, conn, row: dict, now: datetime) -> str | Claim:
+        """잠근 줄을 버리거나(`dropped`) 실패로 적거나(`failed`), 보내기로 함: 줄을 먼저 `sent`로 적고 발송 기록을
+        `queued`로 넣음. 이 트랜잭션이 커밋된 뒤에야 보내서, 보낸 뒤에 무슨 오류가 나도 같은 줄을 또 보내지 않음."""
+
         def drop(why: str) -> str:
             conn.execute("UPDATE reminders SET status = 'canceled' WHERE id = %s", (row["id"],))
             log.info("할 일 알림 버림: reminder=r_%s (%s)", row["id"], why)
@@ -156,37 +200,65 @@ class Notifier:
         tokens = tuple(r["token"] for r in conn.execute(
             "SELECT token FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL ORDER BY id", (user.id,)))
         if not tokens and self.sender.needs_tokens:
-            result = SendResult(ok=False, error_code="NO_PUSH_TOKEN")
-        else:
-            msg = reminder_message(row["kind"], row["title"], clock, row["time_hint"], row["reminder_kind"])
-            push = Push(user.id, tokens, msg.title, msg.body, {
-                "type": "todo_reminder",
-                "reminder_id": to_ref("r", row["id"]),
-                "reminder_kind": row["reminder_kind"],
-                "todo_id": to_ref("t", row["todo_id"]),
-                "todo_kind": row["kind"],
-                "occurrence_date": row["occurrence_date"].isoformat(),
-            })
-            try:
-                result = self.sender.send(push)
-            except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
-                log.warning("할 일 알림 보내기 실패: reminder=r_%s (%s)", row["id"], type(e).__name__)
-                result = SendResult(ok=False, error_code="SEND_ERROR")
+            conn.execute("UPDATE reminders SET status = 'failed' WHERE id = %s", (row["id"],))
+            self._record(conn, user.id, row["id"], "failed", error_code="NO_PUSH_TOKEN")
+            return "failed"
 
+        msg = reminder_message(row["kind"], row["title"], clock, row["time_hint"], row["reminder_kind"])
+        push = Push(user.id, tokens, msg.title, msg.body, {
+            "type": "todo_reminder",
+            "reminder_id": to_ref("r", row["id"]),
+            "reminder_kind": row["reminder_kind"],
+            "todo_id": to_ref("t", row["todo_id"]),
+            "todo_kind": row["kind"],
+            "occurrence_date": row["occurrence_date"].isoformat(),
+        })
+        conn.execute("UPDATE reminders SET status = 'sent', sent_at = %s WHERE id = %s", (now, row["id"]))
+        return Claim(push, self._record(conn, user.id, row["id"], "queued"))
+
+    def _send(self, conn, row: dict, claim: Claim, now: datetime) -> str:
+        """커밋한 뒤 보내고 결과를 적음. 여기서 나는 오류는 이 줄에서 끝냄 (줄은 이미 `sent`라 다시 고르지 않음)."""
+        try:
+            result = self.sender.send(claim.push)
+        except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
+            log.warning("할 일 알림 보내기 실패: reminder=r_%s (%s)", row["id"], _fail(e))
+            result = SendResult(ok=False, error_code="SEND_ERROR")
         status = "sent" if result.ok else "failed"
-        conn.execute("UPDATE reminders SET status = %s, sent_at = %s WHERE id = %s",
-                     (status, now if result.ok else None, row["id"]))
-        conn.execute(
-            """
-            INSERT INTO notification_deliveries (recipient_id, channel, subject_type, subject_id, status,
-                                                 provider_message_id, error_code, sent_at)
-            VALUES (%s, 'push', 'reminder', %s, %s, %s, %s, %s)
-            """,
-            (user.id, row["id"], status, result.provider_message_id, result.error_code, now if result.ok else None),
-        )
-        if result.ok and row["reminder_kind"] == "due":
-            reminders.add_repeat(conn, row["todo_id"], row["occurrence_date"], now + reminders.REPEAT_AFTER)
+        try:
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE notification_deliveries SET status = %s, provider_message_id = %s, error_code = %s,"
+                    " sent_at = %s WHERE id = %s",
+                    (status, result.provider_message_id, result.error_code, now if result.ok else None,
+                     claim.delivery_id),
+                )
+                if not result.ok:
+                    conn.execute("UPDATE reminders SET status = 'failed', sent_at = NULL WHERE id = %s", (row["id"],))
+                elif row["reminder_kind"] == "due":
+                    reminders.add_repeat(conn, row["todo_id"], row["occurrence_date"], now + reminders.REPEAT_AFTER)
+        except Exception as e:  # noqa: BLE001 - 보낸 뒤라 다시 보내지 않음 (최대 한 번)
+            log.error("할 일 알림 보낸 뒤 기록 실패: reminder=r_%s ok=%s (%s)", row["id"], result.ok, _fail(e))
         return status
+
+    def _give_up(self, conn, reminder_id: int) -> None:
+        """준비하다 오류가 난 줄은 보내지 않았으니 `failed`로 (다음 차례마다 같은 오류를 되풀이하지 않게)."""
+        try:
+            with conn.transaction():
+                conn.execute("UPDATE reminders SET status = 'failed' WHERE id = %s AND status = 'scheduled'",
+                             (reminder_id,))
+        except Exception as e:  # noqa: BLE001
+            log.error("할 일 알림 실패 기록도 실패: reminder=r_%s (%s)", reminder_id, _fail(e))
+
+    @staticmethod
+    def _record(conn, user_id: int, reminder_id: int, status: str, error_code: str | None = None) -> int:
+        return conn.execute(
+            """
+            INSERT INTO notification_deliveries (recipient_id, channel, subject_type, subject_id, status, error_code)
+            VALUES (%s, 'push', 'reminder', %s, %s, %s)
+            RETURNING id
+            """,
+            (user_id, reminder_id, status, error_code),
+        ).fetchone()["id"]
 
 
 def top_up(conn, now: datetime) -> int:
@@ -207,11 +279,15 @@ def top_up(conn, now: datetime) -> int:
     users: dict = {}
     for todo in todos:
         uid = todo["user_id"]
-        if uid not in users:
-            try:
-                users[uid] = load_user(conn, to_ref("u", uid))
-            except ApiError:
-                users[uid] = None
-        if users[uid] is not None:
-            made += reminders.plan(conn, todo, users[uid], now)
+        try:
+            with conn.transaction():  # 할 일마다 savepoint: 하나가 실패해도 나머지는 채움
+                if uid not in users:
+                    try:
+                        users[uid] = load_user(conn, to_ref("u", uid))
+                    except ApiError:
+                        users[uid] = None
+                if users[uid] is not None:
+                    made += reminders.plan(conn, todo, users[uid], now)
+        except Exception as e:  # noqa: BLE001
+            log.error("할 일 알림 채우기 실패: todo=t_%s (%s)", todo["id"], _fail(e))
     return made

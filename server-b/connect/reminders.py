@@ -3,7 +3,9 @@
 규칙 (docs/screens/senior-todos.md T6, docs/db/README.md 14):
 - 시각이 있는 할 일의 회차마다 정한 시각(`due`) 줄 하나. 오늘·내일 회차까지 미리 만들고, 보내는 스레드가 날마다 채움
 - 정각 알림을 보내면 10분 뒤 다시 알림(`repeat`) 줄 하나 (notifier). 대답(끝냄, 일정의 "알겠어요")하면 취소
-- "10분 뒤에 다시 알려 줘요"는 새 줄 없이 그 회차의 `repeat` 줄을 누른 때부터 10분 뒤로 옮김. 이미 보냈으면 409
+- "10분 뒤에 다시 알려 줘요"는 새 줄 없이 그 회차의 `repeat` 줄을 누른 때부터 10분 뒤로 옮김. 이미 보냈으면 409.
+  옮긴 시각이 방해 금지 시간이면 409 `QUIET_HOURS` (보내는 스레드가 방해 금지 시간의 다시 알림을 버려서, 받아 주면
+  "다시 알려 드릴게요"라고 해 놓고 안 울림). 원래 다시 알림 줄은 그대로 둠
 - 미리 알림(`before`)은 아직 만들지 않음 (#77 정할 것 5가 정해지면)
 """
 
@@ -100,7 +102,8 @@ def _reminder_for(conn, user: User, ref: str) -> dict:
 
 def snooze(conn, user: User, reminder_ref: str, now: datetime) -> dict:
     """10분 뒤에 다시 알려 줘요: 그 회차의 안 보낸 다시 알림을 누른 때부터 10분 뒤로. 다시 알림은 회차마다 한 번이라
-    이미 보냈거나(다시 울린 화면) 대답해서 취소됐으면 409 (화면에는 버튼이 없음)."""
+    이미 보냈거나(다시 울린 화면) 대답해서 취소됐으면 409 REPEAT_NOT_AVAILABLE (화면에는 버튼이 없음).
+    10분 뒤가 방해 금지 시간이면 409 QUIET_HOURS (앱이 "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요")."""
     r = _reminder_for(conn, user, reminder_ref)
     with conn.transaction():
         repeat = conn.execute(
@@ -114,6 +117,8 @@ def snooze(conn, user: User, reminder_ref: str, now: datetime) -> dict:
         if repeat is None:
             raise ApiError(409, "REPEAT_NOT_AVAILABLE", "다시 알림을 이미 보냈거나 대답하셨습니다")
         at = now + REPEAT_AFTER
+        if user.is_quiet(at.astimezone(user.tz).time()):
+            raise ApiError(409, "QUIET_HOURS", "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요")
         conn.execute("UPDATE reminders SET scheduled_at = %s WHERE id = %s", (at, repeat["id"]))
     return {"reminder_id": to_ref("r", r["id"]), "repeat_reminder_id": to_ref("r", repeat["id"]),
             "repeat_at": iso(at, user)}

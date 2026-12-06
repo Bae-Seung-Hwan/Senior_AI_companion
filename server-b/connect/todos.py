@@ -180,14 +180,30 @@ def iso(at: datetime | None, user: User) -> str | None:
 # ─── 명세 1: 등록 ────────────────────────────────
 
 
-def _created_response(todo: dict, user: User) -> dict:
+def _reminder_set(conn, todo: dict, at: datetime | None, user: User) -> bool:
+    """응답의 `reminder`: 다음 알림(`next_at`)이 실제로 예약됐는지.
+
+    오늘·내일 회차면 그 회차의 정한 시각(due) 줄이 있는지 봄 (보냈거나 취소된 줄도 셈: 재요청에도 처음 결과 그대로).
+    모레 이후 회차는 줄을 아직 만들지 않고 보내는 스레드가 날마다 채우므로 true. 시각을 모르면 false.
+    """
+    if at is None:
+        return False
+    created_day = todo["created_at"].astimezone(user.tz).date()
+    if at.astimezone(user.tz).date() >= created_day + timedelta(days=reminders.HORIZON_DAYS):
+        return True
+    return conn.execute(
+        "SELECT 1 FROM reminders WHERE todo_id = %s AND occurrence_date = %s AND kind = 'due' LIMIT 1",
+        (todo["id"], at.astimezone(user.tz).date()),
+    ).fetchone() is not None
+
+
+def _created_response(conn, todo: dict, user: User) -> dict:
     # 재요청에도 "처음 결과 그대로"가 되게 만든 시각을 기준으로 다음 알림을 셈.
     # 단 time_hint의 시각(아침 08:00 등)은 지금 설정을 씀: 그 사이 어르신이 아침 시각을 바꿨으면
     # 재요청의 next_at도 바뀐 시각 (알림도 바뀐 시각에 울리므로 그게 맞음, README에 적음)
     at = next_at(todo, user, todo["created_at"])
-    # reminder: 아직 알림 줄(reminders)을 만들지 않아서 항상 false. #47에서 알림 줄을 만들면 실제 값
-    # (A가 "알림 맞춰 드렸어요"라고 잘못 말하지 않게)
-    return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user), "reminder": False}
+    return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user),
+            "reminder": _reminder_set(conn, todo, at, user)}
 
 
 def _by_request_id(conn, request_id: str) -> dict | None:
@@ -196,11 +212,11 @@ def _by_request_id(conn, request_id: str) -> dict | None:
     return conn.execute(f"SELECT {_TODO_COLUMNS} FROM todos WHERE request_id = %s", (request_id,)).fetchone()
 
 
-def _same_request(existing: dict, user: User) -> tuple[int, dict]:
+def _same_request(conn, existing: dict, user: User) -> tuple[int, dict]:
     if existing["user_id"] != user.id:
         # 다른 사람에게 쓴 request_id면 그 사람의 할 일을 돌려주지 않음
         raise invalid("request_id가 이미 다른 요청에 쓰였습니다")
-    return 200, _created_response(existing, user)
+    return 200, _created_response(conn, existing, user)
 
 
 def _dup_id(conn, user: User, v: dict) -> int | None:
@@ -226,7 +242,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
     rid = require_uuid(body.get("request_id") if isinstance(body, dict) else None)
     existing = _by_request_id(conn, rid)
     if existing:
-        return _same_request(existing, user)
+        return _same_request(conn, existing, user)
 
     v = validate_new(body, user, now, manual=source_type == "manual")
     # 같은 할 일과 부딪쳤는데 그 사이 원래 할 일이 지워졌으면(그래서 찾지 못하면) 한 번 더 넣어 봄.
@@ -246,11 +262,14 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
                     """,
                     {**v, "user_id": user.id, "source_type": source_type, "request_id": rid, "now": now},
                 ).fetchone()
+                # 오늘·내일 회차의 정한 시각 알림 (#47). 할 일과 같이 커밋해서, 같은 request_id 재요청이 할 일만 보고
+                # 알림 줄은 못 본 채 reminder: false를 돌려주는 일이 없게
+                reminders.plan(conn, row, user, now)
             break
         except pg_errors.UniqueViolation as e:
             constraint = e.diag.constraint_name
             if constraint == "todos_request_id_key":  # 같은 request_id가 동시에 두 번 온 경우
-                return _same_request(_by_request_id(conn, rid), user)
+                return _same_request(conn, _by_request_id(conn, rid), user)
             if constraint != "todos_no_dup":
                 raise
             dup = _dup_id(conn, user, v)
@@ -258,8 +277,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
                 raise _duplicate(dup) from None
             if attempt == 2:
                 raise
-    reminders.plan(conn, row, user, now)  # 오늘·내일 회차의 정한 시각 알림 (#47)
-    return 201, _created_response(row, user)
+    return 201, _created_response(conn, row, user)
 
 
 # ─── 어르신 앱: 회차 목록·끝냄·되돌리기 ─────────────

@@ -155,7 +155,7 @@ def test_상세_없는_할_일(client, db):
 def test_손으로_추가(client, db):
     res = manual(client, kind="appointment", title=" 은행 ", time="10:30")
     assert ok(res, 201) == {"todo_id": res.json()["todo_id"], "title": "은행",
-                            "next_at": "2026-12-05T10:30:00+09:00", "reminder": False}  # 알림 줄은 #47에서
+                            "next_at": "2026-12-05T10:30:00+09:00", "reminder": True}  # 정한 시각 알림 줄 (#47)
     row = db.execute("SELECT source_type, original_text, conversation_id FROM todos").fetchone()
     assert row == ("manual", None, None)
     assert [t["title"] for t in ok(client.get("/senior/todos", params={"user_id": "u_123",
