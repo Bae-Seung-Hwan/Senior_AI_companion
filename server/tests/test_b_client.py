@@ -200,6 +200,18 @@ class ServerKeyTest(unittest.TestCase):
             result = AlertApi(self.b.url, sleep=self.slept.append).create({"request_id": "rid"})
         self.assertNotIn(result.status, PERMANENT_FAILURES)
 
+    def test_403은_키_문제가_아니라_거절로_다시_보내지_않음(self):
+        from companion.safety.b_client import PERMANENT_FAILURES, AlertApi
+        from companion.todos.b_client import REJECTED
+
+        self.b.responses.append((403, error("NOT_SENIOR")))
+        result = TodoApi(self.b.url, sleep=self.slept.append).register({"request_id": "rid"})
+        self.assertEqual((result.status, result.error_code, self.slept), (REJECTED, "NOT_SENIOR", []))
+
+        self.b.responses.append((403, error("NOT_SENIOR")))
+        result = AlertApi(self.b.url, sleep=self.slept.append).create({"request_id": "rid"})
+        self.assertIn(result.status, PERMANENT_FAILURES)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,8 +22,9 @@ from dataclasses import dataclass
 log = logging.getLogger(__name__)
 
 RETRY_DELAYS = (1, 3, 10)  # 공통 규칙
-# 서버 키가 없거나 틀림. 설정을 고치면 받으므로 요청이 틀린 것으로 보지 않는다
-AUTH_REJECTED = (401, 403)
+# 서버 키가 없거나 틀림. 설정을 고치면 받으므로 요청이 틀린 것으로 보지 않는다.
+# 403은 넣지 않는다: B는 403을 NOT_SENIOR(보호자 user_id 등)에 쓰고, 이건 다시 보내도 영영 안 되는 거절이다
+AUTH_REJECTED = (401,)
 # 4xx지만 잠깐의 거절 (시간 초과, 요청이 너무 많음, 서버 키 설정 문제). 버리지 않고 나중에 같은 request_id로
 # 다시 보낸다. 특히 긴급 알림이 키 설정 실수 하나로 영영 안 가는 일이 없게 한다
 RETRY_LATER = (*AUTH_REJECTED, 408, 429)
