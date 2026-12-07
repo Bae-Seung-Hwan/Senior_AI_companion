@@ -165,3 +165,37 @@ def test_사용자_시간대로_셈하고_그_오프셋으로_줌(client, db):
     res = post(client, body(date="2026-12-02", time="18:00"))
     assert res.json()["next_at"] == "2026-12-02T18:00:00-08:00"
     assert error(post(client, body(date="2026-12-02", time="16:00"))) == (400, "INVALID_DATE")
+
+
+@pytest.mark.parametrize("over", [
+    {"title": "치과\x00예약"},
+    {"original_text": "치과\x00예약"},
+    {"source": {"conversation_id": "c_\x00", "message_id": "m_1"}},
+])
+def test_글자에_NUL이_있으면_400(client, over):
+    # PostgreSQL text에 못 넣어서 500이 나면 A가 같은 실패를 세 번 다시 보냄 (#87 A 재리뷰)
+    assert error(post(client, body(**over))) == (400, "INVALID_REQUEST")
+
+
+@pytest.mark.parametrize("raw", ["[1, 2]", '"text"', "3"])
+def test_본문이_객체가_아니면_그렇게_말함(client, raw):
+    res = client.post("/todos", content=raw, headers={**AUTH, "Content-Type": "application/json"})
+    assert res.status_code == 400
+    assert res.json()["error"]["message"] == "요청 본문은 JSON 객체여야 합니다"
+
+
+def test_같은_할_일이_그_사이_지워지면_다시_넣어_봄(client, db, monkeypatch):
+    # 부딪친 뒤 찾을 때 원래 할 일이 지워진 경우: existing_todo_id: null인 409 대신 다시 넣어서 201
+    from connect import todos
+
+    first = post(client, body()).json()["todo_id"]
+    real = todos._dup_id
+
+    def gone_once(conn, user, v):
+        db.execute("UPDATE todos SET deleted_at = now() WHERE id = %s", (int(first[2:]),))
+        monkeypatch.setattr(todos, "_dup_id", real)  # 다음부터는 진짜로 찾음 (None을 돌려줌)
+
+    monkeypatch.setattr(todos, "_dup_id", gone_once)
+    res = post(client, body())
+    assert res.status_code == 201
+    assert res.json()["todo_id"] != first

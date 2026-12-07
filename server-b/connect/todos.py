@@ -169,7 +169,9 @@ def iso(at: datetime | None, user: User) -> str | None:
 
 
 def _created_response(todo: dict, user: User) -> dict:
-    # 재요청에도 "처음 결과 그대로"가 되게 만든 시각을 기준으로 다음 알림을 셈
+    # 재요청에도 "처음 결과 그대로"가 되게 만든 시각을 기준으로 다음 알림을 셈.
+    # 단 time_hint의 시각(아침 08:00 등)은 지금 설정을 씀: 그 사이 어르신이 아침 시각을 바꿨으면
+    # 재요청의 next_at도 바뀐 시각 (알림도 바뀐 시각에 울리므로 그게 맞음, README에 적음)
     at = next_at(todo, user, todo["created_at"])
     # reminder: 아직 알림 줄(reminders)을 만들지 않아서 항상 false. #47에서 알림 줄을 만들면 실제 값
     # (A가 "알림 맞춰 드렸어요"라고 잘못 말하지 않게)
@@ -189,6 +191,19 @@ def _same_request(existing: dict, user: User) -> tuple[int, dict]:
     return 200, _created_response(existing, user)
 
 
+def _dup_id(conn, user: User, v: dict) -> int | None:
+    """todos_no_dup에 걸린 같은 할 일 (지운 것 빼고). 그 사이 지워졌으면 None"""
+    row = conn.execute(
+        """
+        SELECT id FROM todos
+         WHERE user_id = %s AND date = %s AND time IS NOT DISTINCT FROM %s
+           AND time_hint IS NOT DISTINCT FROM %s AND title = %s AND deleted_at IS NULL
+        """,
+        (user.id, v["date"], v["time"], v["time_hint"], v["title"]),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def create(conn, user: User, body, now: datetime, source_type: str = "voice") -> tuple[int, dict]:
     """(HTTP 상태, 응답). 같은 request_id면 (200, 처음 결과), 같은 할 일이 있으면 409 DUPLICATE_TODO."""
     rid = require_uuid(body.get("request_id") if isinstance(body, dict) else None)
@@ -197,35 +212,36 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
         return _same_request(existing, user)
 
     v = validate_new(body, user, now)
-    try:
-        with conn.transaction():
-            row = conn.execute(
-                f"""
-                INSERT INTO todos (user_id, kind, title, date, time, time_hint, repeat_freq, repeat_weekdays,
-                                   source_type, original_text, conversation_id, message_id, request_id, created_at)
-                VALUES (%(user_id)s, %(kind)s, %(title)s, %(date)s, %(time)s, %(time_hint)s, %(repeat_freq)s,
-                        %(repeat_weekdays)s, %(source_type)s, %(original_text)s, %(conversation_id)s, %(message_id)s,
-                        %(request_id)s, %(now)s)
-                RETURNING {_TODO_COLUMNS}
-                """,
-                {**v, "user_id": user.id, "source_type": source_type, "request_id": rid, "now": now},
-            ).fetchone()
-    except pg_errors.UniqueViolation as e:
-        constraint = e.diag.constraint_name
-        if constraint == "todos_no_dup":
-            dup = conn.execute(
-                """
-                SELECT id FROM todos
-                 WHERE user_id = %s AND date = %s AND time IS NOT DISTINCT FROM %s
-                   AND time_hint IS NOT DISTINCT FROM %s AND title = %s AND deleted_at IS NULL
-                """,
-                (user.id, v["date"], v["time"], v["time_hint"], v["title"]),
-            ).fetchone()
-            raise ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다",
-                           existing_todo_id=to_ref("t", dup["id"]) if dup else None) from None
-        if constraint == "todos_request_id_key":  # 같은 request_id가 동시에 두 번 온 경우
-            return _same_request(_by_request_id(conn, rid), user)
-        raise
+    # 같은 할 일과 부딪쳤는데 그 사이 원래 할 일이 지워졌으면(그래서 찾지 못하면) 한 번 더 넣어 봄.
+    # 409에 existing_todo_id: null을 주면 A가 없는 할 일을 "이미 등록돼 있어요"라고 말함 (#87 A 재리뷰)
+    for attempt in range(3):
+        try:
+            with conn.transaction():
+                row = conn.execute(
+                    f"""
+                    INSERT INTO todos (user_id, kind, title, date, time, time_hint, repeat_freq, repeat_weekdays,
+                                       source_type, original_text, conversation_id, message_id, request_id,
+                                       created_at)
+                    VALUES (%(user_id)s, %(kind)s, %(title)s, %(date)s, %(time)s, %(time_hint)s, %(repeat_freq)s,
+                            %(repeat_weekdays)s, %(source_type)s, %(original_text)s, %(conversation_id)s,
+                            %(message_id)s, %(request_id)s, %(now)s)
+                    RETURNING {_TODO_COLUMNS}
+                    """,
+                    {**v, "user_id": user.id, "source_type": source_type, "request_id": rid, "now": now},
+                ).fetchone()
+            break
+        except pg_errors.UniqueViolation as e:
+            constraint = e.diag.constraint_name
+            if constraint == "todos_request_id_key":  # 같은 request_id가 동시에 두 번 온 경우
+                return _same_request(_by_request_id(conn, rid), user)
+            if constraint != "todos_no_dup":
+                raise
+            dup = _dup_id(conn, user, v)
+            if dup is not None:
+                raise ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다",
+                               existing_todo_id=to_ref("t", dup)) from None
+            if attempt == 2:
+                raise
     # TODO(#47): 알림 줄(reminders) 예약은 알림 작업을 만들 때
     return 201, _created_response(row, user)
 

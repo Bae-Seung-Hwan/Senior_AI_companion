@@ -72,10 +72,28 @@ def app_user_ref(user_id: str | None, settings: Settings) -> str | None:
 
 
 async def json_body(request: Request):
+    """요청 본문. 모든 API가 JSON 객체를 받으므로 배열·숫자 등은 여기서 400 (#87 A 재리뷰: 그대로 두면
+    "user_id가 필요합니다"처럼 엉뚱한 말이 나옴). 글자에 NUL(\x00)이 있으면 PostgreSQL text에 못 넣어 500이
+    나므로 여기서 400 (A는 5xx를 다시 보내서 같은 실패를 세 번 되풀이함)."""
     try:
-        return await request.json()
+        body = await request.json()
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise invalid("JSON 형식이 아닙니다") from None
+    if not isinstance(body, dict):
+        raise invalid("요청 본문은 JSON 객체여야 합니다")
+    if _has_nul(body):
+        raise invalid("글자에 쓸 수 없는 문자(NUL)가 있습니다")
+    return body
+
+
+def _has_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_nul(v) for v in value)
+    return False
 
 
 Body = Annotated[Any, Depends(json_body)]
@@ -98,7 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/todos", dependencies=[Depends(require_server_key)])
     def create_todo(body: Body, conn: Db, now: Now):
-        user = require_senior(load_user(conn, body.get("user_id") if isinstance(body, dict) else None))
+        user = require_senior(load_user(conn, body.get("user_id")))
         status, resp = todos.create(conn, user, body, now)
         return JSONResponse(resp, status_code=status)
 
@@ -113,7 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/senior/todos/{todo_id}/completions")
     def complete_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        user = senior(conn, body.get("user_id"), settings)
         status, resp = todos.complete(conn, user, todo_id, body, now)
         return JSONResponse(resp, status_code=status)
 
