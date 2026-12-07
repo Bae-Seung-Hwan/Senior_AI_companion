@@ -435,7 +435,7 @@ A와 B가 같은 규칙을 따로 만들면 언젠가 어긋나므로, **표 하
 | `GET /senior/todos?date=YYYY-MM-DD` | T1 | 그날의 **회차 목록**: 반복 할 일을 그날 회차로 펼치고, `time_hint`를 그 사용자의 기본 시각으로 바꾼 값, 끝냈는지(`todo_completions`), 시각 미정 여부. 할 일 칸 이름은 명세 1과 같게 (`time`, `time_hint`, `repeat: { freq, weekdays }`). DB 칸 이름(`repeat_freq`, `repeat_weekdays`)은 응답에 쓰지 않음 |
 | `GET /senior/todos/{id}` | T2 | 상세 + `original_text`(본인에게만) + 다음 알림 + 이번 주 완료 기록 |
 | `POST /senior/todos` | T3 | 손으로 추가 (`source_type: "manual"`). 검사는 명세 1과 같음 (`MISSING_TITLE`, `INVALID_DATE`, `409 DUPLICATE_TODO` + `existing_todo_id`) |
-| `PATCH /senior/todos/{id}` | T3 | 고치기. 날짜·시각·반복이 바뀌면 안 보낸 알림을 취소 (다시 예약은 #47 알림 작업). 반복의 주기·요일을 바꾸면 오늘 이후 회차만 (시작일을 오늘로) |
+| `PATCH /senior/todos/{id}` | T3 | 고치기. 날짜·시각·반복이 바뀌면 안 보낸 알림을 취소 (다시 예약은 #47 알림 작업). 반복의 주기·요일을 바꾸면 오늘 이후 회차만 (시작일을 오늘로). 이미 끝난 반복의 일정을 바꾸면 `409 REPEAT_ENDED` |
 | `DELETE /senior/todos/{id}` | T4 | `deleted_at` 채움, 안 보낸 알림 취소 |
 | `POST /senior/todos/{id}/completions` | T1, T6 | `{ occurrence_date, source: "tap" \| "reminder_button" }`. 같은 회차를 두 번 눌러도 한 줄 (DB UNIQUE) |
 | `DELETE /senior/todos/{id}/completions/{occurrence_date}` | T2 | 되돌리기 (오늘 회차만) |
