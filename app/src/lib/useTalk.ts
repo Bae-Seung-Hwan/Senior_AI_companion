@@ -1,0 +1,198 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo } from 'react-native';
+
+import { type CallAction, sendTurn } from '@/api/companion';
+import { ApiError } from '@/api/http';
+import { openDialer } from '@/lib/call';
+import {
+  callNumber,
+  DIDNT_HEAR,
+  GUARDIAN_NO_NUMBER,
+  LISTEN_FAILED,
+  MIC_DENIED,
+  newMessageId,
+  NO_RECOGNIZER,
+  NOT_UNDERSTOOD,
+  SEND_FAILED,
+  SPEECH_RATE,
+} from '@/lib/talk';
+import { type Listening, listen } from '@/voice/recognizer';
+import { speak, stopSpeaking } from '@/voice/speaker';
+
+/** 지금 하는 일. 화면의 큰 버튼과 안내 글자가 이것으로 바뀜 */
+export type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+export type Turn = { id: number; who: 'senior' | 'ai'; text: string };
+
+type Unsent = { text: string; messageId: string };
+
+/**
+ * 대화 화면(#19) 한 차례: 말하기 → 기기 STT → A `POST /conversation/turns` → 답을 기기 TTS로 읽기.
+ *
+ * - 듣는 중에 "다 말했어요"를 누르면 들은 데까지로 끝냄. 말이 멈추면 기기가 알아서 끝냄
+ * - 읽는 중에 말하기를 누르면 읽기를 멈추고 바로 들음 (어르신이 끝까지 기다리지 않아도 되게)
+ * - A에 못 보내면 그 말을 들고 있다가 "다시 보내기"로 **같은 message_id**로 보냄 (A가 두 번 처리하지 않음)
+ * - A가 전화를 걸어 달라고 하면(action) 답을 다 읽은 뒤 전화 앱을 엶. 번호가 이미 눌린 채로 열려서
+ *   통화 버튼은 어르신이 누름. 전화 버튼은 다음 말을 할 때까지 남겨 둠 (다시 걸 수 있게)
+ */
+export function useTalk(userId: string) {
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [partial, setPartial] = useState('');
+  /** A가 아니라 앱이 한 말 (못 들음, 못 보냄 등). 화면에서 대화와 따로 보여 줌 */
+  const [notice, setNotice] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState<Unsent | null>(null);
+  const [call, setCall] = useState<CallAction | null>(null);
+
+  const alive = useRef(true);
+  const listening = useRef<Listening | null>(null);
+  const nextId = useRef(1);
+  /** 어르신이 새로 누를 때마다 1씩. 늦게 끝난 앞 읽기가 지금 상태(듣는 중 등)를 덮지 않게 */
+  const press = useRef(0);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      // 화면을 떠나면 듣기·읽기를 멈춤 (다른 화면에서 말소리가 계속 나지 않게)
+      alive.current = false;
+      listening.current?.cancel();
+      stopSpeaking();
+    };
+  }, []);
+
+  const addTurn = useCallback((who: Turn['who'], text: string) => {
+    const id = nextId.current++;
+    setTurns((ts) => [...ts, { id, who, text }]);
+  }, []);
+
+  /**
+   * 소리로 읽음. 읽는 동안 phase는 speaking.
+   * 끝까지 읽었으면 true. 그사이 어르신이 말하기 등을 눌렀으면 false (상태를 건드리지 않음)
+   */
+  const say = useCallback(async (text: string) => {
+    const mine = press.current;
+    if (!alive.current) return false;
+    setPhase('speaking');
+    AccessibilityInfo.announceForAccessibility(text);
+    await speak(text, SPEECH_RATE);
+    const current = alive.current && press.current === mine;
+    if (current) setPhase('idle');
+    return current;
+  }, []);
+
+  const tell = useCallback(
+    async (text: string) => {
+      setNotice(text);
+      await say(text);
+    },
+    [say],
+  );
+
+  const placeCall = useCallback(async (action: CallAction) => {
+    const number = callNumber(action);
+    if (!number) {
+      setNotice(GUARDIAN_NO_NUMBER);
+      return;
+    }
+    const problem = await openDialer(number);
+    if (problem && alive.current) setNotice(problem);
+  }, []);
+
+  const send = useCallback(
+    async ({ text, messageId }: Unsent) => {
+      setPhase('thinking');
+      setUnsent(null);
+      let answer;
+      try {
+        answer = await sendTurn(userId, text, messageId);
+      } catch (e) {
+        if (!alive.current) return;
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+          await tell(NOT_UNDERSTOOD);
+        } else {
+          // 시간 초과·연결 실패·5xx: A가 처리했을 수도 있어서 같은 message_id로만 다시 보냄
+          setUnsent({ text, messageId });
+          await tell(SEND_FAILED);
+        }
+        return;
+      }
+      if (!alive.current) return;
+      addTurn('ai', answer.reply);
+      setCall(answer.action);
+      const heardAll = await say(answer.reply);
+      // 119·109는 다 읽은 뒤 바로 전화 앱을 엶 (읽는 중에 말하기를 누르셨으면 열지 않고 버튼만). 보호자는 번호가 없어서 버튼으로 안내만
+      if (heardAll && answer.action && answer.action !== 'call_guardian') await placeCall(answer.action);
+    },
+    [userId, addTurn, say, tell, placeCall],
+  );
+
+  /** 큰 버튼 "말하기" */
+  const startListening = useCallback(async () => {
+    if (phase === 'listening' || phase === 'thinking') return;
+    press.current++;
+    stopSpeaking();
+    setNotice(null);
+    setUnsent(null);
+    setCall(null);
+    setPartial('');
+    setPhase('listening');
+    const l = listen({ onPartial: (t) => alive.current && setPartial(t) });
+    listening.current = l;
+    const heard = await l.result;
+    listening.current = null;
+    if (!alive.current) return;
+    setPartial('');
+    switch (heard.kind) {
+      case 'text':
+        addTurn('senior', heard.text);
+        await send({ text: heard.text, messageId: newMessageId() });
+        return;
+      case 'silence':
+        return tell(DIDNT_HEAR);
+      case 'denied':
+        return tell(MIC_DENIED);
+      case 'unavailable':
+        return tell(NO_RECOGNIZER);
+      case 'failed':
+        return tell(LISTEN_FAILED);
+      case 'cancelled':
+        setPhase('idle');
+        return;
+    }
+  }, [phase, addTurn, send, tell]);
+
+  /** "다 말했어요" */
+  const stopListening = useCallback(() => listening.current?.stop(), []);
+
+  /** "다시 듣기": 마지막 AI 답을 다시 읽음 */
+  const lastReply = [...turns].reverse().find((t) => t.who === 'ai')?.text ?? null;
+  const replay = useCallback(async () => {
+    if (phase !== 'idle' || !lastReply) return;
+    press.current++;
+    await say(lastReply);
+  }, [phase, lastReply, say]);
+
+  /** "다시 보내기" */
+  const resend = useCallback(async () => {
+    if (!unsent || phase === 'listening' || phase === 'thinking') return;
+    press.current++;
+    stopSpeaking();
+    setNotice(null);
+    await send(unsent);
+  }, [unsent, phase, send]);
+
+  return {
+    phase,
+    turns,
+    partial,
+    notice,
+    canResend: unsent !== null,
+    canReplay: lastReply !== null,
+    call,
+    startListening,
+    stopListening,
+    replay,
+    resend,
+    placeCall,
+  };
+}

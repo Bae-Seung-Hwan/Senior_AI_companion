@@ -49,6 +49,7 @@ from pathlib import Path
 import anyio.to_thread
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -185,11 +186,14 @@ def _validation_error(errors) -> JSONResponse:
     return _invalid("요청 형식이 다릅니다")
 
 
-def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False) -> FastAPI:
+def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False,
+               cors_origins: tuple[str, ...] = ()) -> FastAPI:
     """sessions로 답하는 앱.
 
     flush_every: None이면 다시 보내기 스레드를 켜지 않는다 (테스트).
     docs: /docs·/openapi.json을 켤지. 인증(#39) 전에는 배포한 서버에서 API 목록이 누구에게나 보여서 기본은 끔.
+    cors_origins: 브라우저에서 부를 수 있는 출처 (개발용. 앱을 `npm run web`으로 띄울 때 "http://localhost:8081").
+        폰 앱은 CORS를 보지 않아서 배포 서버에는 필요 없다. 기본은 없음
     """
 
     @asynccontextmanager
@@ -206,6 +210,11 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
 
     app = FastAPI(title="A 대화 API", version="1", lifespan=lifespan,
                   docs_url="/docs" if docs else None, redoc_url=None, openapi_url="/openapi.json" if docs else None)
+
+    if cors_origins:
+        # 미들웨어는 나중에 넣은 것이 바깥이라, 아래 limit_body보다 먼저 OPTIONS(사전 요청)에 답함
+        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST"],
+                           allow_headers=["Content-Type"])
 
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
@@ -300,6 +309,9 @@ def main():
     ap.add_argument("--docs", action=argparse.BooleanOptionalAction, default=_env("COMPANION_DOCS", "") == "1",
                     help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1, --no-docs로 끔). "
                          "인증(#39) 전에는 배포 서버에서 끔")
+    ap.add_argument("--cors-origin", action="append", default=[o for o in _env("COMPANION_CORS_ORIGINS", "").split(",") if o],
+                    help="브라우저에서 부를 수 있는 출처. 앱을 웹으로 띄울 때 http://localhost:8081 (개발용, 여러 번 줄 수 있음, "
+                         "환경 변수 COMPANION_CORS_ORIGINS는 쉼표로)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
@@ -316,7 +328,7 @@ def main():
     docs = ", 문서 /docs" if args.docs else ""
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns{docs} (끝내려면 Ctrl+C)")
     # access_log: 경로만 남김 (본문은 남기지 않음)
-    uvicorn.run(create_app(sessions, docs=args.docs), host=args.host, port=args.port, log_level="info")
+    uvicorn.run(create_app(sessions, docs=args.docs, cors_origins=tuple(args.cors_origin)), host=args.host, port=args.port, log_level="info")
 
 
 if __name__ == "__main__":

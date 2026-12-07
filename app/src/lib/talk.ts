@@ -1,0 +1,48 @@
+import type { CallAction } from '@/api/companion';
+
+/**
+ * 대화 화면(#19)에서 앱이 직접 하는 말. A가 답하지 못할 때만 씁니다 (평소 말은 모두 A의 `reply`).
+ * 화면에 보이는 글자와 소리로 읽는 말이 같습니다.
+ */
+
+/** 조용했거나 못 알아들음 (#20 "실패·무음 처리") */
+export const DIDNT_HEAR = '잘 못 들었어요. 다시 말씀해 주세요.';
+/** 녹음 오류·네트워크 등 */
+export const LISTEN_FAILED = '지금은 말씀을 듣지 못했어요. 말하기를 다시 눌러 주세요.';
+export const MIC_DENIED = '마이크를 쓸 수 없어요. 휴대폰 설정에서 이 앱의 마이크와 음성 인식을 켜 주세요.';
+export const NO_RECOGNIZER = '이 휴대폰에서는 말로 이야기하기를 쓸 수 없어요.';
+/** A에 못 보냄. 같은 message_id로 다시 보내면 A가 두 번 처리하지 않음 */
+export const SEND_FAILED = '지금은 대답을 드리지 못했어요. 다시 보내기를 눌러 주세요.';
+/** A가 400 (너무 긴 말 등). 같은 말을 다시 보내도 같아서 다시 말씀해 달라고 */
+export const NOT_UNDERSTOOD = '제가 잘 못 알아들었어요. 다시 말씀해 주세요.';
+export const GUARDIAN_NO_NUMBER = '보호자분 번호를 아직 몰라요. 휴대폰 연락처에서 전화해 주세요.';
+
+/**
+ * 말하기 속도. 1.0이 기기 보통 속도라 어르신께는 조금 천천히 (#20 "느린 속도 기본값").
+ * TODO: 어르신 설정 `preferences.tts_speed`(명세 7, 기본 1.0)를 받으면 여기에 곱함
+ */
+export const SPEECH_RATE = 0.85;
+
+/** 전화 버튼 글자 */
+export const CALL_LABEL: Record<CallAction, string> = {
+  call_119: '119에 전화하기',
+  call_109: '109에 전화하기',
+  call_guardian: '보호자분께 전화하기',
+};
+
+/**
+ * 걸 번호. 보호자 번호는 아직 어르신 앱이 받을 곳이 없어서 null (명세 7 `guardians`에 번호 없음).
+ * null이면 전화 앱을 열지 않고 GUARDIAN_NO_NUMBER를 보여 드립니다
+ */
+export function callNumber(action: CallAction): string | null {
+  if (action === 'call_119') return '119';
+  if (action === 'call_109') return '109';
+  return null;
+}
+
+/** A `message_id` 규칙: 영문·숫자·_·- 64자까지 (api_server.py) */
+export function newMessageId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c?.randomUUID) return `m_${c.randomUUID()}`;
+  return `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}

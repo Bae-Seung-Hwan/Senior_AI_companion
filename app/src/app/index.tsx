@@ -13,6 +13,7 @@ export default function RolePicker() {
       <Txt variant="title">누가 쓰시나요?</Txt>
       <Txt variant="secondary">시연용 화면입니다. 로그인이 생기면 없어집니다.</Txt>
       <BigButton label="어르신" hint="오늘 할 일 화면으로 갑니다" onPress={() => router.push('/senior')} />
+      <BigButton label="어르신 · 말벗과 이야기" hint="말로 이야기하는 화면으로 갑니다" onPress={() => router.push('/senior/talk')} />
       <BigButton label="보호자" hint="보호자 홈 화면으로 갑니다" onPress={() => router.push('/guardian')} />
     </Screen>
   );
