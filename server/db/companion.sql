@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS companion.usage_queue (
 CREATE INDEX IF NOT EXISTS usage_queue_user ON companion.usage_queue (user_id, queued_at);
 
 -- B에 아직 다 보내지 못한 긴급 알림(명세 4-1)과 어르신 선택(4-2). 다 보내면 지운다.
--- owner: 넣은 서버 프로세스 (켤 때마다 새 값). 다른 값이면 꺼진 서버가 남긴 것이라 새 서버가 넘겨받아 보낸다.
+-- owner: 이 줄을 맡은 서버 프로세스 (켤 때마다 새 값). 맡은 서버가 꺼지면 다른 서버가 넘겨받아 보낸다
+--        (켤 때, 또는 2분 동안 아무도 고치지 않았을 때. companion/safety/outbox.py).
+-- version: 고칠 때마다 1씩. 넘겨받은 서버가 읽은 뒤 옛 서버가 4-2를 더했으면 지우지 않으려고
 -- [민감] post_body의 evidence에 어르신이 한 말이 들어 있다
 CREATE TABLE IF NOT EXISTS companion.alert_outbox (
     request_id    text        PRIMARY KEY,                 -- 4-1의 request_id
@@ -49,6 +51,7 @@ CREATE TABLE IF NOT EXISTS companion.alert_outbox (
     post_gave_up  boolean     NOT NULL DEFAULT false,      -- 다시 보내도 같은 4xx라 그만둠
     response_body jsonb,                                   -- 4-2 (어르신이 고른 것)
     response_sent boolean     NOT NULL DEFAULT false,
+    version       integer     NOT NULL DEFAULT 0,
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now()
 );

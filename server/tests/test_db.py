@@ -20,7 +20,7 @@ from companion.safety.b_client import REJECTED, UNAVAILABLE, AlertResult
 from companion.safety.outbox import AlertOutbox, PendingAlert, RecoveredAlerts
 from companion.usage import b_client as usage
 from companion.usage.b_client import RECORDED, USER_NOT_FOUND, UsageResult
-from companion.usage.queue import DbRecordQueue
+from companion.usage.queue import DbRecordQueue, PendingRecords
 
 from tests.test_safety import SCAM, FakeAlertApi, conversation, verdict
 from tests.test_usage import FakeUsageApi
@@ -165,12 +165,28 @@ class ConversationLogTest(DbTestCase):
                                                    text="안녕", at=NOW)
         self.assertEqual(DbConversationLog("u_123", self.db).turns("c_1"), [(SENIOR, "안녕")])
 
-    def test_DB가_멈춰도_대화는_계속(self):
+    def test_DB가_멈춰도_대화는_계속되고_살아나면_순서대로_넣음(self):
         log = DbConversationLog("u_123", BrokenDb())
         with self.assertLogs("companion.chat.store", "WARNING"):
             log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)
+            log.record(conversation_id="c_1", started_at=NOW, speaker=AI, text="안녕하세요", at=NOW)
+            # 멈춘 동안에도 이번 대화의 맥락에는 들어감
+            self.assertEqual(log.turns("c_1"), [(SENIOR, "안녕"), (AI, "안녕하세요")])
+            self.assertEqual(log.flush(), 2)
+        log.db = self.db  # DB가 살아남
+        log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="밥 먹었어", at=NOW)  # 밀린 것과 같이
+        self.assertEqual(log.flush(), 0)
+        self.assertEqual(DbConversationLog("u_123", self.db).turns("c_1"),
+                         [(SENIOR, "안녕"), (AI, "안녕하세요"), (SENIOR, "밥 먹었어")])
+
+    def test_DB가_멈춘_동안_세션의_30초_주기가_넣음(self):
+        log = DbConversationLog("u_123", BrokenDb())
         with self.assertLogs("companion.chat.store", "WARNING"):
-            self.assertEqual(log.turns("c_1"), [])
+            log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)
+        log.db = self.db
+        self.assertEqual(log.flush(), 0)
+        self.assertEqual(log.pending, [])
+        self.assertEqual(DbConversationLog("u_123", self.db).turns("c_1"), [(SENIOR, "안녕")])
 
 
 def body(n):
@@ -179,8 +195,14 @@ def body(n):
 
 
 class RecordQueueTest(DbTestCase):
-    def queue(self, db=None, now=NOW):
-        return DbRecordQueue(db or self.db, "u_123", clock=lambda: now)
+    def queue(self, user_id="u_123", db=None, now=NOW):
+        return DbRecordQueue(db or self.db, user_id, clock=lambda: now)
+
+    def sender(self, api, now=NOW):
+        return PendingRecords(self.db, api, clock=lambda: now)
+
+    def queued(self):
+        return [r["request_id"] for r in self.rows("SELECT request_id FROM companion.usage_queue ORDER BY queued_at")]
 
     def test_같은_request_id는_한_번만(self):
         q = self.queue()
@@ -188,45 +210,102 @@ class RecordQueueTest(DbTestCase):
         q.add(body(1))
         self.assertEqual(len(q), 1)
 
-    def test_다시_켜도_남고_보내면_지움(self):
+    def test_다시_켜면_어르신이_말하지_않아도_보내고_지움(self):
+        # 재배포 전에 쌓인 6-2: 어르신 세션은 다시 말해야 생기므로, 서버 전체에서 보냄 (#98 B 리뷰)
         self.queue().add(body(1))
-        self.queue().add(body(2))
-        api = FakeUsageApi(record=[UsageResult(RECORDED), UsageResult(usage.UNAVAILABLE)])
-        self.assertEqual(self.queue().flush(api), 1)  # 서버를 다시 켠 뒤
-        self.assertEqual([b["request_id"] for b, _ in api.recorded], ["r-1", "r-2"])
-        self.assertEqual([r["request_id"] for r in self.rows("SELECT request_id FROM companion.usage_queue")],
-                         ["r-2"])
+        self.queue("u_456").add({**body(2), "user_id": "u_456"})
+        self.queue().add(body(3))
+        api = FakeUsageApi(record=[UsageResult(RECORDED), UsageResult(RECORDED), UsageResult(usage.UNAVAILABLE)])
+        self.assertEqual(self.sender(api).flush(), 1)  # 서버를 다시 켠 뒤, 세션 없이
+        self.assertEqual([b["request_id"] for b, _ in api.recorded], ["r-1", "r-2", "r-3"])
+        self.assertEqual(self.queued(), ["r-3"])
 
     def test_거절은_다시_보내지_않음(self):
         self.queue().add(body(1))
-        self.assertEqual(self.queue().flush(FakeUsageApi(record=[UsageResult(USER_NOT_FOUND)])), 0)
-        self.assertEqual(len(self.queue()), 0)
+        self.assertEqual(self.sender(FakeUsageApi(record=[UsageResult(USER_NOT_FOUND)])).flush(), 0)
+        self.assertEqual(self.queued(), [])
 
     def test_24시간이_지나면_버림(self):
         self.queue().add(body(1))
         api = FakeUsageApi()
-        self.assertEqual(self.queue(now=NOW + dt.timedelta(hours=25)).flush(api), 0)
+        self.assertEqual(self.sender(api, now=NOW + dt.timedelta(hours=25)).flush(), 0)
         self.assertEqual(api.recorded, [])
-        self.assertEqual(len(self.queue()), 0)
+        self.assertEqual(self.queued(), [])
 
-    def test_다른_어르신의_큐는_보내지_않음(self):
-        DbRecordQueue(self.db, "u_456", clock=lambda: NOW).add({**body(9), "user_id": "u_456"})
+    def test_세션_flush는_DB에_든_것을_보내지_않음(self):
+        # DB에 든 것은 PendingRecords가 맡음 (두 곳에서 보내지 않게)
+        self.queue().add(body(1))
         api = FakeUsageApi()
         self.assertEqual(self.queue().flush(api), 0)
         self.assertEqual(api.recorded, [])
+        self.assertEqual(self.queued(), ["r-1"])
 
-    def test_DB가_멈추면_메모리에_두었다가_보냄(self):
+    def test_DB가_멈추면_메모리에_두었다가_DB로_옮김(self):
         q = self.queue(db=BrokenDb())
         with self.assertLogs("companion.usage.queue", "WARNING"):
             q.add(body(1))
-        api = FakeUsageApi(record=[UsageResult(usage.UNAVAILABLE)])
-        with self.assertLogs("companion.usage.queue", "WARNING"):
-            self.assertEqual(q.flush(api), 1)
-        q.db = self.db  # DB가 살아남 → 먼저 DB로 옮기고 보냄
-        self.assertEqual(q.flush(FakeUsageApi()), 0)
-        self.assertEqual(q.unsaved, [])
-        self.assertEqual(len(q), 0)
+            # DB가 아직 멈췄으면 메모리에서 바로 보냄 (B도 못 받으면 남김)
+            self.assertEqual(q.flush(FakeUsageApi(record=[UsageResult(usage.UNAVAILABLE)])), 1)
+        q.db = self.db  # DB가 살아남 → DB로 옮기고, 보내는 것은 PendingRecords
+        api = FakeUsageApi()
+        self.assertEqual(q.flush(api), 0)
+        self.assertEqual(api.recorded, [])
+        self.assertEqual(self.queued(), ["r-1"])
 
+    def test_DB도_B도_멈추면_메모리에서_보냄(self):
+        q = self.queue(db=BrokenDb())
+        with self.assertLogs("companion.usage.queue", "WARNING"):
+            q.add(body(1))
+            api = FakeUsageApi()
+            self.assertEqual(q.flush(api), 0)
+        self.assertEqual([b["request_id"] for b, _ in api.recorded], ["r-1"])
+
+
+class CircuitBreakerTest(unittest.TestCase):
+    """DB가 멈추면 한 번만 기다리고, 그 뒤로는 기다리지 않는다 (#98 B 리뷰: 한 마디에 6~12초 늦던 것)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from companion.db import Db
+
+        cls.now = [0.0]
+        cls.dead = Db("postgresql://postgres:postgres@127.0.0.1:1/none", min_size=0, max_size=1,
+                      clock=lambda: cls.now[0])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dead.close()
+
+    def test_멈춘_DB는_한_번만_기다리고_대화는_빠름(self):
+        import time
+
+        from companion.db import COOLDOWN, DbUnavailable
+
+        log = DbConversationLog("u_123", self.dead)
+        start = time.monotonic()
+        with self.assertLogs("companion.chat.store", "WARNING"):
+            # 한 마디: 기록(어르신) → 맥락 두 번 → 기록(AI). 예전에는 4 × 3초
+            log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="넘어졌어", at=NOW)
+            log.turns("c_1")
+            log.earlier_today("c_1", NOW.date())
+            log.record(conversation_id="c_1", started_at=NOW, speaker=AI, text="괜찮으세요?", at=NOW)
+        self.assertLess(time.monotonic() - start, 4.5)  # 처음 한 번만 (연결 빌리기 3초)
+        start = time.monotonic()
+        with self.assertRaises(DbUnavailable), self.dead.connection():
+            pass
+        self.assertLess(time.monotonic() - start, 0.1)  # 멈춘 동안은 바로
+        self.now[0] += COOLDOWN + 1  # 쉬는 시간이 지나면 다시 붙어 봄
+        self.assertFalse(self.dead.down)
+
+
+@unittest.skipUnless(URL, "TEST_DATABASE_URL이 없어서 DB 테스트를 건너뜀")
+class CircuitBreakerQueryErrorTest(DbTestCase):
+    def test_쿼리_오류는_DB가_멈춘_것으로_보지_않음(self):
+        import psycopg
+
+        with self.assertRaises(psycopg.errors.UndefinedTable), self.db.connection() as conn:
+            conn.execute("SELECT * FROM companion.nothing")
+        self.assertFalse(self.db.down)
 
 class AlertOutboxTest(DbTestCase):
     def outbox_rows(self):
@@ -283,6 +362,43 @@ class AlertOutboxTest(DbTestCase):
         c.handle(SCAM)
         self.assertEqual(len(self.outbox_rows()), 1)
         self.assertEqual(c.flush(), 0)  # 30초 주기에 B가 살아남
+        self.assertEqual(self.outbox_rows(), [])
+
+    def test_넘겨받은_뒤_옛_서버에서_생긴_4_2도_보냄(self):
+        # #98 B 리뷰 경우 2: 옛 서버는 4-1을 못 보냄 → 새 서버가 켜지며 넘겨받음 → 옛 서버에서 어르신이 대답(4-2)
+        old = self.flow(FakeAlertApi(create=[AlertResult(UNAVAILABLE)]), AlertOutbox(self.db, owner="old"))
+        old.handle(SCAM)
+        api = FakeAlertApi()
+        new = RecoveredAlerts(AlertOutbox(self.db, owner="new"), api, clock=lambda: NOW)
+        self.assertEqual(new.adopt(), 1)
+        old.handle("알았어, 딸한테 물어볼게")  # 4-1이 아직이라 4-2는 줄에만 더해 둠
+        [row] = self.outbox_rows()
+        self.assertEqual((row["owner"], row["response_body"]["request_id"]), ("new", "rid-2"))  # 주인은 그대로
+
+        self.assertEqual(new.flush(), 0)  # B가 살아남
+        self.assertEqual([b["request_id"] for b in api.created], ["rid-1"])
+        self.assertEqual([(a, b["request_id"]) for a, b in api.responded], [("al_001", "rid-2")])
+        self.assertEqual(self.outbox_rows(), [])
+
+    def test_보내는_사이_옛_서버가_4_2를_더하면_지우지_않고_다음에_보냄(self):
+        old = self.flow(FakeAlertApi(create=[AlertResult(UNAVAILABLE)]), AlertOutbox(self.db, owner="old"))
+        old.handle(SCAM)
+
+        class Racing(FakeAlertApi):
+            def create(self, body):
+                result = super().create(body)
+                old.handle("알았어, 딸한테 물어볼게")  # 새 서버가 줄을 읽은 뒤, 지우기 전에
+                return result
+
+        api = Racing()
+        new = RecoveredAlerts(AlertOutbox(self.db, owner="new"), api, clock=lambda: NOW)
+        new.adopt()
+        self.assertEqual(new.flush(), 1)  # 4-1은 갔지만 그 사이 4-2가 생김 → 지우지 않음
+        [row] = self.outbox_rows()
+        self.assertEqual((row["alert_id"], row["response_body"]["request_id"]), ("al_001", "rid-2"))
+        self.assertEqual(new.flush(), 0)  # 다음 차례에 다시 읽어 4-2를 보냄
+        self.assertEqual([(a, b["request_id"]) for a, b in api.responded], [("al_001", "rid-2")])
+        self.assertEqual(len(api.created), 1)
         self.assertEqual(self.outbox_rows(), [])
 
     def test_자기가_남긴_줄은_넘겨받지_않음(self):

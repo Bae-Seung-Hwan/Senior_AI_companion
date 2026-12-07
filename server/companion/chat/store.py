@@ -172,40 +172,60 @@ class DbConversationLog:
     """ConversationLog와 같은 일을 DB(`companion.conversations`·`companion.turns`)에 한다 (#18, companion/db.py).
 
     - 대화는 시작한 날짜(started_at의 한국 날짜)에 들어간다. 파일과 같다
-    - DB에 쓰거나 읽지 못하면 경고만 남기고 대화는 이어 간다 (읽기는 빈 결과). 로그에 원문을 남기지 않는다
+    - DB에 넣지 못한 말은 메모리(pending)에 순서대로 두고, 다음 기록이나 flush()(서버의 30초 주기)에서 넣는다.
+      DB가 멈춘 동안에도 이번 대화의 맥락(turns·earlier_today)에는 들어간다. 메모리에 두는 말은 MAX_PENDING까지
+    - DB를 읽지 못하면 경고만 남기고 메모리에 있는 것만 돌려준다. 로그에 원문을 남기지 않는다
+    - DB가 멈췄으면 회로 차단기(db.py)가 바로 실패시켜서, 기다리느라 대답이 늦어지지 않는다
     """
 
     def __init__(self, user_id: str, db):
         self.user_id = user_id
         self.db = db
+        self.lock = threading.Lock()
+        self.pending: list[dict] = []  # DB에 아직 못 넣은 말 (오래된 것부터)
 
     def record(self, *, conversation_id: str, started_at: dt.datetime, speaker: str, text: str,
                at: dt.datetime, handled_by: str | None = None):
+        turn = {"user": self.user_id, "conv": conversation_id, "day": started_at.date(), "started": started_at,
+                "speaker": speaker, "text": clean_text(text), "at": at, "handled_by": handled_by}
+        with self.lock:
+            self.pending.append(turn)  # 앞서 못 넣은 말이 있으면 그 뒤에 (순서대로 들어가게)
+            self._drain()
+
+    def flush(self) -> int:
+        """못 넣은 말을 넣는다. 남은 수. 서버의 30초 주기(CompanionSession.flush)가 부른다."""
+        with self.lock:
+            if self.pending:
+                self._drain()
+            return len(self.pending)
+
+    def _drain(self) -> None:  # self.lock을 잡고 부른다
         try:
             with self.db.connection() as conn:
-                # 대화 줄과 말 줄을 한 문장으로: DB(서울)까지 왕복 한 번 (트랜잭션으로 나누면 BEGIN·두 INSERT·COMMIT
-                # 네 번). 한 문장이라 둘 다 들어가거나 둘 다 안 들어감
-                conn.execute(
-                    """
-                    WITH conv AS (
-                        INSERT INTO companion.conversations (user_id, conversation_id, day, started_at)
-                        VALUES (%(user)s, %(conv)s, %(day)s, %(started)s) ON CONFLICT DO NOTHING
-                    )
-                    INSERT INTO companion.turns (user_id, conversation_id, speaker, text, at, handled_by)
-                    VALUES (%(user)s, %(conv)s, %(speaker)s, %(text)s, %(at)s, %(handled_by)s)
-                    """,
-                    {"user": self.user_id, "conv": conversation_id, "day": started_at.date(), "started": started_at,
-                     "speaker": speaker, "text": clean_text(text), "at": at, "handled_by": handled_by},
-                )
-        except Exception as e:  # noqa: BLE001 - 기록을 못 해도 대화는 계속
-            log.warning("대화 기록을 DB에 저장하지 못함 (%s): %s", self.user_id, type(e).__name__)
+                if len(self.pending) == 1:
+                    conn.execute(_INSERT_TURN, self.pending[0])  # 보통: DB(서울)까지 왕복 한 번
+                else:
+                    with conn.transaction():
+                        conn.cursor().executemany(_INSERT_TURN, self.pending)
+            self.pending.clear()
+        except Exception as e:  # noqa: BLE001 - 기록을 못 해도 대화는 계속 (메모리에 두었다가 다시)
+            log.warning("대화 기록을 DB에 저장하지 못함 (%s, 남은 %d마디): %s", self.user_id, len(self.pending),
+                        type(e).__name__)
+            if len(self.pending) > MAX_PENDING:
+                del self.pending[:len(self.pending) - MAX_PENDING]
+                log.warning("DB가 오래 멈춰서 오래된 대화 기록을 버림 (%s)", self.user_id)
+
+    def _pending(self, keep) -> list[dict]:
+        with self.lock:
+            return [t for t in self.pending if keep(t)]
 
     def turns(self, conversation_id: str) -> list[tuple[str, str]]:
         rows = self._select(
             "SELECT speaker, text FROM companion.turns WHERE user_id = %s AND conversation_id = %s ORDER BY id",
             (self.user_id, conversation_id),
         )
-        return [(r["speaker"], r["text"]) for r in rows]
+        extra = self._pending(lambda t: t["conv"] == conversation_id)
+        return [(r["speaker"], r["text"]) for r in rows] + [(t["speaker"], t["text"]) for t in extra]
 
     def earlier_today(self, conversation_id: str, today: dt.date, limit: int = 6) -> list[tuple[str, str]]:
         if not limit:
@@ -219,11 +239,14 @@ class DbConversationLog:
             """,
             (self.user_id, today, conversation_id, limit),
         )
-        return [(r["speaker"], r["text"]) for r in reversed(rows)]
+        extra = self._pending(lambda t: t["day"] == today and t["conv"] != conversation_id)
+        lines = [(r["speaker"], r["text"]) for r in reversed(rows)] + [(t["speaker"], t["text"]) for t in extra]
+        return lines[-limit:]
 
     def recent_senior(self, today: dt.date, days: int = 3, limit: int = 60) -> list[tuple[dt.date, str]]:
         if not limit:
             return []
+        first = today - dt.timedelta(days=days - 1)
         rows = self._select(
             """
             SELECT c.day, t.text FROM companion.turns t
@@ -231,12 +254,15 @@ class DbConversationLog:
              WHERE c.user_id = %s AND c.day BETWEEN %s AND %s AND t.speaker = %s
              ORDER BY c.day DESC, t.id DESC LIMIT %s
             """,
-            (self.user_id, today - dt.timedelta(days=days - 1), today, SENIOR, limit),
+            (self.user_id, first, today, SENIOR, limit),
         )
-        return [(r["day"], r["text"]) for r in reversed(rows)]
+        extra = self._pending(lambda t: first <= t["day"] <= today and t["speaker"] == SENIOR)
+        lines = [(r["day"], r["text"]) for r in reversed(rows)] + [(t["day"], t["text"]) for t in extra]
+        return lines[-limit:]
 
     def day(self, day: dt.date) -> dict:
-        """그날 대화를 하루 요약 배치(#29)가 읽는 형식으로 (samples/day_u_123.json, reports/models.py DayLog)."""
+        """그날 대화를 하루 요약 배치(#29)가 읽는 형식으로 (samples/day_u_123.json, reports/models.py DayLog).
+        DB에 들어간 것만 (배치는 다른 프로세스라 이 서버의 메모리를 보지 못함)."""
         rows = self._select(
             """
             SELECT c.conversation_id, c.started_at, t.speaker, t.text, t.at, t.handled_by
@@ -267,6 +293,20 @@ class DbConversationLog:
         except Exception as e:  # noqa: BLE001 - 맥락 없이 답하는 편이 대화를 끊는 것보다 낫다
             log.warning("대화 기록을 DB에서 읽지 못함 (%s): %s", self.user_id, type(e).__name__)
             return []
+
+
+MAX_PENDING = 500  # DB가 멈춘 동안 어르신 한 분마다 메모리에 두는 말 (넘으면 오래된 것부터 버림)
+
+# 대화 줄과 말 줄을 한 문장으로: DB(서울)까지 왕복 한 번 (트랜잭션으로 나누면 BEGIN·두 INSERT·COMMIT 네 번).
+# 한 문장이라 둘 다 들어가거나 둘 다 안 들어감
+_INSERT_TURN = """
+    WITH conv AS (
+        INSERT INTO companion.conversations (user_id, conversation_id, day, started_at)
+        VALUES (%(user)s, %(conv)s, %(day)s, %(started)s) ON CONFLICT DO NOTHING
+    )
+    INSERT INTO companion.turns (user_id, conversation_id, speaker, text, at, handled_by)
+    VALUES (%(user)s, %(conv)s, %(speaker)s, %(text)s, %(at)s, %(handled_by)s)
+"""
 
 
 def _kst(at: dt.datetime) -> dt.datetime:

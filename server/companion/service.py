@@ -104,8 +104,11 @@ class CompanionSession:
         return self.recommender.recommend() if self.recommender is not None else []
 
     def flush(self) -> int:
-        """B에 못 보낸 것을 다시 보낸다. 아직 못 보낸 수. 세션 잠금을 잡지 않아서 B 장애 때도 말 처리를 막지 않는다."""
-        return self.router.flush()
+        """B에 못 보낸 것을 다시 보내고, DB에 못 넣은 대화 기록을 넣는다. 아직 못 한 수.
+        세션 잠금을 잡지 않아서 B·DB 장애 때도 말 처리를 막지 않는다."""
+        left = self.router.flush()
+        flush_log = getattr(self.log, "flush", None)  # DB 기록만 (파일 기록은 그때그때 씀)
+        return left + (flush_log() if flush_log is not None else 0)
 
     def _profile(self) -> UserProfile:
         found = self.users.profile(self.user_id) if self.users is not None else None
