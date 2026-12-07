@@ -19,6 +19,9 @@ import logging
 import threading
 from pathlib import Path
 
+from ..clock import KST
+from ..db import clean_text
+
 log = logging.getLogger(__name__)
 
 
@@ -163,3 +166,104 @@ class ConversationLog:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)  # 쓰다가 꺼져도 파일이 깨지지 않게
+
+
+class DbConversationLog:
+    """ConversationLog와 같은 일을 DB(`companion.conversations`·`companion.turns`)에 한다 (#18, companion/db.py).
+
+    - 대화는 시작한 날짜(started_at의 한국 날짜)에 들어간다. 파일과 같다
+    - DB에 쓰거나 읽지 못하면 경고만 남기고 대화는 이어 간다 (읽기는 빈 결과). 로그에 원문을 남기지 않는다
+    """
+
+    def __init__(self, user_id: str, db):
+        self.user_id = user_id
+        self.db = db
+
+    def record(self, *, conversation_id: str, started_at: dt.datetime, speaker: str, text: str,
+               at: dt.datetime, handled_by: str | None = None):
+        try:
+            with self.db.connection() as conn, conn.transaction():
+                conn.execute(
+                    "INSERT INTO companion.conversations (user_id, conversation_id, day, started_at)"
+                    " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                    (self.user_id, conversation_id, started_at.date(), started_at),
+                )
+                conn.execute(
+                    "INSERT INTO companion.turns (user_id, conversation_id, speaker, text, at, handled_by)"
+                    " VALUES (%s, %s, %s, %s, %s, %s)",
+                    (self.user_id, conversation_id, speaker, clean_text(text), at, handled_by),
+                )
+        except Exception as e:  # noqa: BLE001 - 기록을 못 해도 대화는 계속
+            log.warning("대화 기록을 DB에 저장하지 못함 (%s): %s", self.user_id, type(e).__name__)
+
+    def turns(self, conversation_id: str) -> list[tuple[str, str]]:
+        rows = self._select(
+            "SELECT speaker, text FROM companion.turns WHERE user_id = %s AND conversation_id = %s ORDER BY id",
+            (self.user_id, conversation_id),
+        )
+        return [(r["speaker"], r["text"]) for r in rows]
+
+    def earlier_today(self, conversation_id: str, today: dt.date, limit: int = 6) -> list[tuple[str, str]]:
+        if not limit:
+            return []
+        rows = self._select(
+            """
+            SELECT t.speaker, t.text FROM companion.turns t
+              JOIN companion.conversations c USING (user_id, conversation_id)
+             WHERE c.user_id = %s AND c.day = %s AND c.conversation_id <> %s
+             ORDER BY t.id DESC LIMIT %s
+            """,
+            (self.user_id, today, conversation_id, limit),
+        )
+        return [(r["speaker"], r["text"]) for r in reversed(rows)]
+
+    def recent_senior(self, today: dt.date, days: int = 3, limit: int = 60) -> list[tuple[dt.date, str]]:
+        if not limit:
+            return []
+        rows = self._select(
+            """
+            SELECT c.day, t.text FROM companion.turns t
+              JOIN companion.conversations c USING (user_id, conversation_id)
+             WHERE c.user_id = %s AND c.day BETWEEN %s AND %s AND t.speaker = %s
+             ORDER BY c.day DESC, t.id DESC LIMIT %s
+            """,
+            (self.user_id, today - dt.timedelta(days=days - 1), today, SENIOR, limit),
+        )
+        return [(r["day"], r["text"]) for r in reversed(rows)]
+
+    def day(self, day: dt.date) -> dict:
+        """그날 대화를 하루 요약 배치(#29)가 읽는 형식으로 (samples/day_u_123.json, reports/models.py DayLog)."""
+        rows = self._select(
+            """
+            SELECT c.conversation_id, c.started_at, t.speaker, t.text, t.at, t.handled_by
+              FROM companion.conversations c
+              JOIN companion.turns t USING (user_id, conversation_id)
+             WHERE c.user_id = %s AND c.day = %s
+             ORDER BY c.started_at, c.conversation_id, t.id
+            """,
+            (self.user_id, day),
+        )
+        conversations: dict[str, dict] = {}
+        for r in rows:
+            conv = conversations.setdefault(r["conversation_id"], {
+                "conversation_id": r["conversation_id"],
+                "started_at": _kst(r["started_at"]).isoformat(timespec="seconds"),
+                "turns": [],
+            })
+            turn = {"speaker": r["speaker"], "text": r["text"], "at": _kst(r["at"]).isoformat(timespec="seconds")}
+            if r["handled_by"]:
+                turn["handled_by"] = r["handled_by"]
+            conv["turns"].append(turn)
+        return {"user_id": self.user_id, "date": day.isoformat(), "conversations": list(conversations.values())}
+
+    def _select(self, sql: str, args: tuple) -> list[dict]:
+        try:
+            with self.db.connection() as conn:
+                return conn.execute(sql, args).fetchall()
+        except Exception as e:  # noqa: BLE001 - 맥락 없이 답하는 편이 대화를 끊는 것보다 낫다
+            log.warning("대화 기록을 DB에서 읽지 못함 (%s): %s", self.user_id, type(e).__name__)
+            return []
+
+
+def _kst(at: dt.datetime) -> dt.datetime:
+    return at.astimezone(KST)

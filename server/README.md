@@ -105,7 +105,7 @@ python -m companion.reports.batch samples/day_u_123.json --out ../.reports
 
 - **대화가 없는 날**: 지금은 보내지 않습니다. "오늘은 대화가 없었어요"를 보호자에게 알리면 안부 확인이 되지만 감시 느낌을 줄 수 있습니다. `mood_level`이 필수라 보낸다면 값도 정해야 합니다
 - **`stats.completed_todos`**: 이슈 #29는 "완료한 할 일(B 조회)"인데 명세에 B 조회 API가 없습니다. 지금은 입력 파일에 있으면 넣고 없으면 뺍니다
-- **입력**: 대화 기록 저장(#18)이 생기면 파일 대신 거기서 읽습니다
+- **입력**: DB에 남긴 대화는 `DbConversationLog.day(날짜)`로 같은 형식을 꺼낼 수 있습니다. 배치가 DB에서 바로 읽는 것은 Cron Job을 켤 때(tech-stack 7장 5번) 붙입니다
 - **실행 시각**: 보호자 요약 발송 시각(명세 7 `report_send_time`, 기본 21:00) 전에 돌리는 스케줄러는 서버 스택(#1)이 정해지면 붙입니다
 
 ## 사기·응급 감지 (#25, #26, 명세 4 긴급 알림 #28)
@@ -194,7 +194,7 @@ python -m companion.safety.eval --kind emergency --show-misses  # 응급
 | [`companion/conversation.py`](companion/conversation.py) | 말 한 마디의 처리 순서: **안전 감지 → 사용량 → 할 일 → (없으면) 일반 대화**. 대화가 바뀌면 대화마다 쓰는 흐름을 새로 만듦 |
 | [`companion/usage/gate.py`](companion/usage/gate.py) | 대화 경계(첫 마디에 시작, 10분 침묵 뒤 새 대화)와 6-1 확인·6-2 기록 |
 | [`companion/usage/b_client.py`](companion/usage/b_client.py) | `GET /usage/{user_id}/today`(2초, 재시도 없음), `POST /usage/conversations` |
-| [`companion/usage/queue.py`](companion/usage/queue.py) | 보내지 못한 6-2 기록을 모아 두는 A 서버 큐 (파일에 저장, 24시간 안에 같은 `request_id`로 다시 보냄) |
+| [`companion/usage/queue.py`](companion/usage/queue.py) | 보내지 못한 6-2 기록을 모아 두는 A 서버 큐 (DB 또는 파일에 저장, 24시간 안에 같은 `request_id`로 다시 보냄) |
 | [`companion/usage/speech.py`](companion/usage/speech.py) | 마무리 인사 |
 
 ### 지키는 규칙
@@ -237,7 +237,7 @@ B mock(`tools/mocks/user_mock.py --free-limit 2`, PR #69)에 실제 HTTP로 붙�
 | [`companion/chat/engine.py`](companion/chat/engine.py) | 말벗 답 (Claude Haiku 5.5, effort `low`). 이 대화의 모든 말(다른 기능이 한 말 포함)을 맥락으로 보냄 |
 | [`companion/chat/persona.py`](companion/chat/persona.py) | 페르소나 프롬프트와 대화마다 바뀌는 정보 (호칭, 날짜·시각, 연결된 가족, 오늘 앞선 대화 몇 마디) |
 | [`companion/chat/guard.py`](companion/chat/guard.py) | 의료 표현 검사, 음성으로 읽기 좋게 다듬기 (목록·마크다운·이모지 지움) |
-| [`companion/chat/store.py`](companion/chat/store.py) | 대화 기록. 사용자·날짜마다 JSON 파일 하나, **하루 요약 배치(#29)가 읽는 형식 그대로** |
+| [`companion/chat/store.py`](companion/chat/store.py) | 대화 기록. `DATABASE_URL`이 있으면 DB(`DbConversationLog`), 없으면 사용자·날짜마다 JSON 파일 하나. 둘 다 **하루 요약 배치(#29)가 읽는 형식 그대로** 꺼낼 수 있음 |
 | [`companion/users.py`](companion/users.py) | 명세 7 `GET /users/{user_id}` (호칭·보호자 관계). 2초, 재시도 없음, 5분 캐시 |
 | [`companion/api_server.py`](companion/api_server.py) | 대화 API `POST /conversation/turns`, `GET /recommendations`, `GET /health` (FastAPI + uvicorn, `--docs`로 켜면 `/docs`에 문서) |
 
@@ -248,7 +248,7 @@ B mock(`tools/mocks/user_mock.py --free-limit 2`, PR #69)에 실제 HTTP로 붙�
 - API 오류·거절·잘림이면 미리 정한 짧은 말로 답합니다. 잘린 답은 읽지 않습니다
 - 할 일 등록 제안은 말벗이 하지 않습니다 (할 일 흐름이 따로 여쭘, 벤치에서 Haiku가 제안을 되풀이함). 하지 않은 일(등록, 가족에게 알림)을 했다고 말하지 않습니다
 - 호칭은 명세 7 `display_name`을 그대로 씁니다. 조회가 실패하면 "어르신"
-- 대화 기록은 `../.conversations/`(저장소 밖으로 안 나감, `.gitignore`)에 남깁니다. 대화는 시작한 날의 파일에 들어가고, 파일이 깨졌으면 `.broken-시각.json`으로 옮겨 두고 새로 시작합니다 (읽기만 실패하면 파일을 건드리지 않음). 로그에는 대화 원문을 남기지 않습니다
+- 대화 기록은 `DATABASE_URL`이 있으면 DB의 `companion` 스키마에(아래 "저장"), 없으면 `../.conversations/`(저장소 밖으로 안 나감, `.gitignore`)에 남깁니다. 대화는 시작한 날의 파일에 들어가고, 파일이 깨졌으면 `.broken-시각.json`으로 옮겨 두고 새로 시작합니다 (읽기만 실패하면 파일을 건드리지 않음). 로그에는 대화 원문을 남기지 않습니다
 
 ### 실행
 
@@ -268,7 +268,29 @@ curl "http://127.0.0.1:8040/recommendations?user_id=u_123"   # 오늘의 추천 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
 
-`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`)로 줍니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `DATABASE_URL`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`)로 줍니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
+
+### 저장 (#18)
+
+`DATABASE_URL`(또는 `--database-url`)을 주면 아래 셋을 PostgreSQL(Supabase)의 **`companion` 스키마**에 둡니다 ([`db/companion.sql`](db/companion.sql), B는 읽지 않음). Render는 배포·재시작마다 디스크를 지우므로 **배포 서버는 꼭 줍니다**. 주지 않으면 지금처럼 파일입니다 (로컬 개발).
+
+| 무엇 | 테이블 | 파일일 때 |
+| --- | --- | --- |
+| 대화 기록 [민감] | `conversations`, `turns` | `../.conversations/` |
+| B에 못 보낸 6-2 사용량 기록 | `usage_queue` | `../.queue/` |
+| B에 못 보낸 긴급 알림(4-1)·어르신 선택(4-2) [민감] | `alert_outbox` | 없음 (메모리에만 → 서버를 다시 켜면 사라졌음) |
+
+- 스키마는 서버가 켜질 때 넣습니다 (여러 번 넣어도 같음). 넣지 못하면 서버를 켜지 않습니다
+- 긴급 알림은 **못 보낸 것이 남아 있는 동안만** 한 줄을 두고 다 보내면 지웁니다. 서버를 다시 켜면 꺼진 서버가 남긴 줄을 넘겨받아 같은 `request_id`로 보냅니다 ([`companion/safety/outbox.py`](companion/safety/outbox.py)). 배포 중 잠깐 두 서버가 같이 보내도 B가 같은 `request_id`를 새로 만들지 않아 알림은 하나입니다
+- DB가 멈춰도 대화는 이어 갑니다: 기록은 경고만 남기고, 6-2와 긴급 알림은 메모리에서 계속 다시 보냅니다. 연결을 빌리는 데 3초 넘게 걸리면 포기합니다
+- PostgreSQL text에 넣을 수 없는 NUL 문자는 빼고 저장합니다. 로그에는 원문을 남기지 않습니다
+- 대화 기록 보관 기간·암호화는 아직 정하지 않았습니다 (#18 "민감정보 취급 방침")
+
+```bash
+# 테스트 (tests/test_db.py, 실제 PostgreSQL. 주소가 없으면 건너뜀, CI는 postgres:17로 돌림)
+docker run -d --name companion-test-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=companion_test -p 55432:5432 postgres:17
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:55432/companion_test python -m unittest discover -s tests -t .
+```
 
 ### 정해야 할 것
 

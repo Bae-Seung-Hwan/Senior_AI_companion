@@ -13,7 +13,10 @@ import logging
 import threading
 from pathlib import Path
 
+from psycopg.types.json import Jsonb
+
 from ..clock import KST, parse_aware
+from ..db import clean_json
 from .b_client import RECORDED, REJECTED, USER_NOT_FOUND, UsageApi
 
 log = logging.getLogger(__name__)
@@ -92,3 +95,97 @@ class RecordQueue:
 def _queued_at(item: dict) -> dt.datetime | None:
     """큐에 넣은 시각. 파일이 손상되어 읽을 수 없으면 None (그 항목은 버림)."""
     return parse_aware(item.get("queued_at"))
+
+
+class DbRecordQueue:
+    """RecordQueue와 같은 일을 DB(`companion.usage_queue`)에 한다 (#18, companion/db.py). 어르신 한 분 몫.
+
+    서버를 다시 켜거나 다시 배포해도 남는다 (Render는 디스크를 지움). DB에 넣지 못하면 메모리에 두고
+    다음 flush()에서 보낸다 (파일 큐와 같음).
+    """
+
+    def __init__(self, db, user_id: str, *, clock=lambda: dt.datetime.now(KST)):
+        self.db = db
+        self.user_id = user_id
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.unsaved: list[dict] = []  # DB에 넣지 못한 것 (메모리에만)
+
+    def add(self, body: dict):
+        item = {"body": body, "queued_at": self.clock()}
+        if not self._insert(item):
+            with self.lock:
+                if all(i["body"].get("request_id") != body.get("request_id") for i in self.unsaved):
+                    self.unsaved.append(item)
+
+    def __len__(self) -> int:
+        with self.lock:
+            unsaved = len(self.unsaved)
+        try:
+            with self.db.connection() as conn:
+                row = conn.execute("SELECT count(*) AS n FROM companion.usage_queue WHERE user_id = %s",
+                                   (self.user_id,)).fetchone()
+            return row["n"] + unsaved
+        except Exception as e:  # noqa: BLE001
+            log.warning("대화 기록 큐를 DB에서 세지 못함: %s", type(e).__name__)
+            return unsaved
+
+    def flush(self, api: UsageApi) -> int:
+        """공통 규칙(재시도 포함)으로 다시 보낸다. 남은 개수를 돌려준다. 백그라운드에서 부른다."""
+        with self.lock:
+            unsaved, self.unsaved = self.unsaved, []
+        for item in unsaved:  # DB가 살아났으면 먼저 옮겨 둠 (보내다가 꺼져도 남게)
+            if not self._insert(item):
+                with self.lock:
+                    self.unsaved.append(item)
+        try:
+            with self.db.connection() as conn:
+                saved = conn.execute(
+                    "SELECT body, queued_at FROM companion.usage_queue WHERE user_id = %s ORDER BY queued_at",
+                    (self.user_id,),
+                ).fetchall()
+        except Exception as e:  # noqa: BLE001 - DB가 멈춰도 메모리에 있는 것은 보냄
+            log.warning("대화 기록 큐를 DB에서 읽지 못함: %s", type(e).__name__)
+            saved = []
+        with self.lock:
+            pending = [*saved, *self.unsaved]
+        now = self.clock()
+        left = 0
+        for item in pending:
+            rid = item["body"].get("request_id")
+            if now - item["queued_at"] > MAX_AGE:
+                log.warning("대화 기록을 24시간 동안 못 보내서 버림 (%s)", item["body"].get("conversation_id"))
+                self._forget(rid)
+                continue
+            result = api.record(item["body"])
+            if result.status in _DONE:
+                if result.status != RECORDED:
+                    log.warning("대화 기록이 거절되어 다시 보내지 않음 (%s)", result.status)
+                self._forget(rid)
+                continue
+            left += 1
+        return left
+
+    def _insert(self, item: dict) -> bool:
+        try:
+            with self.db.connection() as conn:
+                conn.execute(
+                    "INSERT INTO companion.usage_queue (request_id, user_id, body, queued_at)"
+                    " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                    (item["body"].get("request_id"), self.user_id, Jsonb(clean_json(item["body"])),
+                     item["queued_at"]),
+                )
+            return True
+        except Exception as e:  # noqa: BLE001 - 저장 못 해도 대화는 이어 간다 (메모리에는 남음)
+            log.warning("대화 기록 큐를 DB에 저장하지 못함: %s", type(e).__name__)
+            return False
+
+    def _forget(self, request_id) -> None:
+        with self.lock:
+            self.unsaved = [i for i in self.unsaved if i["body"].get("request_id") != request_id]
+        try:
+            with self.db.connection() as conn:
+                conn.execute("DELETE FROM companion.usage_queue WHERE request_id = %s AND user_id = %s",
+                             (request_id, self.user_id))
+        except Exception as e:  # noqa: BLE001 - 남아 있으면 다음에 같은 request_id로 또 보냄 (B가 같은 결과를 줌)
+            log.warning("보낸 대화 기록을 DB 큐에서 지우지 못함: %s", type(e).__name__)

@@ -2,6 +2,9 @@ anthropic>=2.13
 anyio>=4
 fastapi>=0.115
 pydantic>=2
+# DATABASE_URL을 주면 대화 기록·못 보낸 것을 PostgreSQL companion 스키마에 (#18)
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
 starlette>=0.40
 uvicorn>=0.30
 # 1.46.0은 fastapi 0.165 telemetry의 get_logger 호출과 시그니처가 맞지 않아 모든 요청이 TypeError로 실패함 (PR #95 CI)

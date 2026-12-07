@@ -56,7 +56,7 @@ b-stack.md 0장 비교 그대로입니다.
 - **FastAPI를 쓰는 이유**: A의 지금 HTTP 서버(`api_server.py`, 표준 라이브러리)를 옮기기 쉽고, 요청 본문 검사(Pydantic)와 API 문서(`/docs`)가 저절로 생겨서 앱을 만들 때 그대로 봅니다
 - **A ↔ B 서버 사이 인증**: 서버끼리만 아는 키를 `Authorization: Bearer …`로 보냄 (Render 환경 변수). 명세 공통 규칙에 한 줄 더합니다
 - **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰을 보내고, A·B 서버는 그 토큰(JWT)만 확인합니다
-- **A의 대화 기록과 재전송 큐**: 지금은 둘 다 로컬 파일입니다 (대화 기록 `.conversations/`, B에 못 보낸 4-1·4-2·6-2를 다시 보내는 큐 `--queue-dir ../.queue`, #79). Render는 배포·재시작마다 디스크를 지워서, 그대로 두면 B 장애 중에 쌓인 기록이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **둘 다 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰)
+- **A의 대화 기록과 재전송 큐**: 지금은 둘 다 로컬 파일입니다 (대화 기록 `.conversations/`, B에 못 보낸 4-1·4-2·6-2를 다시 보내는 큐 `--queue-dir ../.queue`, #79). Render는 배포·재시작마다 디스크를 지워서, 그대로 두면 B 장애 중에 쌓인 기록이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **둘 다 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰). → `DATABASE_URL`을 주면 대화 기록·6-2 큐·못 보낸 4-1·4-2를 `companion` 스키마에 둡니다 (#18, [server/README.md "저장"](../server/README.md#저장-18)). 메모리에만 있던 4-1·4-2도 이제 서버를 다시 켜면 넘겨받아 보냅니다
 - 검사: `ruff` + `pytest` (A가 이미 씀). CI `server` 검사 자리를 이걸로 채웁니다
 - **CI가 `server-b/`를 보게 하기**: 지금 `.github/workflows/ci.yml`의 경로 필터는 `server/**`만이라, `server-b/`만 바꾼 PR은 검사를 건너뛰고 `ci-ok`는 건너뛴 것을 통과로 봅니다. 그대로 `main`에 머지되면 Render가 자동 배포합니다. `server-b/`를 만드는 첫 PR에서 필터에 `server-b/**`와 `server-b` 검사를 같이 넣습니다 (7장 1주차)
 

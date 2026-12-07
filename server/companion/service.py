@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .chat.engine import ChatEngine, missed
-from .chat.store import AI, SENIOR, ConversationLog
+from .chat.store import AI, SENIOR, ConversationLog, DbConversationLog
 from .clock import KST
 from .conversation import TurnRouter
 from .users import UserApi, UserProfile
@@ -123,11 +123,13 @@ class BUrls:
 
 
 def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Path(".conversations"),
-                  queue_dir: Path | None = Path(".queue"), client=None) -> CompanionSession:
+                  queue_dir: Path | None = Path(".queue"), client=None, db=None, outbox=None) -> CompanionSession:
     """실제 Claude와 B에 붙인 세션. ANTHROPIC_API_KEY(또는 ant auth login)가 필요하다.
 
     client: 여러 어르신의 세션이 Claude client(연결 풀) 하나를 같이 쓰게 넘긴다 (api_server.py).
     queue_dir: 못 보낸 6-2 기록 큐. 어르신마다 파일이 따로라 서로 덮어쓰지 않는다.
+    db: 주면(companion/db.py Db) 대화 기록과 6-2 큐를 log_dir·queue_dir 대신 DB에 둔다 (#18).
+    outbox: 못 보낸 긴급 알림을 DB에도 남김 (safety/outbox.py AlertOutbox). 서버를 다시 켜도 보내려고.
     """
     from .interests.b_client import InterestApi
     from .interests.extract import ClaudeInterestExtractor
@@ -149,7 +151,7 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     from .todos.flow import TodoConversation
     from .usage.b_client import UsageApi
     from .usage.gate import UsageGate
-    from .usage.queue import RecordQueue
+    from .usage.queue import DbRecordQueue, RecordQueue
 
     client, api_errors = voice_client(client)  # 감지·추출·대화가 한 client를 같이 씀
     alerts, todos = AlertApi.for_voice(b.alerts), TodoApi.for_voice(b.todos)
@@ -158,16 +160,22 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     extractor = ClaudeTodoExtractor(client, api_errors=api_errors)
     interest_extractor, interest_api = ClaudeInterestExtractor(client, api_errors=api_errors), InterestApi(b.interests)
 
+    if db is not None:
+        queue = DbRecordQueue(db, user_id)
+        log = DbConversationLog(user_id, db)
+    else:
+        queue = RecordQueue(queue_dir / f"usage_{user_id}.json" if queue_dir else None)
+        log = ConversationLog(user_id, log_dir)
+
     router = TurnRouter(
-        usage=UsageGate(user_id=user_id, api=UsageApi(b.users), queue=RecordQueue(queue_dir / f"usage_{user_id}.json" if queue_dir else None)),
+        usage=UsageGate(user_id=user_id, api=UsageApi(b.users), queue=queue),
         make_safety=lambda cid: SafetyConversation(user_id=user_id, conversation_id=cid, api=alerts,
-                                                   detectors=detectors),
+                                                   detectors=detectors, outbox=outbox),
         make_todos=lambda cid: TodoConversation(user_id=user_id, conversation_id=cid, extractor=extractor,
                                                 api=todos),
         make_interests=lambda cid: InterestCollector(user_id=user_id, conversation_id=cid,
                                                      extractor=interest_extractor, api=interest_api),
     )
-    log = ConversationLog(user_id, log_dir)
     recommender = Recommender(user_id=user_id, log=log, ideas=ClaudeIdeaMaker(client, api_errors=api_errors),
                               meetups=MeetupApi(b.meetups))
     return CompanionSession(user_id=user_id, router=router, chat=ChatEngine(client, api_errors=api_errors),
