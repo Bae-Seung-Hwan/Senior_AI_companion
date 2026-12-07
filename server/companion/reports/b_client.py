@@ -8,13 +8,13 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from ..b_http import RETRY_DELAYS, BClient, Unavailable
+from ..b_http import RETRY_DELAYS, RETRY_LATER, BClient, Unavailable
 
 ACCEPTED = "accepted"            # 202 (같은 request_id 재요청도 202)
 ALREADY_SENT = "already_sent"    # 409 ALREADY_SENT: 이미 보호자에게 보냄 → 덮어쓰지 않음
 REJECTED = "rejected"            # 그 밖의 4xx
 USER_NOT_FOUND = "user_not_found"
-UNAVAILABLE = "unavailable"      # 재시도를 다 해도 5xx·시간 초과
+UNAVAILABLE = "unavailable"      # 재시도를 다 해도 5xx·시간 초과, 또는 잠깐의 거절 (b_http.RETRY_LATER)
 
 
 @dataclass(frozen=True)
@@ -40,4 +40,6 @@ class ReportApi:
             return SubmitResult(ALREADY_SENT, error_code=code)
         if resp.status == 404 and code == "USER_NOT_FOUND":
             return SubmitResult(USER_NOT_FOUND, error_code=code)
+        if resp.status in RETRY_LATER:  # 같은 본문으로 나중에 다시 보냄 (batch.RESEND)
+            return SubmitResult(UNAVAILABLE, error_code=code)
         return SubmitResult(REJECTED, error_code=code)
