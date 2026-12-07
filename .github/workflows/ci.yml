@@ -18,6 +18,7 @@ jobs:
       tools: ${{ steps.filter.outputs.tools }}
       app: ${{ steps.filter.outputs.app }}
       server: ${{ steps.filter.outputs.server }}
+      server-b: ${{ steps.filter.outputs.server-b }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -33,6 +34,9 @@ jobs:
               - 'app/**'
             server:
               - 'server/**'
+            server-b:
+              - 'server-b/**'
+              - 'docs/db/schema.sql'  # B 서버 테스트가 이 스키마를 그대로 넣음
 
   docs:
     needs: changes
@@ -118,10 +122,42 @@ jobs:
       - name: 테스트
         run: python -m unittest discover -s server/tests -t server
 
+  # B 서버 (Python + FastAPI, docs/tech-stack.md 2장). 테스트는 실제 PostgreSQL에 docs/db/schema.sql을 넣고 돈다
+  server-b:
+    needs: changes
+    if: needs.changes.outputs.server-b == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17  # Supabase 새 프로젝트와 같은 큰 버전. 스키마는 15 이상 필요
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: server-b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: server-b/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: 린트 (ruff)
+        run: pipx run ruff==0.17.6 check .
+      - name: 테스트
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: python -m pytest -q
+
   # 브랜치 보호에서 이 job 하나만 필수로 지정한다.
   # 건너뛴 job은 통과로 보고, 실패하거나 취소된 job이 있으면 실패한다.
   ci-ok:
-    needs: [changes, docs, tools, app, server]
+    needs: [changes, docs, tools, app, server, server-b]
     if: always()
     runs-on: ubuntu-latest
     steps:
