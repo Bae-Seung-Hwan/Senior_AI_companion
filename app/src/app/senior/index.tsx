@@ -1,10 +1,12 @@
+import { router } from 'expo-router';
 import { useCallback, useEffect } from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { fetchTodos, type Todo } from '@/api/b';
 import { Api } from '@/api/config';
 import { BigButton } from '@/components/BigButton';
 import { Card } from '@/components/Card';
+import { LinkButton } from '@/components/LinkButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
@@ -17,7 +19,8 @@ const NO_TODOS: Todo[] = [];
 
 /**
  * T1 오늘 할 일 (#46, 구성안 `docs/screens/senior-todos.md`).
- * 목록 + 끝냄 버튼("먹었어요"·"다녀왔어요"·"했어요"). 읽어 주기, 말로 추가하기(A #19), 내일 보기는 다음에 붙입니다.
+ * 목록 + 끝냄 버튼("먹었어요"·"다녀왔어요"·"했어요"). 할 일을 누르면 T2 상세, 시간 안 정한 일은 "시간 정하기 >"로 T3 몇 시 단계.
+ * 읽어 주기, 말로 추가하기(A #19), 내일 보기는 다음에 붙입니다.
  */
 export default function SeniorTodos() {
   const userId = Api.demoSeniorId;
@@ -40,10 +43,13 @@ export default function SeniorTodos() {
   const untimed = state.data.filter((t) => !t.at);
   const today = todayIn();
 
+  const add = <LinkButton label="손으로 추가하기" hint="할 일을 하나씩 골라서 넣습니다" onPress={() => router.push('/senior/todos/new')} />;
+
   if (state.data.length === 0) {
     return (
       <Screen>
         <Txt variant="large">오늘은 정해 둔 일이 없어요</Txt>
+        {add}
       </Screen>
     );
   }
@@ -69,6 +75,7 @@ export default function SeniorTodos() {
           {untimed.map(row)}
         </View>
       )}
+      {add}
     </Screen>
   );
 }
@@ -87,10 +94,26 @@ type RowProps = {
  */
 function TodoRow({ todo, completedAt, canComplete, failed, onDone }: RowProps) {
   const when = whenLabel(todo);
+  // 카드 전체가 아니라 글자 부분만 누르면 상세로 (끝냄 버튼을 화면 읽기 도구가 따로 찾을 수 있게)
   return (
     <Card>
-      <Txt variant="secondary">{when}</Txt>
-      <Txt variant="large">{todo.title}</Txt>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${when}, ${todo.title}`}
+        accessibilityHint="자세히 봅니다"
+        onPress={() => router.push({ pathname: '/senior/todos/[id]', params: { id: todo.todoId } })}
+        style={({ pressed }) => [{ minHeight: 64, gap: 8 }, pressed && { opacity: 0.6 }]}
+      >
+        <Txt variant="secondary">{when}</Txt>
+        <Txt variant="large">{todo.title}</Txt>
+      </Pressable>
+      {!todo.at && (
+        <LinkButton
+          label="시간 정하기"
+          hint="몇 시에 알려 드릴지 고릅니다"
+          onPress={() => router.push({ pathname: '/senior/todos/[id]/edit', params: { id: todo.todoId, step: 'time' } })}
+        />
+      )}
       {completedAt ? (
         <Txt variant="large">{doneLabel(todo.kind, completedAt)}</Txt>
       ) : (
