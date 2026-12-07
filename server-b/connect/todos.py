@@ -488,6 +488,7 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
     - 날짜·시각·반복이 바뀌면 한 번짜리는 지난 시각이 아니어야 하고(INVALID_DATE), 안 보낸 알림은 모두 취소한 뒤 다시 예약
     - 반복 종료일(repeat_until)은 반복을 끌 때만 지움 (PATCH로는 다시 넣을 수 없어서 시각·요일만 고칠 때는 그대로)
     - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준)
+    - 이미 끝난 반복(repeat_until < 오늘)의 일정을 바꾸면 409 REPEAT_ENDED. 제목·종류는 고칠 수 있음
     """
     if not isinstance(body, dict):
         raise invalid("요청 본문은 JSON 객체여야 합니다")
@@ -525,6 +526,9 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
         # 반복을 끌 때만 종료일을 지움. 시각·요일·시작일을 고쳐도 그대로 (PATCH로는 다시 넣을 수 없음)
         repeat_until = None if v["repeat_freq"] is None else old["repeat_until"]
         if repeat_until is not None and v["date"] > repeat_until:
+            if repeat_until < today:
+                # 이미 끝난 반복. 날짜를 안 보냈는데 시작일이 오늘로 옮겨져 걸린 것이라 "지난 날짜"가 아님 (#89 A 재리뷰 2)
+                raise ApiError(409, "REPEAT_ENDED", "이미 끝난 반복 할 일이라 일정을 바꿀 수 없습니다")
             # 끝나는 날보다 뒤에 시작하면 회차가 하나도 없어 모든 목록에서 사라짐 (#89 A 재리뷰)
             raise bad("INVALID_DATE", "반복이 끝나는 날보다 뒤에 시작할 수 없습니다")
 

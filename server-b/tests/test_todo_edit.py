@@ -431,3 +431,12 @@ def test_반복이_끝나는_날보다_뒤에_시작하면_400(client, db):
     res = patch(client, tid, date="2026-12-15")
     assert (res.status_code, res.json()["error"]["code"]) == (400, "INVALID_DATE")
     assert ok(patch(client, tid, date="2026-12-10"))["date"] == "2026-12-10"  # 끝나는 날 당일은 됨
+
+
+def test_이미_끝난_반복의_일정을_바꾸면_409_REPEAT_ENDED(client, db):
+    # 12/05에 끝난 매주 월·목. 날짜를 안 보냈으니 "지난 날짜"(INVALID_DATE)가 아님 (#89 A 재리뷰 2)
+    tid = voice(client, kind="medication", title="혈압약", date=None, time="09:00",
+                repeat={"freq": "weekly", "weekdays": ["MON", "THU"]})
+    db.execute("UPDATE todos SET date = '2026-11-24', repeat_until = '2026-12-02' WHERE id = %s", (num(tid),))
+    assert error(patch(client, tid, repeat={"freq": "weekly", "weekdays": ["TUE"]})) == (409, "REPEAT_ENDED")
+    assert ok(patch(client, tid, title="고혈압약"))["title"] == "고혈압약"  # 일정이 아니면 고칠 수 있음
