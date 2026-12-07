@@ -41,7 +41,7 @@ AI:     내일 오후 3시 반 치과 예약, 등록해 두었어요.      ← �
 ```bash
 python tools/mocks/todo_mock.py          # B mock 먼저 (PR #62)
 cd server
-pip install -r requirements.txt          # anthropic SDK
+pip install -r requirements.txt          # anthropic SDK, FastAPI, uvicorn
 python -m companion.todos.demo           # ANTHROPIC_API_KEY 필요
 ```
 
@@ -239,7 +239,7 @@ B mock(`tools/mocks/user_mock.py --free-limit 2`, PR #69)에 실제 HTTP로 붙�
 | [`companion/chat/guard.py`](companion/chat/guard.py) | 의료 표현 검사, 음성으로 읽기 좋게 다듬기 (목록·마크다운·이모지 지움) |
 | [`companion/chat/store.py`](companion/chat/store.py) | 대화 기록. 사용자·날짜마다 JSON 파일 하나, **하루 요약 배치(#29)가 읽는 형식 그대로** |
 | [`companion/users.py`](companion/users.py) | 명세 7 `GET /users/{user_id}` (호칭·보호자 관계). 2초, 재시도 없음, 5분 캐시 |
-| [`companion/api_server.py`](companion/api_server.py) | 임시 대화 API `POST /conversation/turns` (표준 라이브러리. 서버 스택 #1이 정해지면 옮김) |
+| [`companion/api_server.py`](companion/api_server.py) | 대화 API `POST /conversation/turns`, `GET /recommendations`, `GET /health` (FastAPI + uvicorn, `--docs`로 켜면 `/docs`에 문서) |
 
 ### 지키는 규칙
 
@@ -259,7 +259,7 @@ python tools/mocks/alert_mock.py    # 명세 4 (8049)
 python tools/mocks/meetup_mock.py   # 명세 2 관심사·5 모임 목록 (8057)
 cd server
 python -m companion.chat.demo                        # 터미널에서 글자로
-python -m companion.api_server                       # http://127.0.0.1:8040
+python -m companion.api_server --docs                # http://127.0.0.1:8040 (API 문서: /docs)
 curl -X POST http://127.0.0.1:8040/conversation/turns -H "Content-Type: application/json" \
      -d '{"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}'
 # → {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
@@ -268,7 +268,7 @@ curl "http://127.0.0.1:8040/recommendations?user_id=u_123"   # 오늘의 추천 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
 
-`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`)로 줍니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
 
 ### 정해야 할 것
 

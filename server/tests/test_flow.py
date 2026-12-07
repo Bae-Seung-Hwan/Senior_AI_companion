@@ -26,9 +26,11 @@ class FakeExtractor:
     def __init__(self, *results):
         self.results = list(results)
         self.calls = []
+        self.recents = []
 
     def extract(self, text, today, *, message_id=None, recent=()):
         self.calls.append(text)
+        self.recents.append(recent)
         result = self.results.pop(0) if self.results else []
         if isinstance(result, Exception):
             raise result
@@ -55,6 +57,15 @@ def conversation(extractor, api=None):
 
 
 class FlowTest(unittest.TestCase):
+    def test_다른_흐름이_답한_말도_바로_앞_말로_넘김(self):
+        # 사기 감지가 답한 말이 빠지면 문지기(#94)가 몇 마디 전의 때를 바로 앞 말로 본다
+        extractor = FakeExtractor()
+        c = conversation(extractor)
+        c.handle("손주가 다음 주에 시험이래요")
+        c.overhear("아들이 급하게 돈 보내 달래")
+        c.handle("요즘 노래교실 다니는 게 제일 재밌어요")
+        self.assertEqual(extractor.recents[-1][-1], "아들이 급하게 돈 보내 달래")
+
     def test_확인_후_등록(self):
         api = FakeApi()
         c = conversation(FakeExtractor([DENTIST]), api)
