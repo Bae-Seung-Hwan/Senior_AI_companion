@@ -1,6 +1,7 @@
 import type { TodoDetail, TodoFields } from '@/api/b';
 import {
   addDays,
+  ALERT_NOT_READY,
   alertLine,
   changedFields,
   deleteQuestion,
@@ -35,6 +36,7 @@ function detail(over: Partial<TodoDetail>): TodoDetail {
     sourceType: 'voice',
     clock: '15:30',
     nextAt: '2026-11-29T15:30:00+09:00',
+    reminder: true,
     today: null,
     week: null,
     spoken: null,
@@ -81,11 +83,15 @@ it('scheduleLines: 구성안 "반복 표시" 표', () => {
   expect(scheduleLines(detail({ repeat: { freq: 'daily' }, time: null, clock: null }), TODAY)).toEqual(['매일']);
 });
 
-it('alertLine: 다음 알림 / 오늘이 아니면 날 / 시각 미정 / 지난 한 번짜리', () => {
-  expect(alertLine(true, '2026-11-28T15:30:00+09:00', TODAY)).toBe('알림: 오후 3시 반에 소리로 알려 드려요');
-  expect(alertLine(true, '2026-11-29T08:00:00+09:00', TODAY)).toBe('알림: 내일 오전 8시에 소리로 알려 드려요');
-  expect(alertLine(false, null, TODAY)).toBe(NO_ALERT);
-  expect(alertLine(true, null, TODAY)).toBe('알림 시각이 지났어요');
+it('alertLine: 다음 알림 / 오늘이 아니면 날 / 시각 미정 / 지난 한 번짜리 / 폰으로 못 보냄', () => {
+  expect(alertLine(true, '2026-11-28T15:30:00+09:00', true, TODAY)).toBe('알림: 오후 3시 반에 소리로 알려 드려요');
+  expect(alertLine(true, '2026-11-29T08:00:00+09:00', true, TODAY)).toBe(
+    '알림: 내일 오전 8시에 소리로 알려 드려요',
+  );
+  expect(alertLine(false, null, false, TODAY)).toBe(NO_ALERT);
+  expect(alertLine(true, null, false, TODAY)).toBe('알림 시각이 지났어요');
+  // B가 폰으로 실제 보내지 못하면(reminder: false) 약속하지 않음 (#96 A 리뷰)
+  expect(alertLine(true, '2026-11-28T15:30:00+09:00', false, TODAY)).toBe(ALERT_NOT_READY);
 });
 
 it('오늘 끝냄 줄과 되돌리기 버튼 (종류별 말)', () => {
@@ -135,7 +141,7 @@ it('describe: A 확인 질문과 같은 순서 (구성안 T3 ⑤)', () => {
 });
 
 it('savedSpoken: 때로 정했을 때만 알림 시각, 시각 미정은 알림 없음 (A registered)', () => {
-  expect(savedSpoken(base, '2026-11-29T15:30:00+09:00', TODAY)).toBe('내일 오후 3시 반 치과 예약, 등록해 두었어요.');
+  expect(savedSpoken(base, '2026-11-29T15:30:00+09:00', true, TODAY)).toBe('내일 오후 3시 반 치과 예약, 등록해 두었어요.');
   const pill = {
     ...base,
     title: '혈압약',
@@ -144,13 +150,17 @@ it('savedSpoken: 때로 정했을 때만 알림 시각, 시각 미정은 알림 
     timeHint: 'morning' as const,
     repeat: { freq: 'daily' as const },
   };
-  expect(savedSpoken(pill, '2026-11-29T08:00:00+09:00', TODAY)).toBe(
+  expect(savedSpoken(pill, '2026-11-29T08:00:00+09:00', true, TODAY)).toBe(
     '매일 아침 혈압약, 등록해 두었어요. 오전 8시에 알려 드릴게요.',
   );
-  expect(savedSpoken({ ...base, time: null }, null, TODAY)).toBe(
+  expect(savedSpoken({ ...base, time: null }, null, false, TODAY)).toBe(
     '내일 치과 예약, 등록해 두었어요. 시간을 몰라서 알림은 따로 드리지 않을게요.',
   );
-  expect(savedSpoken(base, null, TODAY, '고쳐 두었어요')).toBe('내일 오후 3시 반 치과 예약, 고쳐 두었어요.');
+  expect(savedSpoken(base, null, true, TODAY, '고쳐 두었어요')).toBe('내일 오후 3시 반 치과 예약, 고쳐 두었어요.');
+  // 폰으로 못 보내면 "알려 드릴게요" 대신 준비 중
+  expect(savedSpoken(pill, '2026-11-29T08:00:00+09:00', false, TODAY)).toBe(
+    '매일 아침 혈압약, 등록해 두었어요. 알림은 아직 준비 중이라 소리로 알려 드리지 못해요.',
+  );
 });
 
 it('deleteQuestion: 한 번짜리 / 반복은 "앞으로 다" (구성안 T4)', () => {

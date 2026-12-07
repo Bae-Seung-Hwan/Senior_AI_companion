@@ -18,6 +18,7 @@ import {
   duplicateLine,
   fullDateLabel,
   NO_ALERT,
+  NOTHING_CHANGED,
   PAST_DATE,
   SAVE_FAILED,
   savedSpoken,
@@ -25,7 +26,7 @@ import {
 } from '@/lib/todoText';
 
 export type Step = 'what' | 'when' | 'time' | 'repeat';
-type View_ = Step | 'choose' | 'confirm' | 'done';
+type View_ = Step | 'choose' | 'confirm' | 'done' | 'unchanged';
 
 /** 아직 다 고르지 않은 할 일 (손으로 추가할 때는 종류가 처음에 비어 있음) */
 export type Draft = Omit<TodoFields, 'kind'> & { kind: TodoKind | null };
@@ -43,8 +44,11 @@ type Props = {
   initial: Draft;
   /** 고치기에서 바로 열 단계 (T1·T2 "시간 정하기"는 'time'). 없으면 추가는 처음부터, 고치기는 단계 고르기부터 */
   startStep?: Step;
-  /** 저장. requestId는 같은 내용을 다시 보낼 때만 같은 값. 실패하면 ApiError를 던짐 */
-  save: (draft: TodoFields, requestId: string) => Promise<{ nextAt: string | null }>;
+  /**
+   * 저장. requestId는 같은 내용을 다시 보낼 때만 같은 값. 실패하면 ApiError를 던짐.
+   * reminder는 B가 폰으로 실제 알림을 보내는지 (false면 "알려 드려요"라고 하지 않음). 고치기에서 바뀐 게 없으면 'unchanged'
+   */
+  save: (draft: TodoFields, requestId: string) => Promise<{ nextAt: string | null; reminder: boolean } | 'unchanged'>;
 };
 
 /**
@@ -62,7 +66,7 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
   const [error, setError] = useState<
     { kind: 'past' } | { kind: 'failed' } | { kind: 'duplicate'; id: string | null } | null
   >(null);
-  const [savedNextAt, setSavedNextAt] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ nextAt: string | null; reminder: boolean }>({ nextAt: null, reminder: false });
   // 같은 내용을 다시 보낼 때만 같은 request_id (명세 공통 규칙). 내용이 바뀌면 새로
   const request = useRef<{ key: string; id: string } | null>(null);
 
@@ -94,11 +98,16 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const { nextAt } = await save(fields, request.current.id);
-      setSavedNextAt(nextAt);
+      const result = await save(fields, request.current.id);
+      if (result === 'unchanged') {
+        setView('unchanged');
+        AccessibilityInfo.announceForAccessibility(NOTHING_CHANGED);
+        return;
+      }
+      setSaved(result);
       setView('done');
       AccessibilityInfo.announceForAccessibility(
-        savedSpoken(fields, nextAt, today, mode === 'add' ? '등록해 두었어요' : '고쳐 두었어요'),
+        savedSpoken(fields, result.nextAt, result.reminder, today, mode === 'add' ? '등록해 두었어요' : '고쳐 두었어요'),
       );
     } catch (e) {
       if (e instanceof ApiError && e.code === 'DUPLICATE_TODO') {
@@ -107,7 +116,8 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         AccessibilityInfo.announceForAccessibility(duplicateLine(fields.title));
       } else if (e instanceof ApiError && e.code === 'INVALID_DATE') {
         setError({ kind: 'past' });
-        setView('when');
+        // 오늘 한 번짜리면 날짜가 아니라 시각이 지난 것이라 '몇 시'로 (날짜를 다시 골라도 같은 실패, #96 A 리뷰)
+        setView(!fields.repeat && fields.date === today ? 'time' : 'when');
         AccessibilityInfo.announceForAccessibility(PAST_DATE);
       } else {
         setError({ kind: 'failed' });
@@ -143,7 +153,12 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         </>
       );
     case 'time':
-      return <TimeStep draft={draft} update={update} onNext={(p) => next('time', p)} />;
+      return (
+        <>
+          {banner}
+          <TimeStep draft={draft} update={update} onNext={(p) => next('time', p)} />
+        </>
+      );
     case 'repeat':
       return <RepeatStep draft={draft} update={update} onNext={(p) => next('repeat', p)} />;
     case 'confirm':
@@ -152,7 +167,8 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
           <Txt variant="large">{mode === 'add' ? '이렇게 등록할까요?' : '이렇게 고칠까요?'}</Txt>
           {fields && <Txt variant="title">{describe(fields, today)}</Txt>}
           {fields && (
-            <Txt>{fields.time || fields.timeHint ? `알림: ${timeLabel(fields)}에 소리로 알려 드려요` : NO_ALERT}</Txt>
+            // 저장 전에는 B가 폰으로 알림을 보낼 수 있는지 몰라서 알림을 약속하지 않고 시각만 (#96 A 리뷰)
+            <Txt>{fields.time || fields.timeHint ? `시각: ${timeLabel(fields)}` : NO_ALERT}</Txt>
           )}
           <BigButton label="네" disabled={busy || !fields} onPress={() => void submit()} />
           <BigButton
@@ -182,8 +198,16 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         <>
           <Txt variant="title">{mode === 'add' ? '✔ 등록해 두었어요' : '✔ 고쳐 두었어요'}</Txt>
           {fields && <Txt variant="large">{describe(fields, today)}</Txt>}
-          {fields && <Txt>{alertLine(!!(fields.time || fields.timeHint), savedNextAt, today)}</Txt>}
+          {fields && <Txt>{alertLine(!!(fields.time || fields.timeHint), saved.nextAt, saved.reminder, today)}</Txt>}
           <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior')} />
+        </>
+      );
+    case 'unchanged':
+      return (
+        <>
+          <Txt variant="title">{NOTHING_CHANGED}</Txt>
+          {fields && <Txt variant="large">{describe(fields, today)}</Txt>}
+          <BigButton label="돌아가기" onPress={() => router.back()} />
         </>
       );
   }
@@ -288,7 +312,7 @@ function TimeStep({ draft, update, onNext }: StepProps) {
   if (!picking) {
     return (
       <>
-        <Txt variant="title">몇 시에 알려 드릴까요?</Txt>
+        <Txt variant="title">몇 시에 하세요?</Txt>
         {HINTS.map((h) => (
           <OptionButton
             key={h}
@@ -310,7 +334,7 @@ function TimeStep({ draft, update, onNext }: StepProps) {
 
   return (
     <>
-      <Txt variant="title">몇 시에 알려 드릴까요?</Txt>
+      <Txt variant="title">몇 시에 하세요?</Txt>
       <Txt variant="title">{hour24 === null ? '시를 골라 주세요' : timePhrase(hour24, minute)}</Txt>
       <View style={styles.row}>
         <OptionButton label="오전" selected={!pm} onPress={() => setPm(false)} />

@@ -23,6 +23,7 @@ const row = {
   source_type: 'voice',
   clock: '08:00',
   next_at: '2026-11-29T08:00:00+09:00',
+  reminder: true,
   today: {
     occurrence_date: '2026-11-28',
     at: '2026-11-28T08:00:00+09:00',
@@ -46,11 +47,18 @@ it('fetchTodoDetail: 화면에 쓰는 모양으로 (B GET /senior/todos/{id})', 
     sourceType: 'voice',
     clock: '08:00',
     nextAt: '2026-11-29T08:00:00+09:00',
+    reminder: true,
     today: { occurrenceDate: '2026-11-28', at: '2026-11-28T08:00:00+09:00', completedAt: '2026-11-28T08:05:00+09:00' },
     week: [{ date: '2026-11-23', occurs: true, completed: true }],
     spoken: { originalText: '혈압약은 매일 아침 먹어야 해요', saidOn: '2026-11-20' },
   });
   expect(fetchMock.mock.calls[0][0]).toMatch(/\/senior\/todos\/t_1\?user_id=u_123$/);
+});
+
+it('fetchTodoDetail: reminder가 없으면(알림 전 B) false로 봄', async () => {
+  const { reminder: _, ...old } = row;
+  respond(200, old);
+  await expect(fetchTodoDetail('u_123', 't_1')).resolves.toMatchObject({ reminder: false });
 });
 
 it('fetchTodoDetail: 오늘 회차를 안 끝냈으면 completedAt null', async () => {
@@ -77,7 +85,7 @@ it('createTodo: 명세 1 칸 이름으로 보냄', async () => {
     { kind: 'appointment', title: '치과 예약', date: '2026-11-29', time: '15:30', timeHint: null, repeat: null },
     'req-1',
   );
-  expect(out).toEqual({ todoId: 't_9', nextAt: '2026-11-29T15:30:00+09:00' });
+  expect(out).toEqual({ todoId: 't_9', nextAt: '2026-11-29T15:30:00+09:00', reminder: true });
   const [url, init] = fetchMock.mock.calls[0];
   expect(url).toMatch(/\/senior\/todos$/);
   expect(init.method).toBe('POST');

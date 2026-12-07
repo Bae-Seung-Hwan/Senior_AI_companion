@@ -57,15 +57,19 @@ export function scheduleLines(
 }
 
 export const NO_ALERT = '시간을 정하지 않아서 알림이 없어요';
+/** B가 폰으로 실제 알림을 보내지 못할 때 (`reminder: false`). 오지 않을 알림을 기다리지 않게 (#96 A 리뷰) */
+export const ALERT_NOT_READY = '알림은 아직 준비 중이라 소리로 알려 드리지 못해요';
 
 /**
  * 알림 줄 (T2, T3 "다 된 뒤"): "알림: 오후 3시 반에 소리로 알려 드려요".
- * 다음 알림이 오늘이 아니면 날을 붙임 ("알림: 내일 오전 8시에 …"). 지난 한 번짜리는 알림이 끝났다고 말함
+ * 다음 알림이 오늘이 아니면 날을 붙임 ("알림: 내일 오전 8시에 …"). 지난 한 번짜리는 알림이 끝났다고 말함.
+ * reminder(B가 폰으로 실제 보내는지)가 false면 약속하지 않고 ALERT_NOT_READY
  */
-export function alertLine(hasTime: boolean, nextAt: string | null, today: string): string {
+export function alertLine(hasTime: boolean, nextAt: string | null, reminder: boolean, today: string): string {
   if (!hasTime) return NO_ALERT;
   const next = nextAt ? wallClock(nextAt) : null;
   if (!next) return '알림 시각이 지났어요';
+  if (!reminder) return ALERT_NOT_READY;
   const day = next.date === today ? '' : `${dateLabel(next.date, today)} `;
   return `알림: ${day}${timePhrase(next.hour, next.minute)}에 소리로 알려 드려요`;
 }
@@ -135,15 +139,18 @@ export function describe(
 /**
  * 등록·고친 뒤 들려줄 말 (A `registered`와 같음). 알림 시각은 때로 정했을 때만 붙임 (B가 바꾼 실제 시각을 알려 드리려고).
  * 시각 미정이면 "시간을 몰라서 알림은 따로 드리지 않을게요."
+ * reminder가 false면(B가 폰으로 못 보냄) "알려 드릴게요" 대신 알림이 아직 준비 중이라고 말함 (A도 reminder를 보고 같은 판단)
  */
 export function savedSpoken(
   f: Pick<TodoFields, 'title' | 'date' | 'time' | 'timeHint' | 'repeat'>,
   nextAt: string | null,
+  reminder: boolean,
   today: string,
   verb = '등록해 두었어요',
 ): string {
   const head = `${describe(f, today)}, ${verb}.`;
   if (!f.time && !f.timeHint) return `${head} 시간을 몰라서 알림은 따로 드리지 않을게요.`;
+  if (!reminder) return `${head} ${ALERT_NOT_READY}.`;
   const next = f.timeHint && nextAt ? wallClock(nextAt) : null;
   return next ? `${head} ${timePhrase(next.hour, next.minute)}에 알려 드릴게요.` : head;
 }
@@ -173,6 +180,7 @@ export function duplicateLine(title: string): string {
 
 export const PAST_DATE = '이미 지난 날짜나 시각이에요. 다시 골라 주세요';
 export const SAVE_FAILED = '지금은 적지 못했어요. 다시 눌러 주세요.';
+export const NOTHING_CHANGED = '바뀐 것이 없어요';
 
 /** 바뀐 칸만. time·time_hint는 B에서 한 묶음이라 둘 중 하나라도 바뀌면 둘 다 */
 export function changedFields(before: TodoFields, after: TodoFields): Partial<TodoFields> {

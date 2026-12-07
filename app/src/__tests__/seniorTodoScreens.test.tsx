@@ -57,6 +57,7 @@ function detail(over: Partial<TodoDetail> = {}): TodoDetail {
     sourceType: 'voice',
     clock: '15:30',
     nextAt: '2026-11-29T15:30:00+09:00',
+    reminder: true,
     today: null,
     week: null,
     spoken: { originalText: '내일 오후 세 시 반에 치과 예약 있어요', saidOn: '2026-11-27' },
@@ -201,17 +202,18 @@ describe('T3 손으로 추가', () => {
     await fireEvent.press(screen.getByText('다음'));
     expect(screen.getByText('언제 하세요?')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('오늘'));
-    expect(screen.getByText('몇 시에 알려 드릴까요?')).toBeTruthy();
+    expect(screen.getByText('몇 시에 하세요?')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('아침'));
     expect(screen.getByText('되풀이하세요?')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('매일'));
   }
 
   it('한 화면에 하나씩 묻고, 확인 문장 → 등록 → 다 된 화면', async () => {
-    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: '2026-11-29T08:00:00+09:00' });
+    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: '2026-11-29T08:00:00+09:00', reminder: true });
     await fillUntilConfirm();
     expect(screen.getByText('이렇게 등록할까요?')).toBeTruthy();
     expect(screen.getByText('매일 아침 혈압약')).toBeTruthy();
+    expect(screen.getByText('시각: 아침')).toBeTruthy(); // 저장 전에는 알림을 약속하지 않음
     await fireEvent.press(screen.getByText('네'));
     const [userId, fields, requestId] = mockApi.createTodo.mock.calls[0];
     expect(userId).toBe('u_123');
@@ -230,10 +232,35 @@ describe('T3 손으로 추가', () => {
     expect(mockRouter.dismissTo).toHaveBeenCalledWith('/senior');
   });
 
+  it('B가 폰으로 알림을 못 보내면(reminder: false) 알려 드린다고 하지 않음', async () => {
+    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: '2026-11-29T08:00:00+09:00', reminder: false });
+    await fillUntilConfirm();
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('✔ 등록해 두었어요')).toBeTruthy();
+    expect(screen.getByText('알림은 아직 준비 중이라 소리로 알려 드리지 못해요')).toBeTruthy();
+    expect(screen.queryByText(/소리로 알려 드려요/)).toBeNull();
+  });
+
+  it('오늘 한 번짜리에 지난 시각이면 몇 시 단계로 (날짜를 다시 골라도 같은 실패라서)', async () => {
+    mockApi.createTodo.mockRejectedValue(new ApiError(400, 'INVALID_DATE', 'x'));
+    await render(<NewTodoScreen />);
+    await fireEvent.changeText(screen.getByLabelText('할 일 이름'), '관리비 내기');
+    await fireEvent.press(screen.getByLabelText('할 일'));
+    await fireEvent.press(screen.getByText('다음'));
+    await fireEvent.press(screen.getByLabelText('오늘'));
+    await fireEvent.press(screen.getByLabelText('아침'));
+    await fireEvent.press(screen.getByLabelText('한 번만'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('이미 지난 날짜나 시각이에요. 다시 골라 주세요')).toBeTruthy();
+    expect(screen.getByText('몇 시에 하세요?')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('저녁'));
+    expect(screen.getByText('오늘 저녁 관리비 내기')).toBeTruthy(); // 고친 단계 → 바로 확인
+  });
+
   it('실패 뒤 같은 내용으로 다시 누르면 같은 request_id', async () => {
     mockApi.createTodo
       .mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'x'))
-      .mockResolvedValue({ todoId: 't_9', nextAt: null });
+      .mockResolvedValue({ todoId: 't_9', nextAt: null, reminder: false });
     await fillUntilConfirm();
     await fireEvent.press(screen.getByText('네'));
     expect(await screen.findByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeTruthy();
@@ -262,7 +289,7 @@ describe('T3 손으로 추가', () => {
   });
 
   it('확인에서 아니요 → 바꿀 단계 고르기, 시각을 직접 고름', async () => {
-    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: null });
+    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: null, reminder: false });
     await fillUntilConfirm();
     await fireEvent.press(screen.getByText('아니요'));
     expect(screen.getByText('무엇을 고칠까요?')).toBeTruthy();
@@ -279,7 +306,7 @@ describe('T3 손으로 추가', () => {
   });
 
   it('매주는 요일을 여러 개 고름', async () => {
-    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: null });
+    mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: null, reminder: false });
     await render(<NewTodoScreen />);
     await fireEvent.changeText(screen.getByLabelText('할 일 이름'), '수영');
     await fireEvent.press(screen.getByLabelText('할 일'));
@@ -312,6 +339,19 @@ describe('T3 고치기', () => {
     expect(mockApi.updateTodo).toHaveBeenCalledWith('u_123', 't_1', { time: null, timeHint: 'evening' });
     expect(await screen.findByText('✔ 고쳐 두었어요')).toBeTruthy();
     expect(screen.getByText('알림: 내일 오후 6시에 소리로 알려 드려요')).toBeTruthy();
+  });
+
+  it('아무것도 안 바꾸고 네 → 보내지 않고 "바뀐 것이 없어요"', async () => {
+    mockApi.fetchTodoDetail.mockResolvedValue(detail());
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('이름·종류'));
+    await fireEvent.press(screen.getByText('다음'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('바뀐 것이 없어요')).toBeTruthy();
+    expect(screen.queryByText('✔ 고쳐 두었어요')).toBeNull();
+    expect(mockApi.updateTodo).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByText('돌아가기'));
+    expect(mockRouter.back).toHaveBeenCalled();
   });
 
   it('바꿀 단계 고르기 → 이름만 바꿈', async () => {

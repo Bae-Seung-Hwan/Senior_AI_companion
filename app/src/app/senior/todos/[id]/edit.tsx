@@ -57,9 +57,10 @@ function Edit({ todo, userId, startStep }: { todo: TodoDetail; userId: string; s
   };
   const save = async (after: TodoFields) => {
     const changes = changedFields(before, after);
-    if (Object.keys(changes).length === 0) return { nextAt: todo.nextAt };
+    // 바뀐 것이 없으면 보내지 않고 "바뀐 것이 없어요" (#96 A 리뷰)
+    if (Object.keys(changes).length === 0) return 'unchanged' as const;
     const saved = await updateTodo(userId, todo.todoId, changes);
-    return { nextAt: saved.nextAt };
+    return { nextAt: saved.nextAt, reminder: saved.reminder };
   };
   return <TodoWizard mode="edit" initial={before} startStep={startStep} save={save} />;
 }

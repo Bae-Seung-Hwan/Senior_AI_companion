@@ -110,7 +110,7 @@ function TodoRow({ todo, completedAt, canComplete, failed, onDone }: RowProps) {
       {!todo.at && (
         <LinkButton
           label="시간 정하기"
-          hint="몇 시에 알려 드릴지 고릅니다"
+          hint="몇 시에 할지 고릅니다"
           onPress={() => router.push({ pathname: '/senior/todos/[id]/edit', params: { id: todo.todoId, step: 'time' } })}
         />
       )}

@@ -80,11 +80,11 @@ function Detail({ todo, userId, onChanged }: { todo: TodoDetail; userId: string;
             {line}
           </Txt>
         ))}
-        <Txt>{alertLine(hasTime, todo.nextAt, today)}</Txt>
+        <Txt>{alertLine(hasTime, todo.nextAt, todo.reminder, today)}</Txt>
         {!hasTime && (
           <LinkButton
             label="시간 정하기"
-            hint="몇 시에 알려 드릴지 고릅니다"
+            hint="몇 시에 할지 고릅니다"
             onPress={() =>
               router.push({ pathname: '/senior/todos/[id]/edit', params: { id: todo.todoId, step: 'time' } })
             }

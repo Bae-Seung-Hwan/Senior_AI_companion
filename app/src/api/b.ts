@@ -104,6 +104,8 @@ export type TodoDetail = TodoFields & {
   clock: string | null;
   /** 다음에 알릴 시각 (ISO). 끝낸 회차·지난 시각은 건너뜀. 지난 한 번짜리면 null */
   nextAt: string | null;
+  /** nextAt에 폰으로 실제 알림이 가는지. B에 폰으로 보내는 발송기가 없으면 늘 false (없는 칸도 false로 봄) */
+  reminder: boolean;
   /** 오늘 회차 (없으면 null) */
   today: { occurrenceDate: string; at: string | null; completedAt: string | null } | null;
   /** 반복만: 이번 주 월~일 */
@@ -123,6 +125,7 @@ type DetailRow = {
   source_type: string;
   clock: string | null;
   next_at: string | null;
+  reminder?: boolean;
   today: { occurrence_date: string; at: string | null; completed: boolean; completed_at: string | null } | null;
   week: { date: string; occurs: boolean; completed: boolean }[] | null;
   spoken: { original_text: string; said_on: string } | null;
@@ -140,6 +143,7 @@ function toDetail(d: DetailRow): TodoDetail {
     sourceType: d.source_type,
     clock: d.clock,
     nextAt: d.next_at,
+    reminder: d.reminder === true,
     today: d.today && {
       occurrenceDate: d.today.occurrence_date,
       at: d.today.at,
@@ -180,13 +184,17 @@ export async function createTodo(
   userId: string,
   fields: TodoFields,
   requestId: string,
-): Promise<{ todoId: string; nextAt: string | null }> {
-  const data = await sendJson<{ todo_id: string; next_at: string | null }>('POST', `${Api.todo}/senior/todos`, {
-    request_id: requestId,
-    user_id: userId,
-    ...fieldsBody(fields),
-  });
-  return { todoId: data.todo_id, nextAt: data.next_at };
+): Promise<{ todoId: string; nextAt: string | null; reminder: boolean }> {
+  const data = await sendJson<{ todo_id: string; next_at: string | null; reminder?: boolean }>(
+    'POST',
+    `${Api.todo}/senior/todos`,
+    {
+      request_id: requestId,
+      user_id: userId,
+      ...fieldsBody(fields),
+    },
+  );
+  return { todoId: data.todo_id, nextAt: data.next_at, reminder: data.reminder === true };
 }
 
 /** 고치기 (T3). 바꾼 칸만 보냄. 돌려주는 값은 상세와 같은 모양 */
