@@ -1,6 +1,6 @@
 # 기술 스택 (#1)
 
-> 상태: **앱은 확정** (React Native + Expo, 2026-12-02). **나머지는 B 제안**이고, A 의견을 받아 하나씩 정합니다. 정해진 줄은 "확정"으로 바꾸고 #68 "1. 기술 스택"에 결정을 남깁니다.
+> 상태: **앱은 확정** (React Native + Expo, 2026-12-02), **STT·TTS·LLM 확정** (2026-12-05, A 확인). **나머지는 B 제안**이고, A 의견을 받아 하나씩 정합니다. 정해진 줄은 "확정"으로 바꾸고 #68 "1. 기술 스택"에 결정을 남깁니다.
 > 조사 근거: [B 영역 기술 후보](research/b-stack.md), [STT·TTS·LLM 비교](research/voice-stack.md). 버전·리전은 2026-12-02에 확인했습니다.
 
 ## 고르는 기준: 2인 팀이 쉽게 쓸 수 있는 것
@@ -23,8 +23,8 @@
 | 로그인 | **Supabase Auth** (카카오, Apple) — 제안 | 소셜 로그인을 직접 만들지 않음. 서버는 토큰만 확인 |
 | 푸시 | **Expo Push** — 제안 | 서버에서 HTTP 요청 한 번. 긴급/일반 채널 구분 지원 |
 | 인앱결제 | **RevenueCat** — 제안 | 두 스토어를 한 API로. 월 매출 $2,500까지 무료 |
-| LLM | 대화·추출·감지 **Claude Haiku 5.5**, 하루 요약 **Claude Sonnet 5.5** | A 벤치 결론 그대로 (voice-stack.md 4장) |
-| STT·TTS | **기기 내장** (MVP) | 무료, 설치 없음. 어르신 녹음으로 비교한 뒤 바꿀지 정함 |
+| LLM | 대화·추출·감지 **Claude Haiku 5.5**, 하루 요약 **Claude Sonnet 5.5** — **확정** | A 벤치 결론 그대로 (voice-stack.md 4장) |
+| STT·TTS | **기기 내장** (MVP) — **확정** | 무료, 설치 없음. 클라우드를 붙이면 대화 원가가 4~16배 (voice-stack.md 6장). 어르신 녹음으로 비교한 뒤 바꿀지 정함 |
 | 알림톡 | MVP 이후 (솔라피) | 2026-11-24 합의 |
 
 ## 1. 앱: React Native + Expo (확정)
@@ -99,8 +99,8 @@ b-stack.md 0장 비교 그대로입니다.
 
 - **푸시: Expo Push**. 앱은 처음 켤 때 Android 채널 둘(긴급/일반)을 만들고 iOS time-sensitive를 켭니다 (b-stack.md 2장)
 - **결제: RevenueCat**. 웹훅을 B 서버가 받아 `subscriptions`를 고칩니다 (#60). 보호자가 대신 결제하는 흐름에도 맞음
-- **LLM: Claude API 직접**. Haiku 5.5(대화·할 일 추출·사기 감지·관심사·추천), Sonnet 5.5(하루 요약). A가 정한 그대로
-- **STT·TTS: 기기 내장**. TTS는 `expo-speech`(말하기 속도 조절 가능), STT는 기기 음성 인식을 쓰는 Expo 모듈. 앱이 글자로 바꿔서 A의 `POST /conversation/turns`(#79)에 보내므로 **A 서버는 소리를 다루지 않습니다**. 어르신 녹음 10개로 CLOVA·리턴제로와 비교한 뒤(voice-stack.md 5장) 바꿀지 정합니다
+- **LLM: Claude API 직접 (확정 2026-12-05)**. Haiku 5.5(대화·할 일 추출·사기 감지·관심사·추천), Sonnet 5.5(하루 요약). 실제 앱으로 잰 원가는 어르신 1명 한 달 약 $1 (voice-stack.md 6장)
+- **STT·TTS: 기기 내장 (확정 2026-12-05)**. TTS는 `expo-speech`(말하기 속도 조절 가능), STT는 기기 음성 인식을 쓰는 Expo 모듈. 앱이 글자로 바꿔서 A의 `POST /conversation/turns`(#79)에 보내므로 **A 서버는 소리를 다루지 않습니다**. 어르신 녹음 10개로 CLOVA·리턴제로와 비교한 뒤(voice-stack.md 5장) 바꿀지 정합니다
 
 ## 7. 첫 주에 할 일
 
