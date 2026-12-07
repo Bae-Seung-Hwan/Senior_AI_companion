@@ -1,7 +1,9 @@
 import json
+import os
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from companion.todos.b_client import (
     CREATED,
@@ -26,6 +28,7 @@ class StubB:
         self.responses = []
         self.received = []
         self.requests = []
+        self.auth = []  # 받은 Authorization 헤더 (없으면 None)
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -33,6 +36,7 @@ class StubB:
                 length = int(self.headers.get("Content-Length") or 0)
                 stub.received.append(json.loads(self.rfile.read(length)) if length else None)
                 stub.requests.append((self.command, self.path))
+                stub.auth.append(self.headers.get("Authorization"))
                 if not (self.path.startswith(path) if prefix else self.path == path):
                     status, body = 404, {"error": {"code": "NOT_FOUND", "message": self.path}}
                 else:
@@ -134,6 +138,79 @@ class TodoApiTest(unittest.TestCase):
         api = TodoApi("http://127.0.0.1:9", timeout=0.5, sleep=self.slept.append)
         self.assertEqual(api.register({"request_id": "rid"}).status, UNAVAILABLE)
         self.assertEqual(self.slept, [1, 3, 10])
+
+
+class ServerKeyTest(unittest.TestCase):
+    """A → B 서버 키 (docs/tech-stack.md 2장). B 배포 서버는 키가 없거나 틀리면 401."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.b = StubB(path="/", prefix=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.b.server.shutdown()
+
+    def setUp(self):
+        self.b.responses.clear()
+        self.b.auth.clear()
+        self.slept = []
+
+    def env(self, key):
+        return mock.patch.dict(os.environ, {"B_SERVER_KEY": key})
+
+    def test_키가_있으면_Bearer로_보냄(self):
+        self.b.responses.append((201, OK_BODY))
+        with self.env("k1"):
+            api = TodoApi(self.b.url, sleep=self.slept.append)
+        api.register({"request_id": "rid"})
+        self.assertEqual(self.b.auth, ["Bearer k1"])
+
+    def test_키는_환경_변수에서_읽음(self):
+        self.b.responses.extend([(201, OK_BODY), (201, OK_BODY)])
+        with self.env("from-env"):
+            TodoApi(self.b.url, sleep=self.slept.append).register({"request_id": "rid"})
+        with self.env(""):  # 비어 있으면 보내지 않음 (mock·로컬 개발)
+            TodoApi(self.b.url, sleep=self.slept.append).register({"request_id": "rid"})
+        self.assertEqual(self.b.auth, ["Bearer from-env", None])
+
+    def test_401이면_할_일은_잠깐_뒤로_안내하고_키_값은_로그에_없음(self):
+        self.b.responses.append((401, error("UNAUTHORIZED")))
+        with self.env("secret-key"):
+            api = TodoApi(self.b.url, sleep=self.slept.append)
+        with self.assertLogs("companion.b_http", "ERROR") as logs:
+            result = api.register({"request_id": "rid"})
+        self.assertEqual((result.status, result.error_code, self.slept), (UNAVAILABLE, "UNAUTHORIZED", []))
+        self.assertNotIn("secret-key", "".join(logs.output))
+
+    def test_401이면_요약은_버리지_않고_다시_보낼_상태(self):
+        from companion.reports.b_client import UNAVAILABLE as REPORT_UNAVAILABLE
+        from companion.reports.b_client import ReportApi
+
+        self.b.responses.append((401, error("UNAUTHORIZED")))
+        with self.assertLogs("companion.b_http", "ERROR"):
+            result = ReportApi(self.b.url, sleep=self.slept.append).submit({"request_id": "rid"})
+        self.assertEqual(result.status, REPORT_UNAVAILABLE)
+
+    def test_401이면_긴급_알림은_포기하지_않음(self):
+        from companion.safety.b_client import PERMANENT_FAILURES, AlertApi
+
+        self.b.responses.append((401, error("UNAUTHORIZED")))
+        with self.assertLogs("companion.b_http", "ERROR"):
+            result = AlertApi(self.b.url, sleep=self.slept.append).create({"request_id": "rid"})
+        self.assertNotIn(result.status, PERMANENT_FAILURES)
+
+    def test_403은_키_문제가_아니라_거절로_다시_보내지_않음(self):
+        from companion.safety.b_client import PERMANENT_FAILURES, AlertApi
+        from companion.todos.b_client import REJECTED
+
+        self.b.responses.append((403, error("NOT_SENIOR")))
+        result = TodoApi(self.b.url, sleep=self.slept.append).register({"request_id": "rid"})
+        self.assertEqual((result.status, result.error_code, self.slept), (REJECTED, "NOT_SENIOR", []))
+
+        self.b.responses.append((403, error("NOT_SENIOR")))
+        result = AlertApi(self.b.url, sleep=self.slept.append).create({"request_id": "rid"})
+        self.assertIn(result.status, PERMANENT_FAILURES)
 
 
 if __name__ == "__main__":
