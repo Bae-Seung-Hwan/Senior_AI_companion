@@ -418,7 +418,7 @@ def _upcoming_at(todo: dict, user: User, now: datetime, done: set[date]) -> date
     return None
 
 
-def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
+def detail(conn, user: User, todo_ref: str, now: datetime, delivers: bool = False) -> dict:
     """할 일 상세 (T2). 칸 이름은 명세 1·회차 목록과 같게.
 
     - clock: 그 할 일의 시각 (time_hint는 그 사람의 기본 시각으로 바꾼 값). null이면 시각 미정 → 알림 없음
@@ -426,6 +426,8 @@ def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
     - today: 오늘 회차가 있으면 끝냈는지 (되돌리기 버튼)
     - week: 반복 할 일만. 이번 주 월~일 날마다 회차가 있는지(occurs)와 끝냈는지 (✔ · 빈칸은 앱이 그림)
     - spoken: 말로 등록한 것만. 근거 발화와 등록한 날 (본인에게만, 로그에 남기지 않음)
+    - reminder: next_at에 폰으로 실제 알림이 가는지. 폰에 보내는 발송기가 없으면(`log`·`off`) 늘 false.
+      앱이 "소리로 알려 드려요"라고 해도 되는지를 이걸로 정함 (#96 A 리뷰, 등록 응답의 reminder와 같은 뜻)
     """
     todo = _todo_for(conn, user, todo_ref, _DETAIL_COLUMNS)
     today = now.astimezone(user.tz).date()
@@ -460,6 +462,7 @@ def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
         spoken = {"original_text": todo["original_text"],
                   "said_on": todo["created_at"].astimezone(user.tz).date().isoformat()}
 
+    next_at = _upcoming_at(todo, user, now, set(done))
     return {
         "todo_id": to_ref("t", todo["id"]),
         "kind": todo["kind"],
@@ -470,14 +473,15 @@ def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
         "repeat": {"freq": todo["repeat_freq"], "weekdays": todo["repeat_weekdays"]} if todo["repeat_freq"] else None,
         "source_type": todo["source_type"],
         "clock": clock.strftime("%H:%M") if clock else None,
-        "next_at": iso(_upcoming_at(todo, user, now, set(done)), user),
+        "next_at": iso(next_at, user),
+        "reminder": delivers and next_at is not None,
         "today": today_block,
         "week": week,
         "spoken": spoken,
     }
 
 
-def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
+def update(conn, user: User, todo_ref: str, body, now: datetime, delivers: bool = False) -> dict:
     """고치기 (T3). 보낸 칸만 바꾸고 상세(T2)와 같은 모양을 돌려줌.
 
     - time·time_hint는 한 묶음: 둘 중 하나라도 보내면 둘 다 그 값으로 (안 보낸 쪽은 null). 둘 다 null이면 시각 미정
@@ -560,7 +564,7 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
             # 안 보낸 알림은 모두 취소하고 새 날짜·시각으로 다시 예약 (그 회차가 이미 울렸으면 그날은 다시 안 울림)
             reminders.cancel_unsent(conn, old["id"])
             reminders.plan(conn, _todo_for(conn, user, todo_ref), user, now)
-    return detail(conn, user, todo_ref, now)
+    return detail(conn, user, todo_ref, now, delivers)
 
 
 def delete(conn, user: User, todo_ref: str, now: datetime) -> dict:

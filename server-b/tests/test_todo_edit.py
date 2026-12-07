@@ -89,6 +89,7 @@ def test_말로_등록한_한_번짜리_상세(client):
         "todo_id": tid, "kind": "appointment", "title": "치과 예약", "date": "2026-12-04",
         "time": "15:30", "time_hint": None, "repeat": None, "source_type": "voice",
         "clock": "15:30", "next_at": "2026-12-04T15:30:00+09:00",
+        "reminder": False,  # 폰에 보내는 발송기가 아직 없음
         "today": None,  # 내일 일이라 오늘 회차 없음
         "week": None,  # 반복만
         "spoken": {"original_text": "내일 오후 세 시 반에 치과 예약 있어요", "said_on": "2026-12-03"},

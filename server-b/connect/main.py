@@ -173,12 +173,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/senior/todos/{todo_id}")
     def todo_detail(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
-        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now)
+        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now, settings.delivers)
 
     @app.patch("/senior/todos/{todo_id}")
     def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         user = senior(conn, body.get("user_id"), settings)
-        return todos.update(conn, user, todo_id, body, now)
+        return todos.update(conn, user, todo_id, body, now, settings.delivers)
 
     @app.delete("/senior/todos/{todo_id}")
     def delete_todo(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):

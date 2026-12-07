@@ -36,6 +36,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
   "source_type": "voice",
   "clock": "08:00",
   "next_at": "2026-12-04T08:00:00+09:00",
+  "reminder": false,
   "today": {"occurrence_date": "2026-12-03", "at": "2026-12-03T08:00:00+09:00", "completed": true, "completed_at": "2026-12-03T08:05:00+09:00"},
   "week": [{"date": "2026-11-30", "occurs": true, "completed": true}, "… 월~일 7개"],
   "spoken": {"original_text": "혈압약은 매일 아침 먹어야 해요", "said_on": "2026-11-30"}
@@ -45,6 +46,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - `date`: 한 번짜리는 그날, 반복은 시작일
 - `clock`: 그 할 일의 시각 (`time_hint`는 그 사람의 기본 시각으로 바꾼 값). `null`이면 시각 미정 → "시간을 정하지 않아서 알림이 없어요"
 - `next_at`: 다음에 알릴 시각. 끝낸 회차와 지난 시각은 건너뜀 (오늘 약을 드셨으면 내일 아침). 지난 한 번짜리면 `null`
+- `reminder`: `next_at`에 폰으로 실제 알림이 가는지. 폰에 보내는 발송기가 없으면 늘 `false` (등록 응답의 `reminder`와 같은 뜻). 앱은 `true`일 때만 "소리로 알려 드려요"라고 함. 고치기(PATCH) 응답도 같음
 - `today`: 오늘 회차가 있을 때만 (되돌리기 버튼). 없으면 `null`
 - `week`: 반복만. 이번 주 월~일마다 회차가 있는지(`occurs`)와 끝냈는지. ✔(끝냄)·점(지난 회차인데 안 끝냄)·빈칸(회차 없음, 오늘 뒤)은 앱이 그림
 - `spoken`: 말로 등록한 것(`voice`)만. 근거 발화는 **어르신 본인 앱에만** 내보냄 (보호자 API·로그에는 없음)

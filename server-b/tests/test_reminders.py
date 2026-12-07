@@ -477,3 +477,17 @@ def test_알겠어요는_일정_알림에만(client, db, notifier):
     res = client.post(f"/senior/reminders/{reminder_id(db, tid)}/ack", json={"user_id": "u_123"})
     assert error(res) == (400, "INVALID_REQUEST")
     assert rows(db, tid)[1] == ("12-03 21:10", "repeat", "scheduled")  # 약 다시 알림은 그대로
+
+
+def test_상세와_고치기_응답의_reminder(client, db, monkeypatch):
+    # 앱이 "소리로 알려 드려요"를 이걸로 정함 (#96 A 리뷰). 발송기가 없으면 false
+    res = client.post("/senior/todos", json={"request_id": str(uuid.uuid4()), "user_id": "u_123", "kind": "task",
+                                             "title": "손으로", "date": "2026-12-04", "time": "09:00",
+                                             "time_hint": None, "repeat": None})
+    tid = res.json()["todo_id"]
+    get = lambda: client.get(f"/senior/todos/{tid}", params={"user_id": "u_123"}).json()
+    assert get()["reminder"] is False
+    monkeypatch.setattr(config_module, "DELIVERING", frozenset({"off"}))  # 폰에 보내는 발송기가 있다고 침
+    assert get()["reminder"] is True
+    patched = client.patch(f"/senior/todos/{tid}", json={"user_id": "u_123", "time": None, "time_hint": None})
+    assert (patched.json()["next_at"], patched.json()["reminder"]) == (None, False)  # 시각 미정이면 알림 없음
