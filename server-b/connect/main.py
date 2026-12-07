@@ -150,9 +150,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.post("/todos", dependencies=[Depends(require_server_key)])
-    def create_todo(body: Body, conn: Db, now: Now):
+    def create_todo(body: Body, conn: Db, now: Now, settings: Conf):
         user = require_senior(load_user(conn, body.get("user_id")))
-        status, resp = todos.create(conn, user, body, now)
+        status, resp = todos.create(conn, user, body, now, delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
     def senior(conn, ref, settings) -> User:
@@ -167,8 +167,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/senior/todos")
     def add_todo(body: Body, conn: Db, now: Now, settings: Conf):
         # 검사·중복·request_id는 명세 1과 같고, 근거 발화·대화 출처만 없음 (source_type "manual")
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
-        status, resp = todos.create(conn, user, body, now, source_type="manual")
+        user = senior(conn, body.get("user_id"), settings)
+        status, resp = todos.create(conn, user, body, now, source_type="manual", delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
     @app.get("/senior/todos/{todo_id}")
@@ -177,7 +177,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.patch("/senior/todos/{todo_id}")
     def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        user = senior(conn, body.get("user_id"), settings)
         return todos.update(conn, user, todo_id, body, now)
 
     @app.delete("/senior/todos/{todo_id}")
@@ -199,12 +199,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/senior/reminders/{reminder_id}/snooze")
     def snooze_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        user = senior(conn, body.get("user_id"), settings)
         return reminders.snooze(conn, user, reminder_id, now)
 
     @app.post("/senior/reminders/{reminder_id}/ack")
     def ack_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
+        user = senior(conn, body.get("user_id"), settings)
         return reminders.acknowledge(conn, user, reminder_id, now)
 
     return app

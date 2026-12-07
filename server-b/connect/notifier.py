@@ -191,7 +191,9 @@ class Notifier:
             user = load_user(conn, to_ref("u", row["user_id"]))
         except ApiError:
             return drop("없는 사용자")
-        if row["reminder_kind"] == "repeat" and user.is_quiet(now.astimezone(user.tz).time()):
+        # 스레드가 도는 시각(now)이 아니라 정한 시각으로 봄: snooze가 받아 준 기준과 같게.
+        # 21:59:50으로 받아 준 다시 알림을 22:00:10에 처리하면서 버리지 않게 (#90 A 재리뷰)
+        if row["reminder_kind"] == "repeat" and user.is_quiet(row["scheduled_at"].astimezone(user.tz).time()):
             return drop("방해 금지 시간의 다시 알림")
         clock = clock_of(row, user)
         if clock is None:  # 시각을 지운 뒤 남은 줄 (고치기가 취소하지만 한 번 더)

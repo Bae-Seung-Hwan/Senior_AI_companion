@@ -7,6 +7,7 @@ import psycopg
 import pytest
 
 from conftest import KST, SERVER_KEY, make_client
+from connect import config as config_module
 from connect import notifier as notifier_module
 from connect import reminders as reminders_module
 from connect.notifier import Notifier, Push, SendResult
@@ -112,7 +113,17 @@ def test_등록하면_오늘_내일_회차에_정한_시각_줄(client, db):
     assert len(rows(db, evening)) == 2 and len(rows(db, morning)) == 1
 
 
-def test_등록_응답의_reminder는_실제로_예약됐는지(client, db):
+def test_폰에_보내는_발송기가_없으면_reminder는_false(client, db):
+    # 알림 줄은 만들지만 log·off는 폰에 안 보내서, A가 "알려 드릴게요"라고 하지 않게 (#90 A 재리뷰)
+    res = client.post("/todos", headers=AUTH, json={
+        "request_id": str(uuid.uuid4()), "user_id": "u_123", "kind": "task", "title": "할 일", "date": "2026-12-03",
+        "time": "21:00", "time_hint": None, "repeat": None, "original_text": "말", "source": {}})
+    assert res.status_code == 201 and res.json()["reminder"] is False
+    assert len(rows(db, res.json()["todo_id"])) == 1
+
+
+def test_등록_응답의_reminder는_실제로_예약됐는지(client, db, monkeypatch):
+    monkeypatch.setattr(config_module, "DELIVERING", frozenset({"off"}))  # 폰에 보내는 발송기가 있다고 침
     def created(**over):
         b = {"request_id": str(uuid.uuid4()), "user_id": "u_123", "kind": "task", "title": "할 일",
              "date": "2026-12-03", "time": "21:00", "time_hint": None, "repeat": None,
@@ -436,3 +447,33 @@ def test_서버를_켜면_알림_스레드가_돌고_끄면_멈춤(db, db_url, c
     with make_client(db_url, clock, notifier="log"):
         assert any(t.name == "notifier" for t in threading.enumerate())
     assert not any(t.name == "notifier" and t.is_alive() for t in threading.enumerate())
+
+
+def test_방해_금지_직전에_받아_준_다시_알림은_스레드가_늦게_돌아도_보냄(client, db, notifier, sender, clock):
+    # 21:49:50에 미루기 → 21:59:50. 스레드가 22:00:10에 돌아도 정한 시각 기준이라 버리지 않음 (#90 A 재리뷰)
+    tid = add(client, time="21:45")
+    notifier.run_once(at(2026, 12, 3, 21, 45))
+    clock.set(2026, 12, 3, 21, 49, 50)
+    res = client.post(f"/senior/reminders/{reminder_id(db, tid)}/snooze", json={"user_id": "u_123"})
+    assert res.status_code == 200 and res.json()["repeat_at"] == "2026-12-03T21:59:50+09:00"
+    assert notifier.run_once(at(2026, 12, 3, 22, 0, 10))["sent"] == 1
+    assert sender.pushes[-1].body == "혈압약, 다시 알려 드려요"
+
+
+def test_미루는_시각에_같은_할_일의_다른_알림이_있으면_1분_밀음(client, db, notifier, clock):
+    tid = add(client)
+    notifier.run_once(at(2026, 12, 3, 21, 0))
+    db.execute("INSERT INTO reminders (todo_id, occurrence_date, scheduled_at, kind) VALUES (%s, '2026-12-04', %s, 'due')",
+               (num(tid), at(2026, 12, 3, 21, 14)))
+    clock.set(2026, 12, 3, 21, 4)
+    res = client.post(f"/senior/reminders/{reminder_id(db, tid)}/snooze", json={"user_id": "u_123"})
+    assert res.status_code == 200, res.text  # 500(UniqueViolation)이 아니라
+    assert res.json()["repeat_at"] == "2026-12-03T21:15:00+09:00"
+
+
+def test_알겠어요는_일정_알림에만(client, db, notifier):
+    tid = add(client)  # 혈압약
+    notifier.run_once(at(2026, 12, 3, 21, 0))
+    res = client.post(f"/senior/reminders/{reminder_id(db, tid)}/ack", json={"user_id": "u_123"})
+    assert error(res) == (400, "INVALID_REQUEST")
+    assert rows(db, tid)[1] == ("12-03 21:10", "repeat", "scheduled")  # 약 다시 알림은 그대로

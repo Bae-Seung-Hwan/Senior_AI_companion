@@ -33,9 +33,14 @@ def test_ID_만들기():
     assert to_ref("t", 7) == "t_7"
 
 
-def test_알림_스레드는_기본이_로그만이고_끌_수_있음():
+def test_알림_스레드는_로컬_기본이_로그만이고_배포_기본은_꺼짐():
     base = {"DATABASE_URL": "postgresql://x", "CONNECT_ENV": "dev"}
     assert load_settings(base).notifier == "log"
     assert load_settings({**base, "B_NOTIFIER": "off"}).notifier == "off"
+    # 배포에서 log를 켜 두면 줄은 "보냄"인데 폰은 안 울림 → 기본은 끔 (#90 A 재리뷰)
+    prod = {"DATABASE_URL": "postgresql://x", "B_SERVER_KEY": "k"}
+    assert load_settings(prod).notifier == "off"
+    # log·off는 폰에 보내지 않아서 reminder: true를 주지 않음
+    assert not load_settings(base).delivers and not load_settings(prod).delivers
     with pytest.raises(ConfigError):
         load_settings({**base, "B_NOTIFIER": "expo"})  # Expo 계정이 생기면 더함

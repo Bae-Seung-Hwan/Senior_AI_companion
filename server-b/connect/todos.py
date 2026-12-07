@@ -197,13 +197,14 @@ def _reminder_set(conn, todo: dict, at: datetime | None, user: User) -> bool:
     ).fetchone() is not None
 
 
-def _created_response(conn, todo: dict, user: User) -> dict:
+def _created_response(conn, todo: dict, user: User, delivers: bool) -> dict:
     # 재요청에도 "처음 결과 그대로"가 되게 만든 시각을 기준으로 다음 알림을 셈.
     # 단 time_hint의 시각(아침 08:00 등)은 지금 설정을 씀: 그 사이 어르신이 아침 시각을 바꿨으면
     # 재요청의 next_at도 바뀐 시각 (알림도 바뀐 시각에 울리므로 그게 맞음, README에 적음)
     at = next_at(todo, user, todo["created_at"])
     return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user),
-            "reminder": _reminder_set(conn, todo, at, user)}
+            # 폰에 실제로 보내는 발송기가 없으면 false: A가 "알려 드릴게요"라고 하지 않게 (#90 A 재리뷰)
+            "reminder": delivers and _reminder_set(conn, todo, at, user)}
 
 
 def _by_request_id(conn, request_id: str) -> dict | None:
@@ -212,11 +213,11 @@ def _by_request_id(conn, request_id: str) -> dict | None:
     return conn.execute(f"SELECT {_TODO_COLUMNS} FROM todos WHERE request_id = %s", (request_id,)).fetchone()
 
 
-def _same_request(conn, existing: dict, user: User) -> tuple[int, dict]:
+def _same_request(conn, existing: dict, user: User, delivers: bool) -> tuple[int, dict]:
     if existing["user_id"] != user.id:
         # 다른 사람에게 쓴 request_id면 그 사람의 할 일을 돌려주지 않음
         raise invalid("request_id가 이미 다른 요청에 쓰였습니다")
-    return 200, _created_response(conn, existing, user)
+    return 200, _created_response(conn, existing, user, delivers)
 
 
 def _dup_id(conn, user: User, v: dict) -> int | None:
@@ -237,12 +238,13 @@ def _duplicate(dup_id: int) -> ApiError:
     return ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다", existing_todo_id=to_ref("t", dup_id))
 
 
-def create(conn, user: User, body, now: datetime, source_type: str = "voice") -> tuple[int, dict]:
+def create(conn, user: User, body, now: datetime, source_type: str = "voice", *,
+           delivers: bool = False) -> tuple[int, dict]:
     """(HTTP 상태, 응답). 같은 request_id면 (200, 처음 결과), 같은 할 일이 있으면 409 DUPLICATE_TODO."""
     rid = require_uuid(body.get("request_id") if isinstance(body, dict) else None)
     existing = _by_request_id(conn, rid)
     if existing:
-        return _same_request(conn, existing, user)
+        return _same_request(conn, existing, user, delivers)
 
     v = validate_new(body, user, now, manual=source_type == "manual")
     # 같은 할 일과 부딪쳤는데 그 사이 원래 할 일이 지워졌으면(그래서 찾지 못하면) 한 번 더 넣어 봄.
@@ -269,7 +271,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
         except pg_errors.UniqueViolation as e:
             constraint = e.diag.constraint_name
             if constraint == "todos_request_id_key":  # 같은 request_id가 동시에 두 번 온 경우
-                return _same_request(conn, _by_request_id(conn, rid), user)
+                return _same_request(conn, _by_request_id(conn, rid), user, delivers)
             if constraint != "todos_no_dup":
                 raise
             dup = _dup_id(conn, user, v)
@@ -277,7 +279,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
                 raise _duplicate(dup) from None
             if attempt == 2:
                 raise
-    return 201, _created_response(conn, row, user)
+    return 201, _created_response(conn, row, user, delivers)
 
 
 # ─── 어르신 앱: 회차 목록·끝냄·되돌리기 ─────────────

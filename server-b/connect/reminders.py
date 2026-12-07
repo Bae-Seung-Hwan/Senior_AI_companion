@@ -11,7 +11,9 @@
 
 from datetime import date, datetime, timedelta
 
-from .errors import ApiError
+from psycopg import errors as pg_errors
+
+from .errors import ApiError, invalid
 from .ids import from_ref, to_ref
 from .occurrences import clock_of, occurs_on
 from .users import User
@@ -88,7 +90,7 @@ def _reminder_for(conn, user: User, ref: str) -> dict:
     if rid is not None:
         row = conn.execute(
             """
-            SELECT r.id, r.todo_id, r.occurrence_date, r.kind
+            SELECT r.id, r.todo_id, r.occurrence_date, r.kind, t.kind AS todo_kind
               FROM reminders r JOIN todos t ON t.id = r.todo_id
              WHERE r.id = %s AND t.user_id = %s AND t.deleted_at IS NULL
             """,
@@ -117,16 +119,30 @@ def snooze(conn, user: User, reminder_ref: str, now: datetime) -> dict:
         if repeat is None:
             raise ApiError(409, "REPEAT_NOT_AVAILABLE", "다시 알림을 이미 보냈거나 대답하셨습니다")
         at = now + REPEAT_AFTER
-        if user.is_quiet(at.astimezone(user.tz).time()):
-            raise ApiError(409, "QUIET_HOURS", "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요")
-        conn.execute("UPDATE reminders SET scheduled_at = %s WHERE id = %s", (at, repeat["id"]))
+        for _ in range(3):
+            if user.is_quiet(at.astimezone(user.tz).time()):
+                raise ApiError(409, "QUIET_HOURS", "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요")
+            try:
+                with conn.transaction():
+                    conn.execute("UPDATE reminders SET scheduled_at = %s WHERE id = %s", (at, repeat["id"]))
+                break
+            except pg_errors.UniqueViolation:
+                # 같은 할 일의 다른 줄이 꼭 그 시각에 있음 (reminders_one_time). 1분 밀어서 다시 (#90 A 재리뷰)
+                at += timedelta(minutes=1)
+        else:
+            raise ApiError(409, "REPEAT_NOT_AVAILABLE", "다시 알림을 잡지 못했습니다")
     return {"reminder_id": to_ref("r", r["id"]), "repeat_reminder_id": to_ref("r", repeat["id"]),
             "repeat_at": iso(at, user)}
 
 
 def acknowledge(conn, user: User, reminder_ref: str, now: datetime) -> dict:
-    """알겠어요 (일정): 끝냄으로 적지 않고 그 회차의 다시 알림만 취소. 여러 번 눌러도 같음."""
+    """알겠어요 (일정): 끝냄으로 적지 않고 그 회차의 다시 알림만 취소. 여러 번 눌러도 같음.
+
+    일정에만 씀 (T6: 약·할 일은 "먹었어요"·"했어요"로 끝냄). 약 알림에 부르면 끝냄 기록 없이 다시 알림만
+    없어지므로 400 (#90 A 재리뷰)."""
     r = _reminder_for(conn, user, reminder_ref)
+    if r["todo_kind"] != "appointment":
+        raise invalid("알겠어요는 일정 알림에만 씁니다")
     with conn.transaction():
         cancel_unsent(conn, r["todo_id"], r["occurrence_date"], kind="repeat")
     return {"reminder_id": to_ref("r", r["id"]), "acknowledged": True}

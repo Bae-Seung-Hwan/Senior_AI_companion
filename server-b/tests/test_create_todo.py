@@ -38,7 +38,7 @@ def test_한_번짜리_일정_등록(client, db):
     assert res.status_code == 201
     data = res.json()
     assert data == {"todo_id": data["todo_id"], "title": "치과 예약",
-                    "next_at": "2026-12-04T15:30:00+09:00", "reminder": True}  # 정한 시각 알림 줄 (#47)
+                    "next_at": "2026-12-04T15:30:00+09:00", "reminder": False}  # 폰에 보내는 발송기가 아직 없음
     # 어르신 계정에 source_type voice, 원문·대화 참조와 함께 저장
     saved = db.execute(
         "SELECT user_id, source_type, original_text, conversation_id, message_id FROM todos WHERE id = %s",
