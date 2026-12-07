@@ -151,13 +151,23 @@ class SpeechTest(unittest.TestCase):
 
     def test_registered_with_hint_says_actual_time(self):
         m = TodoDraft("medication", "혈압약", "…", time_hint="morning", repeat=Repeat("daily"))
-        self.assertEqual(speech.registered(m, TODAY, "2026-11-25T08:00:00+09:00"),
+        self.assertEqual(speech.registered(m, TODAY, "2026-11-25T08:00:00+09:00", reminder=True),
                          "매일 아침 혈압약, 등록해 두었어요. 오전 8시에 알려 드릴게요.")
         # B가 UTC로 보내도 한국 시간으로 읽음
-        self.assertEqual(speech.registered(m, TODAY, "2026-11-24T23:00:00+00:00"),
+        self.assertEqual(speech.registered(m, TODAY, "2026-11-24T23:00:00+00:00", reminder=True),
                          "매일 아침 혈압약, 등록해 두었어요. 오전 8시에 알려 드릴게요.")
         self.assertEqual(speech.registered(m, TODAY, None),
                          "매일 아침 혈압약, 등록해 두었어요. 시간을 몰라서 알림은 따로 드리지 않을게요.")
+
+    def test_registered_without_reminder_does_not_promise(self):
+        # B가 폰으로 알림을 못 보내면(reminder false) "알려 드릴게요"라고 하지 않음 (명세 1, #96 리뷰)
+        m = TodoDraft("medication", "혈압약", "…", time_hint="morning", repeat=Repeat("daily"))
+        self.assertEqual(speech.registered(m, TODAY, "2026-11-25T08:00:00+09:00", reminder=False),
+                         "매일 아침 혈압약, 등록해 두었어요. 알림은 아직 준비 중이라 소리로 알려 드리지 못해요.")
+        exact = TodoDraft("appointment", "치과 예약", "…", date=TODAY, time=dt.time(15, 30))
+        self.assertEqual(speech.registered(exact, TODAY, "2026-11-24T15:30:00+09:00", reminder=False),
+                         f"{speech.describe(exact, TODAY)}, 등록해 두었어요. 알림은 아직 준비 중이라 소리로 알려 드리지 못해요.")
+        self.assertNotIn("알려 드릴게요", speech.registered(m, TODAY, "2026-11-25T08:00:00+09:00"))  # 기본은 false
 
 
 if __name__ == "__main__":

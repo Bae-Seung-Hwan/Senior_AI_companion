@@ -255,7 +255,7 @@ class TodoConversation:
         result = self.api.register(body)
         if result.status in (CREATED, REPLAYED):
             self._settle()
-            return speech.registered(draft, self.today, result.todo.get("next_at"))
+            return speech.registered(draft, self.today, result.todo.get("next_at"), result.todo.get("reminder") is True)
         if result.status == DUPLICATE:
             self._settle()
             return speech.already_registered(draft)
