@@ -509,8 +509,11 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
             if body["date"] is None:
                 raise invalid("date는 비울 수 없습니다")
             v["date"] = parse_date(body["date"], "date")
-        if v["repeat_freq"] is not None and old["repeat_freq"] is None and v["date"] == old["date"]:
-            # 한 번짜리를 반복으로: 날짜를 안 바꿨으면(안 보냈거나 그대로 보냄) 지난 날이 시작일이 되지 않게
+        repeat_changed = (v["repeat_freq"], v["repeat_weekdays"]) != (old["repeat_freq"], old["repeat_weekdays"])
+        if v["repeat_freq"] is not None and repeat_changed and v["date"] == old["date"]:
+            # 반복을 새로 켜거나 주기·요일을 바꿨는데 날짜는 그대로(안 보냈거나 그대로 보냄)면 오늘부터.
+            # 시작일을 두면 새 요일이 지난 날에도 적용돼 원래 할 날이 아니던 날에 "안 함(·)"이 찍힘 (#89 A 재리뷰).
+            # 지난 완료 기록은 지우지 않음
             v["date"] = max(old["date"], today)
 
         schedule = ("date", "time", "time_hint", "repeat_freq", "repeat_weekdays")
@@ -521,6 +524,9 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
             check_not_past(v["date"], v["time"], v["time_hint"], v["repeat_freq"], user, now)
         # 반복을 끌 때만 종료일을 지움. 시각·요일·시작일을 고쳐도 그대로 (PATCH로는 다시 넣을 수 없음)
         repeat_until = None if v["repeat_freq"] is None else old["repeat_until"]
+        if repeat_until is not None and v["date"] > repeat_until:
+            # 끝나는 날보다 뒤에 시작하면 회차가 하나도 없어 모든 목록에서 사라짐 (#89 A 재리뷰)
+            raise bad("INVALID_DATE", "반복이 끝나는 날보다 뒤에 시작할 수 없습니다")
 
         # 부딪친 할 일이 그 사이 지워졌으면 다시 해 봄 (등록과 같음, #87 A 재리뷰)
         for attempt in range(3):

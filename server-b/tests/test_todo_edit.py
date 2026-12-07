@@ -279,8 +279,11 @@ def test_요일을_바꾸면_회차가_없어진_날의_예전_기록은_끝냄�
     db.execute("INSERT INTO todo_completions (todo_id, occurrence_date, source) VALUES (%s, '2026-11-30', 'tap')",
                (num(tid),))
     d = ok(patch(client, tid, repeat={"freq": "weekly", "weekdays": ["TUE", "THU"]}))
+    # 새 요일은 오늘(12/03 목)부터: 원래 할 날이 아니던 지난 화요일에 "안 함"이 찍히지 않음 (#89 A 재리뷰)
+    assert d["date"] == "2026-12-03"
     assert d["week"][0] == {"date": "2026-11-30", "occurs": False, "completed": False}
-    assert d["week"][1] == {"date": "2026-12-01", "occurs": True, "completed": False}
+    assert d["week"][1] == {"date": "2026-12-01", "occurs": False, "completed": False}
+    assert d["week"][3] == {"date": "2026-12-03", "occurs": True, "completed": False}
     assert db.execute("SELECT count(*) FROM todo_completions").fetchone()[0] == 1  # 기록은 지우지 않음
 
 
@@ -399,3 +402,25 @@ def test_로그인_전에는_배포에서_앱_API를_막음(db, db_url, clock, c
             "delete": lambda: delete(prod, "t_1"),
         }[call]()
     assert error(res) == (401, "UNAUTHORIZED")
+
+
+def test_매일을_매주로_바꾸면_오늘부터(client, db):
+    tid = voice(client, kind="medication", title="혈압약", date=None, time="09:00", repeat={"freq": "daily"})
+    db.execute("UPDATE todos SET date = '2026-11-30' WHERE id = %s", (num(tid),))
+    d = ok(patch(client, tid, repeat={"freq": "weekly", "weekdays": ["MON", "TUE"]}))
+    assert d["date"] == "2026-12-03"
+    assert [w["occurs"] for w in d["week"][:2]] == [False, False]  # 지난 월·화에 "안 함"이 안 찍힘
+
+
+def test_요일을_안_바꾸고_시각만_고치면_시작일은_그대로(client, db):
+    tid = voice(client, kind="medication", title="혈압약", date=None, time="09:00", repeat={"freq": "daily"})
+    db.execute("UPDATE todos SET date = '2026-11-30' WHERE id = %s", (num(tid),))
+    assert ok(patch(client, tid, time="08:00"))["date"] == "2026-11-30"
+
+
+def test_반복이_끝나는_날보다_뒤에_시작하면_400(client, db):
+    tid = voice(client, kind="medication", title="혈압약", date=None, time="09:00", repeat={"freq": "daily"})
+    db.execute("UPDATE todos SET repeat_until = '2026-12-10' WHERE id = %s", (num(tid),))
+    res = patch(client, tid, date="2026-12-15")
+    assert (res.status_code, res.json()["error"]["code"]) == (400, "INVALID_DATE")
+    assert ok(patch(client, tid, date="2026-12-10"))["date"] == "2026-12-10"  # 끝나는 날 당일은 됨
