@@ -600,6 +600,11 @@ class ApiServerTest(unittest.TestCase):
         other = on.options("/conversation/turns", headers={"Origin": "http://evil.example",
                                                            "Access-Control-Request-Method": "POST"})
         self.assertNotIn("access-control-allow-origin", other.headers)
+        # 본문 길이에서 거절한 응답(limit_body)에도 헤더가 붙어야 앱이 "다시 보내기" 대신 제대로 안내함
+        big = on.post("/conversation/turns", content=b"x" * 20000,
+                      headers={**origin, "Content-Type": "application/json"})
+        self.assertEqual((big.status_code, big.headers.get("access-control-allow-origin")),
+                         (400, "http://localhost:8081"))
 
 
 class ApiServerErrorTest(unittest.TestCase):

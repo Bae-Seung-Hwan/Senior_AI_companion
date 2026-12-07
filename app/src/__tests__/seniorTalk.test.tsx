@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native';
+import { AccessibilityInfo } from 'react-native';
 
 import type { TurnReply } from '@/api/companion';
 import { ApiError } from '@/api/http';
@@ -11,6 +12,7 @@ import {
   SEND_FAILED,
   SPEECH_RATE,
 } from '@/lib/talk';
+import { useTalk } from '@/lib/useTalk';
 import type { Heard } from '@/voice/recognizer';
 
 jest.mock('react-native-safe-area-context', () => {
@@ -193,4 +195,48 @@ it('화면을 떠나면 듣기와 읽기를 멈춤', async () => {
   await view.unmount();
   expect(mockListens[0].cancel).toHaveBeenCalled();
   expect(mockStopSpeaking).toHaveBeenCalled();
+});
+
+it('손이 떨려 말하기가 두 번 눌려도 한 번만 듣고 한 번만 보냄 (다른 message_id로 두 번 가지 않게)', async () => {
+  mockSendTurn.mockResolvedValue(reply());
+  const { result } = await renderHook(() => useTalk('u_123'));
+  const start = result.current.startListening; // 다시 그리기 전의 같은 함수로 두 번
+  await act(async () => {
+    void start();
+    void start();
+  });
+  expect(mockListens).toHaveLength(1);
+  await act(async () => mockListens[0].finish({ kind: 'text', text: '119 불러 줘' }));
+  expect(mockSendTurn).toHaveBeenCalledTimes(1);
+});
+
+it('답을 기다리는 중에는 다시 보내기·말하기가 겹치지 않음', async () => {
+  let answer: (r: TurnReply) => void = () => {};
+  mockSendTurn.mockRejectedValueOnce(new ApiError(0, 'NETWORK', '서버에 연결하지 못했어요'));
+  mockSendTurn.mockImplementationOnce(() => new Promise<TurnReply>((r) => (answer = r)));
+  const { result } = await renderHook(() => useTalk('u_123'));
+  await act(async () => {
+    void result.current.startListening();
+  });
+  await act(async () => mockListens[0].finish({ kind: 'text', text: '손주가 왔어요' }));
+  const resend = result.current.resend;
+  await act(async () => {
+    void resend();
+    void resend();
+    void result.current.startListening();
+  });
+  expect(mockSendTurn).toHaveBeenCalledTimes(2);
+  expect(mockListens).toHaveLength(1);
+  await act(async () => answer(reply()));
+  expect(result.current.phase).toBe('idle');
+});
+
+it('답은 TTS로만 읽고 화면 읽기 도구에는 보내지 않음 (두 목소리가 겹치지 않게)', async () => {
+  const announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibility');
+  mockSendTurn.mockResolvedValue(reply());
+  await render(<SeniorTalk />);
+  await talk({ kind: 'text', text: '오늘 손주가 다녀갔어요' });
+  expect(mockSpeak).toHaveBeenCalled();
+  expect(announce).not.toHaveBeenCalled();
+  announce.mockRestore();
 });

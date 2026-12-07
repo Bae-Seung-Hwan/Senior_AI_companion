@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo } from 'react-native';
 
 import { type CallAction, sendTurn } from '@/api/companion';
 import { ApiError } from '@/api/http';
@@ -49,6 +48,11 @@ export function useTalk(userId: string) {
   const nextId = useRef(1);
   /** 어르신이 새로 누를 때마다 1씩. 늦게 끝난 앞 읽기가 지금 상태(듣는 중 등)를 덮지 않게 */
   const press = useRef(0);
+  /**
+   * 듣는 중이거나 A의 답을 기다리는 중. phase(화면 상태)는 다시 그린 뒤에야 바뀌어서,
+   * 손이 떨려 두 번 눌리면 둘 다 통과해 같은 말이 다른 message_id로 두 번 가므로 이걸로 막음
+   */
+  const busy = useRef(false);
 
   useEffect(() => {
     alive.current = true;
@@ -73,7 +77,7 @@ export function useTalk(userId: string) {
     const mine = press.current;
     if (!alive.current) return false;
     setPhase('speaking');
-    AccessibilityInfo.announceForAccessibility(text);
+    // 화면 읽기 도구(announceForAccessibility)에는 보내지 않음: TTS가 이미 읽어서 두 목소리가 겹침
     await speak(text, SPEECH_RATE);
     const current = alive.current && press.current === mine;
     if (current) setPhase('idle');
@@ -106,6 +110,7 @@ export function useTalk(userId: string) {
       try {
         answer = await sendTurn(userId, text, messageId);
       } catch (e) {
+        busy.current = false;
         if (!alive.current) return;
         if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
           await tell(NOT_UNDERSTOOD);
@@ -116,6 +121,7 @@ export function useTalk(userId: string) {
         }
         return;
       }
+      busy.current = false;
       if (!alive.current) return;
       addTurn('ai', answer.reply);
       setCall(answer.action);
@@ -128,7 +134,8 @@ export function useTalk(userId: string) {
 
   /** 큰 버튼 "말하기" */
   const startListening = useCallback(async () => {
-    if (phase === 'listening' || phase === 'thinking') return;
+    if (busy.current) return;
+    busy.current = true;
     press.current++;
     stopSpeaking();
     setNotice(null);
@@ -142,6 +149,7 @@ export function useTalk(userId: string) {
     listening.current = null;
     if (!alive.current) return;
     setPartial('');
+    if (heard.kind !== 'text') busy.current = false; // 'text'면 send가 답을 받은 뒤 풂
     switch (heard.kind) {
       case 'text':
         addTurn('senior', heard.text);
@@ -159,7 +167,7 @@ export function useTalk(userId: string) {
         setPhase('idle');
         return;
     }
-  }, [phase, addTurn, send, tell]);
+  }, [addTurn, send, tell]);
 
   /** "다 말했어요" */
   const stopListening = useCallback(() => listening.current?.stop(), []);
@@ -174,12 +182,13 @@ export function useTalk(userId: string) {
 
   /** "다시 보내기" */
   const resend = useCallback(async () => {
-    if (!unsent || phase === 'listening' || phase === 'thinking') return;
+    if (!unsent || busy.current) return;
+    busy.current = true;
     press.current++;
     stopSpeaking();
     setNotice(null);
     await send(unsent);
-  }, [unsent, phase, send]);
+  }, [unsent, send]);
 
   return {
     phase,

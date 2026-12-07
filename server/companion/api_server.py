@@ -211,11 +211,6 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
     app = FastAPI(title="A 대화 API", version="1", lifespan=lifespan,
                   docs_url="/docs" if docs else None, redoc_url=None, openapi_url="/openapi.json" if docs else None)
 
-    if cors_origins:
-        # 미들웨어는 나중에 넣은 것이 바깥이라, 아래 limit_body보다 먼저 OPTIONS(사전 요청)에 답함
-        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST"],
-                           allow_headers=["Content-Type"])
-
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
         # 말 받는 주소만: 본문을 읽기 전에 길이부터 본다. 없거나 이상하거나 너무 크면 읽지 않고 거절
@@ -233,6 +228,12 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
             # uvicorn이 예외 메시지(원문이 섞일 수 있음)를 그대로 로그에 남긴다
             _log_failure("처리 실패", e)
             return _error(500, "INTERNAL", "요청을 처리하지 못했습니다")
+
+    if cors_origins:
+        # limit_body 다음에 넣어야 가장 바깥이 됨 (Starlette는 나중에 넣은 미들웨어가 바깥).
+        # 그래야 limit_body가 거절한 400·500에도 CORS 헤더가 붙어 브라우저가 연결 실패로 보지 않음
+        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST"],
+                           allow_headers=["Content-Type"])
 
     @app.exception_handler(RequestValidationError)
     async def on_invalid(_request: Request, exc: RequestValidationError):
