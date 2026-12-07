@@ -39,7 +39,7 @@ A와 B가 주고받는 API는 [docs/api-contracts.md](docs/api-contracts.md)에 
 
 ## 기술 스택
 
-> **앱만 확정**, 나머지는 B 제안 (#1). 이유와 첫 주 할 일은 [docs/tech-stack.md](docs/tech-stack.md)에 있습니다.
+> **앱·STT/TTS/LLM 확정**, 나머지는 B 제안 (#1). 이유와 첫 주 할 일은 [docs/tech-stack.md](docs/tech-stack.md)에 있습니다.
 
 | 영역 | 선택 | 상태 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ A와 B가 주고받는 API는 [docs/api-contracts.md](docs/api-contracts.md)에 
 | 서버 | Python 3.13 + FastAPI, A·B 서버 따로 (Render 배포) | 제안 |
 | DB | Supabase PostgreSQL (서울) | 제안 |
 | 로그인 | Supabase Auth (카카오, Apple) | 제안 |
-| STT / TTS / LLM | 기기 내장 STT·TTS / Claude Haiku 5.5 (대화·추출·감지), Sonnet 5.5 (하루 요약) | 제안 |
+| STT / TTS / LLM | 기기 내장 STT·TTS / Claude Haiku 5.5 (대화·추출·감지), Sonnet 5.5 (하루 요약) | **확정** |
 | 푸시 | Expo Push (알림톡은 MVP 이후) | 제안 |
 | 인앱결제 | RevenueCat | 제안 |
 
