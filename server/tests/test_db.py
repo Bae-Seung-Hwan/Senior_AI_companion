@@ -61,7 +61,43 @@ class BrokenDb:
         raise ConnectionError("db down")
 
 
+class CountingDb:
+    """DB까지 보낸 문장 수를 센다 (서버·DB 사이 왕복 수)."""
+
+    def __init__(self, db):
+        self.db, self.statements = db, 0
+
+    def connection(self):
+        outer = self
+
+        class Conn:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def execute(self, *args, **kwargs):
+                outer.statements += 1
+                return self.conn.execute(*args, **kwargs)
+
+        class Borrow:
+            def __enter__(self):
+                self.cm = outer.db.connection()
+                return Conn(self.cm.__enter__())
+
+            def __exit__(self, *exc):
+                return self.cm.__exit__(*exc)
+
+        return Borrow()
+
+
 class SchemaTest(DbTestCase):
+    def test_쿼리를_미리_준비시키지_않음(self):
+        # Supabase 풀러 transaction 모드는 prepared statement를 지원하지 않음
+        with self.db.connection() as conn:
+            self.assertIsNone(conn.prepare_threshold)
+            for _ in range(8):
+                conn.execute("SELECT count(*) FROM companion.turns WHERE user_id = %s", ("u_123",))
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM pg_prepared_statements").fetchone()["n"], 0)
+
     def test_스키마는_여러_번_넣어도_됨(self):
         self.db.ensure_schema()  # 서버를 다시 켤 때마다 넣음
         tables = {r["table_name"] for r in self.rows(
@@ -113,6 +149,16 @@ class ConversationLogTest(DbTestCase):
         log = DbConversationLog("u_123", self.db)
         log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="약\x00 먹었어", at=NOW)
         self.assertEqual(log.turns("c_1"), [(SENIOR, "약 먹었어")])
+
+    def test_기록_한_번은_DB_왕복_한_번(self):
+        # 서버(싱가포르)와 DB(서울) 사이 왕복이 70~80ms라 말 한 마디마다 왕복을 줄임
+        counting = CountingDb(self.db)
+        log = DbConversationLog("u_123", counting)
+        log.record(conversation_id="c_1", started_at=NOW, speaker=SENIOR, text="안녕", at=NOW)  # 새 대화
+        log.record(conversation_id="c_1", started_at=NOW, speaker=AI, text="안녕하세요", at=NOW, handled_by="chat")
+        self.assertEqual(counting.statements, 2)
+        self.assertEqual(log.turns("c_1"), [(SENIOR, "안녕"), (AI, "안녕하세요")])
+        self.assertEqual(len(self.rows("SELECT 1 FROM companion.conversations")), 1)
 
     def test_다시_켜도_기록이_남음(self):
         DbConversationLog("u_123", self.db).record(conversation_id="c_1", started_at=NOW, speaker=SENIOR,
@@ -243,6 +289,19 @@ class AlertOutboxTest(DbTestCase):
         outbox = AlertOutbox(self.db)
         self.flow(FakeAlertApi(create=[AlertResult(UNAVAILABLE)]), outbox).handle(SCAM)
         self.assertEqual(RecoveredAlerts(outbox, FakeAlertApi()).adopt(), 0)  # 메모리에서 보내는 중
+
+    def test_배포_중_늦게_꺼진_서버의_줄도_주기마다_넘겨받음(self):
+        # 새 서버가 켜진 뒤에 옛 서버가 남기고 꺼진 줄: 켤 때는 없었지만 30초 주기에 넘겨받아야 함
+        recovered = RecoveredAlerts(AlertOutbox(self.db), FakeAlertApi(), clock=lambda: NOW)
+        self.assertEqual(recovered.adopt(), 0)  # 켤 때
+        AlertOutbox(self.db, owner="old").keep(PendingAlert("rid-old", "u_123", {"request_id": "rid-old", "severity": "high"}))
+        AlertOutbox(self.db, owner="live").keep(PendingAlert("rid-live", "u_123", {"request_id": "rid-live", "severity": "high"}))
+        with self.db.connection() as conn:  # 옛 서버는 3분째 손대지 않음 = 꺼짐. live는 방금 고쳐 씀 = 살아 있음
+            conn.execute("UPDATE companion.alert_outbox SET updated_at = now() - interval '3 minutes'"
+                         " WHERE owner = 'old'")
+        self.assertEqual(recovered.flush(), 0)
+        self.assertEqual([b["request_id"] for b in recovered.api.created], ["rid-old"])
+        self.assertEqual([(r["request_id"], r["owner"]) for r in self.outbox_rows()], [("rid-live", "live")])
 
     def test_B가_계속_안_받으면_남겨_두고_거절이면_그만둠(self):
         AlertOutbox(self.db).keep(PendingAlert("rid-1", "u_123", {"request_id": "rid-1", "severity": "high"}))

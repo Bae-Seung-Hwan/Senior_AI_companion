@@ -4,6 +4,8 @@
 디스크를 지우므로, 파일에 두면 B 장애 중에 쌓인 것과 대화 기록이 사라진다. 주지 않으면 지금처럼 파일을 쓴다 (로컬 개발).
 
 - 스키마는 `server/db/companion.sql`. 서버가 켜질 때 ensure_schema()로 넣는다 (여러 번 해도 같음)
+- Render(싱가포르)와 DB(서울) 사이 왕복이 70~80ms라, 말 한 마디를 처리하는 동안의 왕복 수를 줄인다
+  (기록 한 번은 한 문장. BEGIN·COMMIT을 따로 보내지 않음)
 - 연결은 풀 하나를 모든 어르신 세션이 같이 쓴다. 말 처리 스레드가 DB를 오래 기다리지 않게 연결을 빌리는 시간을 짧게 둔다.
   DB가 멈춰도 대화는 이어 가야 해서, 쓰는 쪽(store·queue·outbox)은 DB 오류를 경고로만 남긴다
 - 대화 원문이 들어가므로 로그에 SQL 값을 남기지 않는다 (예외는 종류만 남김)
@@ -28,7 +30,10 @@ class Db:
             min_size=min_size,
             max_size=max_size,
             timeout=BORROW_TIMEOUT,
-            kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": CONNECT_TIMEOUT},
+            # prepare_threshold=None: 쿼리를 서버에 미리 준비시키지 않음. Supabase 풀러의 transaction 모드(6543)는
+            # prepared statement를 지원하지 않아서, 켜 두면 같은 쿼리를 다섯 번째 부를 때부터 실패함
+            kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": CONNECT_TIMEOUT,
+                    "prepare_threshold": None},
             name="companion",
             open=True,
         )

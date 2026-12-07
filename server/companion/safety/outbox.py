@@ -9,6 +9,9 @@ SafetyConversation은 못 보낸 것을 메모리에 들고 30초마다 다시 �
 - 줄마다 owner(서버를 켤 때마다 새 값)를 적는다. 새 서버는 켤 때 **다른 owner의 줄**을 넘겨받아(adopt)
   RecoveredAlerts가 같은 request_id로 다시 보낸다. B는 같은 request_id를 새로 만들지 않으므로(명세 공통 규칙),
   배포 중 잠깐 두 서버가 함께 보내도 알림은 하나다
+- 켤 때만 넘겨받으면, 배포 중 새 서버가 켜진 **뒤에** 옛 서버가 남기고 꺼진 줄은 다음 배포까지 아무도 안 보낸다.
+  그래서 30초 주기마다 **다른 owner의 줄 중 STALE_AFTER 동안 손대지 않은 줄**도 넘겨받는다. 살아 있는 서버는 못 보낸
+  알림을 30초마다 다시 보내며 줄을 고쳐 쓰므로(updated_at), 오래 그대로인 줄은 주인이 꺼진 것이다
 - DB에 쓰지 못해도 메모리에서 다시 보내기는 그대로 한다 (DB가 대화를 막지 않게)
 """
 
@@ -29,6 +32,8 @@ from .b_client import ACCEPTED, ALREADY_RESPONDED, PERMANENT_FAILURES, AlertApi
 log = logging.getLogger(__name__)
 
 MAX_AGE = dt.timedelta(hours=24)  # 이보다 오래 못 보낸 알림은 버림 (사용량 기록 큐와 같은 임시값)
+# 다른 서버의 줄이 이만큼 그대로면 그 서버가 꺼졌다고 보고 넘겨받음. 살아 있는 서버는 30초마다 고쳐 씀
+STALE_AFTER = dt.timedelta(minutes=2)
 
 
 @dataclass
@@ -92,17 +97,20 @@ class AlertOutbox:
         except Exception as e:  # noqa: BLE001 - 남아 있으면 다음 서버가 한 번 더 보냄 (같은 request_id라 괜찮음)
             log.warning("보낸 긴급 알림을 DB에서 지우지 못함: %s", type(e).__name__)
 
-    def adopt(self) -> list[PendingAlert]:
-        """꺼진 서버(다른 owner)가 남긴 알림을 넘겨받는다. 서버를 켤 때 한 번 부른다."""
+    def adopt(self, stale_after: dt.timedelta | None = None) -> list[PendingAlert]:
+        """꺼진 서버(다른 owner)가 남긴 알림을 넘겨받는다.
+
+        stale_after가 없으면 다른 owner의 줄을 모두 (서버를 켤 때), 있으면 그동안 손대지 않은 줄만 (30초 주기).
+        """
         with self.db.connection() as conn:
             rows = conn.execute(
                 """
                 UPDATE companion.alert_outbox SET owner = %s, updated_at = now()
-                 WHERE owner <> %s
+                 WHERE owner <> %s AND (%s::interval IS NULL OR updated_at < now() - %s::interval)
                 RETURNING request_id, user_id, post_body, alert_id, post_gave_up, response_body, response_sent,
                           created_at
                 """,
-                (self.owner, self.owner),
+                (self.owner, self.owner, stale_after, stale_after),
             ).fetchall()
         # 먼저 생긴 알림부터 (UPDATE ... RETURNING은 순서를 정하지 않음)
         return sorted((PendingAlert(**r) for r in rows), key=lambda a: (a.created_at, a.request_id))
@@ -121,10 +129,10 @@ class RecoveredAlerts:
         self.lock = threading.Lock()
         self.alerts: list[PendingAlert] = []
 
-    def adopt(self) -> int:
-        """넘겨받은 알림 수. DB를 읽지 못하면 0 (서버는 켜고, 남은 줄은 다음에 켤 때 넘겨받음)."""
+    def adopt(self, stale_after: dt.timedelta | None = None) -> int:
+        """넘겨받은 알림 수. DB를 읽지 못하면 0 (다음 차례에 다시 넘겨받음)."""
         try:
-            found = self.outbox.adopt()
+            found = self.outbox.adopt(stale_after)
         except Exception as e:  # noqa: BLE001
             log.error("꺼진 서버가 남긴 긴급 알림을 읽지 못함: %s", type(e).__name__)
             return 0
@@ -135,7 +143,8 @@ class RecoveredAlerts:
         return len(found)
 
     def flush(self) -> int:
-        """다시 보낸다. 아직 못 보낸 수."""
+        """배포 중 늦게 꺼진 서버가 남긴 줄도 넘겨받고(STALE_AFTER), 다시 보낸다. 아직 못 보낸 수."""
+        self.adopt(STALE_AFTER)
         with self.lock:
             alerts = list(self.alerts)
         keep = []

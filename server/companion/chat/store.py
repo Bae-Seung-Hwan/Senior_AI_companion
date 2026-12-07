@@ -182,16 +182,20 @@ class DbConversationLog:
     def record(self, *, conversation_id: str, started_at: dt.datetime, speaker: str, text: str,
                at: dt.datetime, handled_by: str | None = None):
         try:
-            with self.db.connection() as conn, conn.transaction():
+            with self.db.connection() as conn:
+                # 대화 줄과 말 줄을 한 문장으로: DB(서울)까지 왕복 한 번 (트랜잭션으로 나누면 BEGIN·두 INSERT·COMMIT
+                # 네 번). 한 문장이라 둘 다 들어가거나 둘 다 안 들어감
                 conn.execute(
-                    "INSERT INTO companion.conversations (user_id, conversation_id, day, started_at)"
-                    " VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                    (self.user_id, conversation_id, started_at.date(), started_at),
-                )
-                conn.execute(
-                    "INSERT INTO companion.turns (user_id, conversation_id, speaker, text, at, handled_by)"
-                    " VALUES (%s, %s, %s, %s, %s, %s)",
-                    (self.user_id, conversation_id, speaker, clean_text(text), at, handled_by),
+                    """
+                    WITH conv AS (
+                        INSERT INTO companion.conversations (user_id, conversation_id, day, started_at)
+                        VALUES (%(user)s, %(conv)s, %(day)s, %(started)s) ON CONFLICT DO NOTHING
+                    )
+                    INSERT INTO companion.turns (user_id, conversation_id, speaker, text, at, handled_by)
+                    VALUES (%(user)s, %(conv)s, %(speaker)s, %(text)s, %(at)s, %(handled_by)s)
+                    """,
+                    {"user": self.user_id, "conv": conversation_id, "day": started_at.date(), "started": started_at,
+                     "speaker": speaker, "text": clean_text(text), "at": at, "handled_by": handled_by},
                 )
         except Exception as e:  # noqa: BLE001 - 기록을 못 해도 대화는 계속
             log.warning("대화 기록을 DB에 저장하지 못함 (%s): %s", self.user_id, type(e).__name__)
