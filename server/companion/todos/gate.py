@@ -1,9 +1,14 @@
 """할 일 추출 문지기 (#94): 할 일일 수 없는 말이면 Claude를 부르지 않는다.
 
-할 일은 날짜나 반복이 있어야 등록된다 (extract.to_draft: 둘 다 없으면 버림). 그래서
-**때를 나타내는 말**과 **할 일다운 말**이 함께 있을 때만 추출기를 부른다. 날씨·산책·손주 이야기처럼
+할 일은 날짜나 반복이 있어야 등록된다 (extract.to_draft: 둘 다 없으면 버림). 날씨·산책·손주 이야기처럼
 흔한 말에서 매번 Claude를 부르면 대화 원가의 절반이 되고, 말벗 답이 그만큼 늦어진다 (voice-stack.md 6장).
+그래서 다음 중 하나일 때만 추출기를 부른다.
 
+- **날짜가 분명한 때**(내일·모레·글피, 매일·매주·매달·날마다·격일, 요일, 날짜, 열흘 뒤, 시각)가 있으면
+  할 일다운 말이 없어도 부른다. "매일 아침 영양제 먹어", "토요일 동창회 있어"처럼 할 일다운 말은 끝이 없어서
+  낱말 목록으로는 다 잡을 수 없다 (#95 B 리뷰). 대신 "내일 비 온대"처럼 할 일이 아닌 말도 Claude가 한 번 본다
+- **막연한 때**(오늘·아침·저녁·주말·다음 주 …)는 **할 일다운 말**이 함께 있을 때만 부른다.
+  "아침에 공원에서 걸었어", "손주가 다음 주에 시험이래요" 같은 일상 대화가 대부분 여기에 걸린다
 - 바로 앞 말에 때가 있고 이번 말에 할 일다운 말이 있어도 부른다 ("내일 좀 바빠" → "치과 가야 하거든")
 - 놓치면 할 일 제안을 못 하는 것이라 넓게 잡는다 ("약간"의 "약"처럼 흔한 말이 걸려도 Claude가 한 번 더 볼 뿐).
   tests/test_todo_gate.py의 할 일 문장은 모두 통과해야 한다
@@ -17,20 +22,25 @@ from .parse import time_mentions
 
 # --- 때 ---
 
-WHEN_WORDS = (
-    "오늘", "내일", "낼 ", "모레", "글피", "이따", "있다가", "다음 주", "다음주", "담주", "이번 주", "이번주",
-    "주말", "다음 달", "다음달", "이번 달", "이번달", "월말", "월초", "연말",
-    "매일", "매주", "매달", "날마다", "하루에", "격일", "이틀에",
+# 날짜가 분명한 때: 이것만 있어도 부른다
+FIRM_WHEN_WORDS = ("내일", "낼 ", "모레", "글피", "매일", "매주", "매달", "날마다", "격일")
+# 막연한 때: 할 일다운 말이 같이 있어야 부른다
+VAGUE_WHEN_WORDS = (
+    "오늘", "이따", "있다가", "다음 주", "다음주", "담주", "이번 주", "이번주",
+    "주말", "다음 달", "다음달", "이번 달", "이번달", "월말", "월초", "연말", "하루에", "이틀에",
     "아침", "점심", "저녁", "밤에", "새벽", "오전", "오후", "낮에",
     "자기 전", "자기전", "잘 때", "잘때", "주무시기", "취침", "식전", "식후", "밥 먹고", "밥먹고", "끼니",
     "까지",
 )
 _WEEKDAY = re.compile(r"[월화수목금토일] ?요일")
-_DATE = re.compile(r"\d{1,2} ?월 ?\d{1,2} ?일|\d{1,2} ?일(?:에|날|까지|부터)|(?:초|중|말)순")
+_DATE = re.compile(r"\d{1,2} ?월 ?\d{1,2} ?일|\d{1,2} ?일(?:에|날|까지|부터)")
+_PART_OF_MONTH = re.compile(r"(?:초|중|말)순")
+# 기간 뒤 ("열흘 뒤", "3일 후", "한 달 있다가"). 단위가 꼭 있어야 함: "운동한 후"의 "한 후"는 때가 아님
 _AFTER = re.compile(
-    r"(?:\d+|한|두|세|네|하루|이틀|사흘|나흘|닷새|엿새|열흘|일주일|이 ?주|보름|며칠) ?"
-    r"(?:일|주|달|개월)? ?(?:뒤|후|있다)"
+    r"(?:(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열) ?(?:일|주|달|개월)|하루|이틀|사흘|나흘|닷새|엿새|열흘"
+    r"|일주일|이 ?주|보름) ?(?:뒤|후|있다)"
 )
+_SOME_DAYS = re.compile(r"며칠 ?(?:뒤|후|있다)")
 
 # --- 할 일다운 말 ---
 
@@ -59,10 +69,18 @@ def _norm(text: str) -> str:
     return " ".join(text.split()) + " "  # 끝 공백: "가 "·"낼 "이 문장 끝에서도 맞게
 
 
-def has_when(text: str) -> bool:
+def has_firm_when(text: str) -> bool:
+    """날짜가 분명한 때가 있음 (할 일다운 말이 없어도 추출기를 부름)."""
     t = _norm(text)
-    return (any(w in t for w in WHEN_WORDS) or bool(_WEEKDAY.search(t)) or bool(_DATE.search(t))
+    return (any(w in t for w in FIRM_WHEN_WORDS) or bool(_WEEKDAY.search(t)) or bool(_DATE.search(t))
             or bool(_AFTER.search(t)) or time_mentions(t) > 0)
+
+
+def has_when(text: str) -> bool:
+    """때가 있음 (분명하든 막연하든)."""
+    t = _norm(text)
+    return (has_firm_when(text) or any(w in t for w in VAGUE_WHEN_WORDS) or bool(_PART_OF_MONTH.search(t))
+            or bool(_SOME_DAYS.search(t)))
 
 
 def has_task(text: str) -> bool:
@@ -72,6 +90,8 @@ def has_task(text: str) -> bool:
 
 def is_candidate(utterance: str, recent: list[str] | tuple[str, ...] = ()) -> bool:
     """할 일이 있을 수 있는 말인지. False면 추출기를 부르지 않는다."""
+    if has_firm_when(utterance):
+        return True
     if not has_task(utterance):
         return False
     return has_when(utterance) or bool(recent and has_when(recent[-1]))
