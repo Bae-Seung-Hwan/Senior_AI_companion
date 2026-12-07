@@ -234,7 +234,7 @@
 - B는 **`reason` 문장을 글자로 맞춰 보지 않습니다.** A가 문구를 조금만 바꿔도 `self_harm` 알림이 잠금 화면에 `reason`째로 뜰 수 있어서입니다
 - **`category`가 없는 응급 알림**(정해지기 전, 또는 빠졌을 때)은 `self_harm`일 수 있다고 보고 안전한 쪽으로 다룹니다: 잠금 화면에 `reason`을 넣지 않고(아래 "푸시 문구"), 근거 발화는 기본으로 숨깁니다. 앱을 열면 G5에 `reason`이 보입니다
 - **`stage`가 없는 사기 알림**은 기본 안내 아래에 "이미 돈을 보내셨다면 은행과 112에 바로 알려 주세요."를 함께 둡니다
-- 이 화면을 열면 아래 "열어 본 기록" 규칙대로 그 알림의 **아직 안 보낸 줄을 취소**하고(5분 뒤 재알림 `re_alert`, 방해 금지로 미룬 `medium` `alert`·`follow_up`) `opened_at`을 남깁니다 (#65 DB, #37 명세 4)
+- 이 화면을 보여 주면 앱이 `POST /guardian/alerts/{id}/opened`를 한 번 불러 아래 "열어 본 기록" 규칙대로 그 알림의 **아직 안 보낸 줄을 취소**하고(5분 뒤 재알림 `re_alert`, 방해 금지로 미룬 `medium` `alert`·`follow_up`) `opened_at`을 남깁니다 (#65 DB, #37 명세 4)
 
 ### 전화 버튼과 어르신 번호
 
@@ -304,8 +304,10 @@
 | `GET /guardian/seniors` | G1 | 연결된 어르신(호칭, 번호 `phone`), 최근 요약 `brief`, 진행 중 알림 |
 | `GET /guardian/seniors/{id}/reports` | G2 | 요약 목록 (공유 범위로 거른 모양, mock `guardian_view`와 같은 규칙) |
 | `GET /guardian/reports/{id}` | G3 | 요약 상세. 열면 "열어 본 기록" |
-| `GET /guardian/seniors/{id}/alerts` | G4 | 알림 목록 |
-| `GET /guardian/alerts/{id}` | G5 | 알림 상세 (+ 어르신 번호 `phone`). 열면 "열어 본 기록" (재알림 등 안 보낸 줄 취소) |
+| `GET /guardian/alerts` | G1 | 연결된 어르신들의 알림 (진행 중 알림 배너). **B에 있음 (#49)** |
+| `GET /guardian/seniors/{id}/alerts` | G4 | 알림 목록. **B에 있음 (#49)** |
+| `GET /guardian/alerts/{id}` | G5 | 알림 상세 (+ 어르신 번호 `phone`). 아무것도 바꾸지 않음. **B에 있음 (#49)** |
+| `POST /guardian/alerts/{id}/opened` | G5 | 화면을 보여 준 뒤 한 번 부름 → "열어 본 기록" (재알림 등 안 보낸 줄 취소). 새로고침·재시도가 열어 본 것으로 세지지 않게 GET과 나눔 (mock `POST /alerts/{id}/opened`와 같음). **B에 있음 (#49)** |
 | `PUT /guardian/preferences` | G6 | 방해 금지 시간. 요약 받는 시각은 "정할 것" 2번이 정해지면 |
 
 - DB는 지금 스키마(#65)로 됩니다: `daily_reports`, `alerts`, `notification_deliveries.opened_at`, `consent_events`(공유 범위·긴급 알림 동의), `guardian_links`, `user_preferences`, `users.phone`. `opened_at` CHECK는 이 PR에서 고쳤고(아래 "열어 본 기록"), **보호자별 요약 받는 시각만 둘 곳이 없습니다** ("정할 것" 2번)

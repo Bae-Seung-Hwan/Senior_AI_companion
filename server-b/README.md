@@ -3,7 +3,7 @@
 할 일·보호자·모임·구독을 맡는 서버입니다. **Python 3.13 + FastAPI + PostgreSQL** ([기술 스택](../docs/tech-stack.md) 2·4장).
 A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로 HTTP로만 주고받습니다.
 
-> 지금은 **뼈대 + 할 일 API(#44) + 할 일 알림(#47)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기, 알림 예약·보내기·T6 버튼). 할 일 mock(`tools/mocks/todo_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
+> 지금은 **뼈대 + 할 일 API(#44) + 할 일 알림(#47) + 긴급 알림(#49)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기, 알림 예약·보내기·T6 버튼, 명세 4 긴급 알림·보호자 G4·G5). 할 일 mock(`tools/mocks/todo_mock.py`)·긴급 알림 mock(`tools/mocks/alert_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
 
 ## 지금 있는 API
 
@@ -19,6 +19,12 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만). 끝낼 때 취소한 알림은 아직 그 시각 전이면 다시 예약 |
 | `POST /senior/reminders/{reminder_id}/snooze` | 앱 (T6) | "10분 뒤에 다시 알려 줘요". 그 회차의 안 보낸 다시 알림을 누른 때부터 10분 뒤로. 이미 보냈거나 대답했으면 `409 REPEAT_NOT_AVAILABLE`, 10분 뒤가 방해 금지 시간이면 `409 QUIET_HOURS` (원래 다시 알림은 그대로) |
 | `POST /senior/reminders/{reminder_id}/ack` | 앱 (T6) | 일정의 "알겠어요". 그 회차의 다시 알림만 취소 (끝냄으로 적지 않음). 일정이 아닌 알림이면 `400` (약·할 일은 "먹었어요"·"했어요"로 끝냄) |
+| `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
+| `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
+| `GET /guardian/alerts?user_id=` | 앱 (G1) | 연결된 어르신들의 알림, 최근 것부터 (진행 중 알림 배너) |
+| `GET /guardian/seniors/{senior_id}/alerts?user_id=` | 앱 (G4) | 한 어르신의 알림 기록 |
+| `GET /guardian/alerts/{alert_id}?user_id=` | 앱 (G5) | 알림 상세 + 어르신 번호 `phone`. **아무것도 바꾸지 않음** |
+| `POST /guardian/alerts/{alert_id}/opened` | 앱 (G5) | 보호자가 G5를 봄 → 그 보호자의 안 보낸 줄 취소(재알림 등), 처음 연 시각 `opened_at` |
 | `GET /health` | Render | 살아 있는지 |
 | `GET /docs` | 사람 | FastAPI가 만드는 API 문서 |
 
@@ -105,6 +111,23 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - mock 전용 헤더(`X-Mock-Fail`, `X-Mock-Delay`)와 확인용 `GET /todos`는 없습니다
 - 상세·손으로 추가·고치기·지우기는 **이 서버에만** 있습니다 (mock에는 없음). 앱 화면(T2~T4)을 만들 때 앱은 이 서버에 붙입니다
 
+## 긴급 알림 (#49, 명세 4)
+
+규칙은 [명세 4](../docs/api-contracts.md)·[보호자 화면](../docs/screens/guardian.md) G5와 mock(`tools/mocks/alert_mock.py`)과 같습니다.
+
+- **severity 규칙** (서버가 정함): 사기 + `dismissed` → `medium`, 응급 + `no_response` → `high`. 그 밖은 A가 보낸 값 그대로. 4-1에 처음부터 선택이 들어 있으면 이 규칙을 먼저 적용
+- **보내는 법**: `high`는 긴급 푸시를 **방해 금지 시간에도 바로** 보내고 5분 뒤 재알림(`re_alert`) 줄을 예약. `medium`·후속(`follow_up`)은 일반 푸시이고 그 보호자의 방해 금지 시간이면 끝나는 시각까지 `queued`
+- **4-2로 바뀔 때**: `medium`→`high`(응급 무응답)면 그 알림의 안 보낸 줄을 취소하고 긴급으로 다시 보냄. 보호자가 처음 알림을 **받은 적이 있을 때만** "대답이 없으셔서 다시 알려 드려요."를 붙임. `high`→`medium`(사기 괜찮아요)이면 재알림 취소. `dismissed`면 보호자에게 후속 푸시 (응급 "괜찮다고 하셨어요", 사기 "확인은 필요 없다고 하셨어요")
+- **같은 `request_id`**: 4-1·4-2 모두 새로 만들거나 보내지 않고 **지금 상태**를 같은 모양으로 돌려줌 (그 사이 4-2로 severity가 바뀌었으면 바뀐 값). 다른 사용자·다른 알림에 쓴 `request_id`면 `400`
+- **보낸다고 하지 않음** (#90과 같은 원칙): 폰에 실제로 보내는 발송기(Expo 푸시, #50)가 없으면 `alert` 줄이 모두 `failed` + `NO_PUSH_SENDER`. A는 응급인데 `alert` 줄이 전부 `failed`(또는 보호자가 없어 `deliveries: []`)면 어르신께 119를 직접 안내
+- **처음 푸시는 요청 안에서** 보내고 커밋함 (트랜잭션 안에서 보내므로 커밋이 실패하면 두 번 갈 수 있음. 긴급 알림은 안 가는 것보다 두 번이 나아서 이 순서)
+- **잠금 화면**: 사기 푸시 본문은 `reason`까지, **응급 푸시 본문은 늘 "앱에서 바로 확인해 주세요"** (명세 4의 `category`·`stage`를 아직 저장하지 않아 세부 종류를 알 수 없음. 자해 응급의 `reason`이 잠금 화면에 뜨지 않게). 근거 발화는 푸시에 넣지 않음. 푸시 `data`는 `{"type": "guardian_alert", "alert_id", "senior_id", "kind"}`
+- **기다리던 줄** (할 일 알림과 같은 스레드): 재알림은 한 번. 보낼 때 **연결이 끊긴 보호자**(`UNLINKED`), **이미 `medium`으로 내려간 알림의 재알림**(`SEVERITY_LOWERED`), **30분 넘게 늦은 줄**(`STALE`, 서버가 꺼져 있었음)은 `canceled`
+- **G5 상세**: 근거 발화(`evidence`)는 어르신이 **긴급 알림 동의**(`consent_events`의 `emergency_alert`)를 했을 때만. 그 보호자의 발송 줄(`deliveries`)도 줌
+- **열어 본 기록**: 보호자 화면 문서의 "열어 본 기록" 규칙 그대로 (한 트랜잭션에서 그 보호자의 줄을 잠그고 → 안 보낸 줄 취소 → `opened_at`이 빈 보낸 줄에 지금 시각). 다시 열어도 처음 시각은 그대로. **G5 GET과 나눔**: 화면 데이터를 다시 불러오는 것(새로고침·재시도)이 열어 본 것으로 세지지 않게, 앱이 화면을 보여 준 뒤 한 번 부름 (mock과 같음)
+- 보호자 앱 API도 로그인 전이라 `CONNECT_ENV=dev`에서만 열림 (아래). 연결(`guardian_links` `active`)된 어르신의 알림만 보이고, 아니면 `404 NOT_FOUND`. 보호자가 아니면 `403 NOT_GUARDIAN`
+- 아직 안 함: 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
+
 ## 설정 (환경 변수)
 
 | 변수 | 뜻 |
@@ -113,7 +136,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `CONNECT_ENV` | `dev`면 로컬 개발. 기본(`prod`)은 아래 두 줄을 지킴 |
 | `B_SERVER_KEY` | A → B 서버끼리 키 (`Authorization: Bearer …`). `prod`에서는 없으면 켜지지 않음 |
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
-| `B_NOTIFIER` | 할 일 알림 스레드. `log`(로그만, `dev` 기본) / `off`(배포 기본) |
+| `B_NOTIFIER` | 알림 스레드 (할 일 알림·긴급 알림의 미룬 줄과 재알림). `log`(로그만, `dev` 기본) / `off`(배포 기본) |
 
 **로그인(#4) 전이라 앱 API는 `CONNECT_ENV=dev`에서만 열립니다.** 지금은 `user_id`를 그대로 믿어서, 배포한 서버에서 열면 누구나 남의 할 일을 보고 끝낼 수 있기 때문입니다. `prod`에서는 `401 UNAUTHORIZED`이고, Supabase Auth 토큰 확인을 붙이면 엽니다 (`connect/main.py` `app_user_ref`).
 
@@ -156,7 +179,9 @@ server-b/
     todos.py     할 일 규칙: 명세 1 검사·등록, 회차 펼치기, 상세·고치기·지우기, 끝냄·되돌리기
     occurrences.py  회차 계산 (어느 날 몇 시에 있는지)
     reminders.py 알림 줄 예약·취소, T6 버튼 (미루기·알겠어요)
-    notifier.py  알림 보내는 스레드, 보내는 쪽(Sender)
+    alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
+    push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
+    notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
     speech.py    알림 문구, 시각 읽는 법
     users.py     사용자·시간대·time_hint 기본 시각 읽기
     config.py    환경 변수
@@ -173,6 +198,7 @@ server-b/
 - [ ] 앱 T2~T4 화면 (#46)
 - [x] 알림 예약·보내기 (#47): `reminders` 줄, 서버 안 스레드, T6 버튼
 - [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
-- [ ] 명세 3·4·6·7 (하루 요약·긴급 알림·사용량·사용자)을 mock에서 옮기기
+- [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
+- [ ] 명세 3·6·7 (하루 요약·사용량·사용자)을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
