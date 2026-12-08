@@ -21,6 +21,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `POST /senior/reminders/{reminder_id}/ack` | 앱 (T6) | 일정의 "알겠어요". 그 회차의 다시 알림만 취소 (끝냄으로 적지 않음). 일정이 아닌 알림이면 `400` (약·할 일은 "먹었어요"·"했어요"로 끝냄) |
 | `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
 | `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
+| `POST /guardian-reports/daily` | A (서버 키) | 명세 3 하루 요약. `202` + `{report_id, shared_sections, deliveries}`. 이미 보낸 날짜면 `409 ALREADY_SENT` (아래 "하루 요약") |
 | `GET /usage/{user_id}/today` | A (서버 키) | 명세 6-1 대화 시작 전 확인. A는 `allowed`만 봄 (아래 "대화 사용량") |
 | `POST /usage/conversations` | A (서버 키) | 명세 6-2 대화 1회 기록. 처음이면 `201`, 같은 `request_id`면 `200` (횟수를 늘리지 않음). 한도를 넘어도 거절하지 않음 |
 | `GET /users/{user_id}` | A (서버 키) | 명세 7 사용자·공유 범위 (아래 "사용자 조회") |
@@ -131,6 +132,16 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 보호자 앱 API도 로그인 전이라 `CONNECT_ENV=dev`에서만 열림 (아래). 연결(`guardian_links` `active`)된 어르신의 알림만 보이고, 아니면 `404 NOT_FOUND`. 보호자가 아니면 `403 NOT_GUARDIAN`
 - 아직 안 함: 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
 
+## 하루 요약 (명세 3, #48)
+
+- 사용자·날짜당 요약 하나 (`daily_reports`). 아직 안 보냈으면 같은 날짜로 다시 오면 덮어씀. 보냈으면(`sent_at`) `409 ALREADY_SENT`
+- 받은 `request_id`는 덮어쓴 뒤에도 다 기억함 (`daily_report_requests`). 예전 `request_id`로 다시 와도 새로 처리하지 않고 지금 요약으로 `202`. 다른 사용자에게 쓴 `request_id`면 `400`
+- `shared_sections`: 어르신이 **지금** 공유에 동의했고(`share_*` 최신 값) 내용이 있는 section. 정한 적 없으면 공유하지 않음. 응답할 때마다 지금 동의로 셈
+- `deliveries`: 연결된 보호자마다 `report` 한 줄을 `queued`로. 덮어쓸 때는 그 사이 새로 연결된 보호자 줄만 더함. 보호자가 없으면 `[]`
+- **여기서는 보내지 않음.** 정해진 시각(`users.report_send_time`)에 보내기는 요약 발송 스케줄(#52). 그래서 지금은 `409 ALREADY_SENT`가 나올 일이 없음
+- 무료 등급 주 1회 묶음(`scheduled`)은 등급 전환(#61)과 같이. 지금은 모두 `queued`
+- 보호자 계정이면 `403 NOT_SENIOR`
+
 ## 대화 사용량 (명세 6)
 
 - 한도는 등급(명세 7 `plan`)으로 정함: `free` 하루 **10회**(임시, 명세 6 "회의에서 정할 것"), `basic`·`premium` 무제한(`limit: null`). 체험(`trial`)·유예(`grace`)는 그 등급 그대로. 체험은 `trial_ends_at`, `active`는 `current_period_end`가 지나면 `free` (status를 바꾸는 웹훅 #60 전에도). 유예는 스토어가 결제를 다시 해 보는 동안이라 기간이 지나도 유료
@@ -204,6 +215,7 @@ server-b/
     alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
     push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
     notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
+    reports.py   하루 요약 받기 (명세 3): 저장·덮어쓰기, 공유 범위, 발송 줄
     usage.py     대화 사용량 (명세 6): 하루 횟수, 기록
     profile.py   사용자·공유 범위 조회 (명세 7), 지금 등급
     speech.py    알림 문구, 시각 읽는 법
@@ -224,6 +236,7 @@ server-b/
 - [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
 - [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
 - [x] 명세 6·7 대화 사용량·사용자 조회
-- [ ] 명세 3 하루 요약을 mock에서 옮기기
+- [x] 명세 3 하루 요약 받기 (#48)
+- [ ] 하루 요약 보내기 (#52), 보호자 G2·G3 요약 API
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
