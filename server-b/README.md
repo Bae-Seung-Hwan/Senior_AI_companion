@@ -9,7 +9,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 | API | 누가 부름 | 내용 |
 | --- | --- | --- |
-| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id`. `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
+| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` (반복은 시작일을 보지 않고 끝나지 않은 반복끼리 비교, #92 제안 1). `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
 | `GET /senior/todos?user_id=&date=` | 앱 (T1) | 그날(없으면 오늘)의 회차 목록. 반복은 그날 회차로 펼치고 `time_hint`는 그 사람의 기본 시각(`user_preferences`)으로 바꿔 `at`에 |
 | `GET /senior/todos/{todo_id}?user_id=` | 앱 (T2) | 할 일 상세 (아래 "상세 응답") |
 | `POST /senior/todos` | 앱 (T3) | 손으로 추가. 본문·검사·응답은 명세 1 `POST /todos`와 같고 `original_text`·`source`만 없음 (보내도 저장하지 않음). `source_type = 'manual'` |

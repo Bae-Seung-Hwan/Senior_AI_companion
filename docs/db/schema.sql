@@ -164,11 +164,13 @@ CREATE TABLE todos (
     CHECK (repeat_freq IS DISTINCT FROM 'weekly' OR coalesce(cardinality(repeat_weekdays), 0) > 0),
     CHECK (time IS NULL OR time_hint IS NULL)                          -- 둘 중 하나만
 );
--- 409 DUPLICATE_TODO (명세 1): 같은 사용자·날짜·시각·제목이면 하나만. 지운 할 일은 제외
+-- 409 DUPLICATE_TODO (명세 1 "같은 할 일로 보는 기준"): 한 번짜리는 같은 사용자·날짜·시각·제목이면 하나만. 지운 할 일은 제외
 -- time이 null(time_hint만)이어도 같은 값으로 보려고 NULLS NOT DISTINCT (PG 15+). time_hint도 키에 넣어 "아침 혈압약"과 "저녁 혈압약"은 다른 할 일
--- 반복 할 일은 date = 시작일이라 같은 날 같은 반복을 두 번 등록하면 막히고, 다른 날 다시 등록한 것은 막지 않음 (README 12)
--- 할 일 목록 조회(user_id, date)도 이 인덱스를 씀
-CREATE UNIQUE INDEX todos_no_dup ON todos (user_id, date, time, time_hint, title) NULLS NOT DISTINCT WHERE deleted_at IS NULL;
+-- 반복은 시작일을 보지 않고 끝나지 않은 반복끼리 비교함. "끝나지 않음"은 날짜에 따라 바뀌어 인덱스로 못 막으므로 B 코드에서 확인 (README 12)
+CREATE UNIQUE INDEX todos_no_dup ON todos (user_id, date, time, time_hint, title) NULLS NOT DISTINCT
+    WHERE deleted_at IS NULL AND repeat_freq IS NULL;
+-- 할 일 목록 조회 (user_id, date <= 그날)
+CREATE INDEX todos_user_date ON todos (user_id, date) WHERE deleted_at IS NULL;
 
 -- 완료 기록. 반복 할 일은 날짜(회차)마다 한 줄. "약 먹었어" → 여기에 기록
 CREATE TABLE todo_completions (
