@@ -36,6 +36,7 @@ Windows에는 시간대 데이터(tzdata)가 없을 수 있어서, 그때 Asia/S
 """
 
 import copy
+import re
 import threading
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -151,8 +152,8 @@ class Store:
             if not isinstance(body, dict) or not body or set(body) - allowed:
                 raise invalid("plan / display_name / area_name / sharing 만 바꿀 수 있습니다 (보호자는 phone도)")
             phone = body.get("phone")
-            if phone is not None and (not isinstance(phone, str) or not phone.startswith("+")
-                                      or not phone[1:].isdigit() or not 8 <= len(phone) <= 16):
+            # E.164: + 뒤 0이 아닌 숫자로 시작하는 ASCII 숫자 8~15자리 (isdigit은 아랍 숫자 등도 통과시킴)
+            if phone is not None and (not isinstance(phone, str) or not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone)):
                 raise invalid("phone은 E.164 형식이어야 합니다 (예: +821012345678)")
             if "plan" in body and body["plan"] not in PLANS:
                 raise invalid("plan은 free / basic / premium 중 하나여야 합니다")

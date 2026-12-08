@@ -217,8 +217,9 @@ class SeniorGuardiansTest(unittest.TestCase):
         # 어르신 번호는 이 mock에서 바꾸지 않음, 보호자 번호는 E.164만
         self.assertEqual(error_code(self.store.patch_user, "u_123", {"phone": "+821012345678"}),
                          (400, "INVALID_REQUEST"))
-        self.assertEqual(error_code(self.store.patch_user, "u_789", {"phone": "010-1234-5678"}),
-                         (400, "INVALID_REQUEST"))
+        for phone in ("010-1234-5678", "+٠١٠١٢٣٤٥٦٧٨", "+0101234567", "+8210123"):  # 아랍 숫자, 0으로 시작, 7자리
+            with self.subTest(phone=phone):
+                self.assertEqual(error_code(self.store.patch_user, "u_789", {"phone": phone}), (400, "INVALID_REQUEST"))
 
 
 class TimezoneTest(unittest.TestCase):
