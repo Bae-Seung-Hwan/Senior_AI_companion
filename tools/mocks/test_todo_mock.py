@@ -117,6 +117,12 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.error_code(**dup), (409, "DUPLICATE_TODO"))
         self.assertEqual(self.create(**pill, date=None, repeat={"freq": "daily"})[0], 201)  # 주기가 다름
 
+    def test_매일_반복은_요일을_보지_않음(self):
+        # B는 daily면 weekdays를 저장하지 않아서 409 (#107 A 리뷰)
+        self.create(date=None, repeat={"freq": "daily"})
+        self.assertEqual(self.error_code(date=None, repeat={"freq": "daily", "weekdays": ["MON"]}),
+                         (409, "DUPLICATE_TODO"))
+
     def test_한_번짜리와_반복은_서로_비교하지_않음(self):
         self.create(date="2026-12-20", repeat={"freq": "daily"})
         self.assertEqual(self.create(date="2026-12-20")[0], 201)

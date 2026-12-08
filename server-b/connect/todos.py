@@ -239,7 +239,8 @@ def _repeat_dup_id(conn, user: User, v: dict, today: date, exclude_id: int | Non
     "끝나지 않음"은 날짜에 따라 바뀌어 유니크 인덱스로 못 막으므로 여기서 확인. 같은 사용자의 요청이 동시에 와도
     하나만 들어가게 트랜잭션이 끝날 때까지 사용자별 잠금을 잡음. repeat_weekdays는 늘 MON~SUN 순서로 저장해서 그대로 비교.
     """
-    conn.execute("SELECT pg_advisory_xact_lock(%s)", (user.id,))
+    # 키를 이 기능 이름으로 섞어서, 다른 기능이 같은 숫자(사용자·할 일 id)로 잡는 잠금과 겹치지 않게
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('todos_dup', %s))", (user.id,))
     row = conn.execute(
         """
         SELECT id FROM todos
@@ -516,7 +517,8 @@ def update(conn, user: User, todo_ref: str, body, now: datetime, delivers: bool 
     - "바뀜"은 보낸 칸이 아니라 저장된 값과 다른지로 봄
     - 날짜·시각·반복이 바뀌면 한 번짜리는 지난 시각이 아니어야 하고(INVALID_DATE), 안 보낸 알림은 모두 취소한 뒤 다시 예약
     - 반복 종료일(repeat_until)은 반복을 끌 때만 지움 (PATCH로는 다시 넣을 수 없어서 시각·요일만 고칠 때는 그대로)
-    - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준)
+    - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준). 반복은 비교 칸(제목·시각·주기·요일)이
+      바뀔 때만 보고, 끝난 반복이면 보지 않음 (종류·시작일만 바꾸면 검사 안 함)
     - 이미 끝난 반복(repeat_until < 오늘)의 일정을 바꾸면 409 REPEAT_ENDED. 제목·종류는 고칠 수 있음
     """
     if not isinstance(body, dict):
@@ -562,7 +564,7 @@ def update(conn, user: User, todo_ref: str, body, now: datetime, delivers: bool 
             raise bad("INVALID_DATE", "반복이 끝나는 날보다 뒤에 시작할 수 없습니다")
 
         # 반복은 코드에서 확인 (한 번짜리는 아래 todos_no_dup). 끝난 반복은 비교 대상이 아니라서 자기가 끝났으면 안 봄.
-        # 종류만 바꾼 것은 보지 않음 (이 기준 전에 다른 날 등록돼 이미 겹쳐 있던 반복도 고칠 수 있게)
+        # 비교 칸이 그대로면(종류·시작일만 바꿈) 보지 않음 (이 기준 전에 다른 날 등록돼 이미 겹쳐 있던 반복도 고칠 수 있게)
         same_key = ("title", "time", "time_hint", "repeat_freq", "repeat_weekdays")
         if (v["repeat_freq"] is not None and (repeat_until is None or repeat_until >= today)
                 and any(v[k] != old[k] for k in same_key)):

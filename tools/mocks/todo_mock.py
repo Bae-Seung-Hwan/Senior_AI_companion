@@ -147,7 +147,9 @@ def duplicate_key(body):
     time과 time_hint는 있는 그대로 비교. mock에는 반복 끝남이 없어서 반복은 늘 끝나지 않은 것으로 봄."""
     repeat = body.get("repeat")
     when = ("once", body.get("date")) if repeat is None else (
-        "repeat", repeat["freq"], tuple(sorted(set(repeat.get("weekdays") or []), key=WEEKDAYS.index)))
+        "repeat", repeat["freq"],
+        # B는 daily면 weekdays를 저장하지 않음 (parse_repeat)
+        () if repeat["freq"] == "daily" else tuple(sorted(set(repeat.get("weekdays") or []), key=WEEKDAYS.index)))
     return body["user_id"], when, body.get("time"), body.get("time_hint"), body["title"].strip()
 
 
