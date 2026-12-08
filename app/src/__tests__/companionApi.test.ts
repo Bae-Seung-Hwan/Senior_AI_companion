@@ -1,4 +1,4 @@
-import { sendTurn } from '@/api/companion';
+import { sendChoice, sendTurn } from '@/api/companion';
 import { Api } from '@/api/config';
 import { callNumber, newMessageId } from '@/lib/talk';
 
@@ -20,6 +20,7 @@ it('A에 말 한 마디를 보내고 답을 앱 모양으로', async () => {
     handledBy: 'chat',
     conversationId: 'c_1',
     action: null,
+    warning: null,
   });
   const [url, init] = fetch.mock.calls[0];
   expect(url).toBe(`${Api.companion}/conversation/turns`);
@@ -44,4 +45,47 @@ it('119·109는 번호가 있고, 보호자는 아직 번호를 모름', () => {
   expect(callNumber('call_119')).toBe('119');
   expect(callNumber('call_109')).toBe('109');
   expect(callNumber('call_guardian')).toBeNull();
+});
+
+it('경고(warning)는 아는 종류·버튼만 (모르는 버튼은 빼고, 하나도 없으면 경고 화면을 띄우지 않음)', async () => {
+  const base = { reply: '잠깐만요.', handled_by: 'safety', conversation_id: 'c_1', action: null };
+  respond({ ...base, warning: { type: 'fraud', choices: ['guardian_check_requested', 'pay_now', 'dismissed'] } });
+  await expect(sendTurn('u_123', '…', 'm_4')).resolves.toMatchObject({
+    warning: { type: 'fraud', choices: ['guardian_check_requested', 'dismissed'] },
+  });
+  respond({ ...base, warning: { type: 'fraud', choices: ['pay_now'] } });
+  await expect(sendTurn('u_123', '…', 'm_5')).resolves.toMatchObject({ warning: null });
+  respond({ ...base, warning: { type: 'other', choices: ['dismissed'] } });
+  await expect(sendTurn('u_123', '…', 'm_6')).resolves.toMatchObject({ warning: null });
+  respond(base); // 예전 A (warning 칸 없음)
+  await expect(sendTurn('u_123', '…', 'm_7')).resolves.toMatchObject({ warning: null });
+});
+
+it('경고 화면 버튼은 safety-choice로 보내고, 기다리는 경고가 없으면(409) null', async () => {
+  const fetch = respond({
+    reply: '119에 연결해 드릴게요.',
+    handled_by: 'safety',
+    conversation_id: 'c_1',
+    action: 'call_119',
+    warning: null,
+  });
+  await expect(sendChoice('u_123', 'call_119_requested', 'm_b1')).resolves.toMatchObject({ action: 'call_119' });
+  const [url, init] = fetch.mock.calls[0];
+  expect(url).toBe(`${Api.companion}/conversation/safety-choice`);
+  expect(JSON.parse(init.body)).toEqual({ user_id: 'u_123', choice: 'call_119_requested', message_id: 'm_b1' });
+
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: { code: 'NO_WARNING', message: '대답을 기다리는 경고가 없습니다' } }),
+  });
+  await expect(sendChoice('u_123', 'dismissed', 'm_b2')).resolves.toBeNull();
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: { code: 'CHOICE_NOT_OFFERED', message: '지금 경고에 없는 선택입니다' } }),
+  });
+  await expect(sendChoice('u_123', 'helpline_109', 'm_b4')).resolves.toBeNull();
+  globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null });
+  await expect(sendChoice('u_123', 'dismissed', 'm_b3')).rejects.toMatchObject({ status: 500 });
 });
