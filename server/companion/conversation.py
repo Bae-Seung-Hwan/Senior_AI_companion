@@ -41,6 +41,7 @@ class Turn:
     handled_by: str | None     # safety / usage / todos / None
     conversation_id: str
     action: str | None = None  # 앱이 걸 전화 (call_119 / call_guardian / call_109)
+    warning: dict | None = None  # 대답을 기다리는 사기·응급 경고 (SafetyConversation.warning, 경고 화면 #27)
 
 
 def _try_flush(flush, what: str) -> int:
@@ -92,28 +93,44 @@ class TurnRouter:
 
         said = self.safety.handle(text, message_id)
         action, self.safety.action = self.safety.action, None
+        warning = self.safety.warning()
         if said is not None:
             # 사기·응급 경고와 그 대답은 횟수에 세지 않는다 (명세 6 "세지 않는 것")
             self._overheard(text)
-            return Turn(said, SAFETY, conv.conversation_id, action)
+            return Turn(said, SAFETY, conv.conversation_id, action, warning)
 
         admission = self.usage.admit(conv)
         if admission in (NO_ACCOUNT, CLOSED):
             self._overheard(text)
         if admission == NO_ACCOUNT:
-            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action)
+            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning)
         if admission == CLOSED:
             line = usage_speech.closing_again() if conv.closing_said else usage_speech.closing()
             conv.closing_said = True
-            return Turn(line, USAGE, conv.conversation_id, action)
+            return Turn(line, USAGE, conv.conversation_id, action, warning)
 
         if self.interests is not None:
             self.interests.hear(text, message_id)  # 모으기만 함 (네트워크 없음)
         if self.todos is not None:
             said = self.todos.handle(text, message_id)
             if said is not None:
-                return Turn(said, TODOS, conv.conversation_id, action)
-        return Turn(None, None, conv.conversation_id, action)
+                return Turn(said, TODOS, conv.conversation_id, action, warning)
+        return Turn(None, None, conv.conversation_id, action, warning)
+
+    def choose(self, choice: str) -> Turn | None:
+        """경고 화면(#27)의 버튼. 지금 기다리는 경고에 어르신의 선택을 보낸다 (명세 4-2).
+
+        기다리는 경고가 없으면(이미 말로 고르셨거나, 대화가 끝나 무응답으로 마무리됨) None.
+        말로 고를 때(handle)와 같은 respond()를 부르므로 B에 보내는 것·action·들려 드릴 말이 같다.
+        사용량에 세지 않는다 (경고와 그 대답은 명세 6 "세지 않는 것")
+        """
+        with self._boundary_lock:
+            safety, conv = self.safety, self.conversation
+        if safety is None or conv is None or safety.awaiting is None:
+            return None
+        said = safety.respond(choice)
+        action, safety.action = safety.action, None
+        return Turn(said, SAFETY, conv.conversation_id, action, safety.warning())
 
     def _overheard(self, text: str) -> None:
         """할 일 흐름이 받지 않은 말도 '바로 앞 말'로 알려 준다 (할 일 문지기, #94)."""

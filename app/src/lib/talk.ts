@@ -1,4 +1,4 @@
-import type { CallAction } from '@/api/companion';
+import type { CallAction, SafetyChoice, Warning } from '@/api/companion';
 
 /**
  * 대화 화면(#19)에서 앱이 직접 하는 말. A가 답하지 못할 때만 씁니다 (평소 말은 모두 A의 `reply`).
@@ -22,6 +22,31 @@ export const GUARDIAN_NO_NUMBER = '보호자분 번호를 아직 몰라요. 휴�
  * TODO: 어르신 설정 `preferences.tts_speed`(명세 7, 기본 1.0)를 받으면 여기에 곱함
  */
 export const SPEECH_RATE = 0.85;
+
+/** 경고 화면(#27) 맨 위 큰 글씨 */
+export const WARNING_TITLE: Record<Warning['type'], string> = {
+  fraud: '잠깐만요, 확인이 필요해요',
+  emergency: '도움이 필요하세요?',
+};
+
+/** 경고 화면 버튼 글자. 대화에도 어르신이 고른 말로 남김 */
+export const CHOICE_LABEL: Record<SafetyChoice, string> = {
+  guardian_check_requested: '가족에게 확인해 볼게요',
+  guardian_call_requested: '보호자분께 전화해 주세요',
+  call_119_requested: '119에 전화해 주세요',
+  helpline_109: '109 상담 전화 연결',
+  dismissed: '괜찮아요',
+};
+
+/** 전화를 거는 버튼 → 걸 전화. A에 못 보내도 이 전화는 바로 엶 (급할 때 서버를 기다리지 않게) */
+export const CHOICE_CALL: Partial<Record<SafetyChoice, CallAction>> = {
+  call_119_requested: 'call_119',
+  helpline_109: 'call_109',
+  guardian_call_requested: 'call_guardian',
+};
+
+/** 버튼 선택을 A에 못 보냄 (전화를 거는 버튼은 전화 앱을 먼저 엶) */
+export const CHOICE_FAILED = '지금은 전해 드리지 못했어요. 버튼을 다시 눌러 주세요.';
 
 /** 전화 버튼 글자 */
 export const CALL_LABEL: Record<CallAction, string> = {

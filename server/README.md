@@ -262,13 +262,14 @@ python -m companion.chat.demo                        # 터미널에서 글자로
 python -m companion.api_server --docs                # http://127.0.0.1:8040 (API 문서: /docs)
 curl -X POST http://127.0.0.1:8040/conversation/turns -H "Content-Type: application/json" \
      -d '{"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}'
-# → {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
+# → {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null, "warning": null}
+curl -X POST http://127.0.0.1:8040/conversation/safety-choice -H "Content-Type: application/json"      -d '{"user_id": "u_123", "choice": "call_119_requested", "message_id": "m_2"}'   # 경고 화면 버튼 (#27)
 curl "http://127.0.0.1:8040/recommendations?user_id=u_123"   # 오늘의 추천 (#33, 아래)
 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
 
-`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`, `COMPANION_CORS_ORIGINS`)로 줍니다. `--cors-origin`(쉼표로 여럿은 `COMPANION_CORS_ORIGINS`)은 앱을 웹(`npm run web`)으로 띄워 개발할 때만 씁니다. 폰 앱은 CORS를 보지 않아서 배포 서버에는 주지 않습니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. `warning`은 대답을 기다리는 사기·응급 경고(`{"type": "fraud" | "emergency", "choices": [...]}`, 없으면 `null`)로, 앱은 이것이 있는 동안 경고 화면(#27)을 띄웁니다. `choices`는 명세 4 `user_response` 값(사기: `guardian_check_requested`·`guardian_call_requested`·`dismissed`, 응급: `call_119_requested`·`guardian_call_requested`·`dismissed`, 죽고 싶다는 말: `guardian_call_requested`·`helpline_109`·`dismissed`)이고, 버튼을 누르면 `POST /conversation/safety-choice`로 보냅니다. 말로 고른 것과 똑같이 B에 4-2를 보내고 `/conversation/turns`와 같은 모양으로 답합니다. 기다리는 경고가 없으면(이미 말로 골랐거나 대화가 끝남) 409 `NO_WARNING`이라 앱은 경고 화면을 닫습니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`, `COMPANION_CORS_ORIGINS`)로 줍니다. `--cors-origin`(쉼표로 여럿은 `COMPANION_CORS_ORIGINS`)은 앱을 웹(`npm run web`)으로 띄워 개발할 때만 씁니다. 폰 앱은 CORS를 보지 않아서 배포 서버에는 주지 않습니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
 
 ### 정해야 할 것
 

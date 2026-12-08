@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { type CallAction, sendTurn } from '@/api/companion';
+import { type CallAction, type SafetyChoice, sendChoice, sendTurn, type Warning } from '@/api/companion';
 import { ApiError } from '@/api/http';
 import { openDialer } from '@/lib/call';
 import {
   callNumber,
+  CHOICE_CALL,
+  CHOICE_FAILED,
+  CHOICE_LABEL,
   DIDNT_HEAR,
   GUARDIAN_NO_NUMBER,
   LISTEN_FAILED,
@@ -34,6 +37,8 @@ type Unsent = { text: string; messageId: string };
  * - A가 전화를 걸어 달라고 하면(action) 답을 다 읽은 뒤 전화 앱을 엶. 번호가 이미 눌린 채로 열려서
  *   통화 버튼은 어르신이 누름. 전화 버튼은 **A의 다음 답이 올 때까지** 남겨 둠 (다시 걸 수 있게).
  *   A는 action을 한 번만 보내서, 말하기를 눌렀다고 지우면 다시 받을 길이 없음 (답을 다 듣기 전에 누른 경우 등)
+ * - A가 사기·응급 경고를 하면(warning) 경고 화면(#27)을 띄움. 버튼(choose)이나 말로 고르면 A가 warning을 비워 닫힘.
+ *   경고 말은 평소처럼 소리로 읽음 (화면과 음성이 함께)
  */
 export function useTalk(userId: string) {
   const [phase, setPhase] = useState<Phase>('idle');
@@ -43,6 +48,9 @@ export function useTalk(userId: string) {
   const [notice, setNotice] = useState<string | null>(null);
   const [unsent, setUnsent] = useState<Unsent | null>(null);
   const [call, setCall] = useState<CallAction | null>(null);
+  const [warning, setWarning] = useState<Warning | null>(null);
+  /** 응답을 못 받은 버튼 선택. 같은 버튼을 다시 누르면 같은 message_id로 (A가 두 번 보내지 않고 앞서 정한 action을 줌) */
+  const unsentChoice = useRef<{ choice: SafetyChoice; messageId: string } | null>(null);
 
   const alive = useRef(true);
   const listening = useRef<Listening | null>(null);
@@ -126,6 +134,7 @@ export function useTalk(userId: string) {
       if (!alive.current) return;
       addTurn('ai', answer.reply);
       setCall(answer.action);
+      setWarning(answer.warning);
       const heardAll = await say(answer.reply);
       // 119·109는 다 읽은 뒤 바로 전화 앱을 엶 (읽는 중에 말하기를 누르셨으면 열지 않고 버튼만). 보호자는 번호가 없어서 버튼으로 안내만
       if (heardAll && answer.action && answer.action !== 'call_guardian') await placeCall(answer.action);
@@ -170,6 +179,66 @@ export function useTalk(userId: string) {
     }
   }, [addTurn, send, tell]);
 
+  /**
+   * 경고 화면 버튼. A가 B에 어르신의 선택을 보내고 답(들려 드릴 말·전화)을 줌.
+   * 전화를 거는 버튼은 A에 못 보내도 전화 앱을 바로 엶 (급할 때 서버를 기다리지 않게)
+   */
+  const choose = useCallback(
+    async (choice: SafetyChoice) => {
+      if (busy.current) return;
+      busy.current = true;
+      press.current++;
+      stopSpeaking();
+      setNotice(null);
+      setUnsent(null);
+      const prev = unsentChoice.current;
+      const messageId = prev && prev.choice === choice ? prev.messageId : newMessageId();
+      unsentChoice.current = { choice, messageId };
+      addTurn('senior', CHOICE_LABEL[choice]);
+      setPhase('thinking');
+      let answer;
+      try {
+        answer = await sendChoice(userId, choice, messageId);
+      } catch {
+        busy.current = false;
+        if (!alive.current) return;
+        // 경고 화면은 그대로 (다시 누르면 같은 message_id로 보냄)
+        const action = CHOICE_CALL[choice];
+        if (action) {
+          setCall(action);
+          setPhase('idle');
+          await placeCall(action);
+        } else {
+          await tell(CHOICE_FAILED);
+        }
+        return;
+      }
+      busy.current = false;
+      unsentChoice.current = null;
+      if (!alive.current) return;
+      if (answer === null) {
+        // 기다리는 경고가 없음 (이미 말로 고르셨거나 대화가 끝남). 그래도 전화를 고르셨으면 엶
+        setWarning(null);
+        setPhase('idle');
+        const action = CHOICE_CALL[choice];
+        if (action) {
+          setCall(action);
+          await placeCall(action);
+        }
+        return;
+      }
+      if (answer.reply) addTurn('ai', answer.reply);
+      setCall(answer.action);
+      setWarning(answer.warning);
+      let heardAll = true;
+      if (answer.reply) heardAll = await say(answer.reply);
+      else setPhase('idle');
+      // 버튼은 어르신이 직접 고른 것이라 보호자 전화도 바로 시도 (번호가 없으면 안내). 읽는 중에 다른 걸 누르셨으면 버튼만
+      if (heardAll && answer.action) await placeCall(answer.action);
+    },
+    [userId, addTurn, say, tell, placeCall],
+  );
+
   /** "다 말했어요" */
   const stopListening = useCallback(() => listening.current?.stop(), []);
 
@@ -199,6 +268,8 @@ export function useTalk(userId: string) {
     canResend: unsent !== null,
     canReplay: lastReply !== null,
     call,
+    warning,
+    choose,
     startListening,
     stopListening,
     replay,

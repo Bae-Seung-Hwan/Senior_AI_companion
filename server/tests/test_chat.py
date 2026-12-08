@@ -28,7 +28,9 @@ from fastapi.testclient import TestClient
 
 from tests.test_b_client import StubB, error
 from tests.test_emergency import FALL, conversation, ev
-from tests.test_safety import FakeAlertApi
+from tests.test_safety import SCAM as FRAUD_SCAM
+from tests.test_safety import FakeAlertApi, verdict
+from tests.test_safety import conversation as fraud_conversation
 from tests.test_usage import SCAM, Clock, FakeUsageApi, gate, router
 
 NOW = dt.datetime(2026, 11, 30, 15, 20, tzinfo=KST)
@@ -432,6 +434,57 @@ class FlushTest(unittest.TestCase):
         self.assertEqual(flushed, [1])
 
 
+class WarningScreenTest(unittest.TestCase):
+    """경고 화면(#27): 앱이 경고를 알고(warning), 버튼으로 고름(choose)."""
+
+    def test_경고마다_버튼(self):
+        self.assertEqual(conversation([ev()]).warning(), None)  # 경고 전
+        c = conversation([ev()])
+        c.handle(FALL)
+        self.assertEqual(c.warning(), {"type": "emergency",
+                                       "choices": ["call_119_requested", "guardian_call_requested", "dismissed"]})
+        c = conversation([ev(category="self_harm")])
+        c.handle("이제 그만 살고 싶어")
+        self.assertEqual(c.warning()["choices"], ["guardian_call_requested", "helpline_109", "dismissed"])
+        c = fraud_conversation(verdict())
+        c.handle(FRAUD_SCAM)
+        self.assertEqual(c.warning(), {"type": "fraud",
+                                       "choices": ["guardian_check_requested", "guardian_call_requested", "dismissed"]})
+
+    def test_응급_경고를_알리고_버튼으로_119(self):
+        api = FakeAlertApi()
+        s, _ = emergency_session(api)
+        warned = s.handle(FALL, "m_1")
+        self.assertEqual(warned.warning["type"], "emergency")
+        chose = s.choose("call_119_requested", "m_b1")
+        self.assertEqual((chose.handled_by, chose.action, chose.warning), ("safety", "call_119", None))
+        self.assertTrue(chose.text)
+        self.assertEqual(api.responded[0][1]["user_response"], "call_119_requested")  # 말로 고른 것과 같이 4-2
+        turns = s.log.turns(warned.conversation_id)
+        self.assertEqual(turns[-2], (SENIOR, "(화면 버튼) 119 불러 줘"))
+        self.assertEqual(turns[-1], (AI, chose.text))
+
+    def test_같은_message_id로_다시_누르면_한_번만(self):
+        api = FakeAlertApi()
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        first = s.choose("dismissed", "m_b1")
+        self.assertEqual(s.choose("dismissed", "m_b1"), first)
+        self.assertEqual(len(api.responded), 1)
+
+    def test_기다리는_경고가_없으면_None(self):
+        s, _ = emergency_session(FakeAlertApi())
+        self.assertIsNone(s.choose("dismissed", "m_b0"))  # 대화 전
+        s.handle(FALL, "m_1")
+        s.handle("119 불러 줘", "m_2")  # 말로 이미 고름
+        self.assertIsNone(s.choose("call_119_requested", "m_b1"))
+
+    def test_말로_고르면_경고가_사라짐(self):
+        s, _ = emergency_session(FakeAlertApi())
+        self.assertIsNotNone(s.handle(FALL, "m_1").warning)
+        self.assertIsNone(s.handle("119 불러 줘", "m_2").warning)
+
+
 class RouterFlushErrorTest(unittest.TestCase):
     """리뷰: 뒤에서 도는 _retire가 예외로 끝나면 앞 대화의 못 보낸 알림이 버려짐."""
 
@@ -525,7 +578,7 @@ class ApiServerTest(unittest.TestCase):
         status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네", "message_id": "m_a1"})
         self.assertEqual(status, 200)
         self.assertEqual(body, {"reply": "그러셨군요.", "handled_by": CHAT, "conversation_id": "c_1",
-                                "action": None})
+                                "action": None, "warning": None})
         self.post({"user_id": "u_123", "text": "산책 갈까", "message_id": "m_a2"})
         self.assertEqual(self.made.count("u_123"), 1)  # 같은 분은 같은 세션
 
@@ -605,6 +658,33 @@ class ApiServerTest(unittest.TestCase):
                       headers={**origin, "Content-Type": "application/json"})
         self.assertEqual((big.status_code, big.headers.get("access-control-allow-origin")),
                          (400, "http://localhost:8081"))
+
+
+class ApiServerChoiceTest(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeAlertApi()
+        self.client = TestClient(create_app(Sessions(lambda uid: emergency_session(self.api)[0]), flush_every=None))
+
+    def test_경고를_받고_버튼으로_고름(self):
+        r = self.client.post("/conversation/turns", json={"user_id": "u_123", "text": FALL, "message_id": "m_1"})
+        self.assertEqual(r.json()["warning"]["choices"][0], "call_119_requested")
+        r = self.client.post("/conversation/safety-choice",
+                             json={"user_id": "u_123", "choice": "call_119_requested", "message_id": "m_b1"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()["action"], r.json()["warning"]), ("call_119", None))
+        r = self.client.post("/conversation/safety-choice",
+                             json={"user_id": "u_123", "choice": "dismissed", "message_id": "m_b2"})
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "NO_WARNING"))
+
+    def test_잘못된_선택(self):
+        for body in ({"user_id": "u_123", "choice": "no_response", "message_id": "m_1"},  # 버튼이 아님
+                     {"user_id": "u_123", "choice": "pending", "message_id": "m_1"},
+                     {"user_id": "u_123", "choice": "dismissed"},
+                     {"user_id": "123", "choice": "dismissed", "message_id": "m_1"}):
+            r = self.client.post("/conversation/safety-choice", json=body)
+            self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, "INVALID_REQUEST"), body)
+        r = self.client.post("/conversation/safety-choice", json={"user_id": "u_1", "choice": "x", "message_id": "m_1"})
+        self.assertIn("choice", r.json()["error"]["message"])
 
 
 class ApiServerErrorTest(unittest.TestCase):

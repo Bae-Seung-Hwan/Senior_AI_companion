@@ -52,6 +52,13 @@ _NOT_IN_SPEC = {HELPLINE_109}
 # 앱이 걸 전화 (action)
 CALL_ACTIONS = {CALL_119: "call_119", GUARDIAN_CALL: "call_guardian", HELPLINE_109: "call_109"}
 
+# 경고 화면(#27)에 보일 버튼. 안전한 쪽이 앞. 무응답(no_response)은 버튼이 아니다
+FRAUD_CHOICES = (GUARDIAN_CHECK, GUARDIAN_CALL, DISMISSED)
+EMERGENCY_CHOICES = (CALL_119, GUARDIAN_CALL, DISMISSED)
+SELF_HARM_CHOICES = (GUARDIAN_CALL, HELPLINE_109, DISMISSED)
+# 화면 버튼으로 고를 수 있는 것 (api_server.py가 이 밖의 값은 400)
+BUTTON_CHOICES = frozenset((*FRAUD_CHOICES, *EMERGENCY_CHOICES, *SELF_HARM_CHOICES))
+
 _CALL = ("전화해 줘", "전화해줘", "전화 걸어", "전화 좀 걸어", "연결해", "전화 좀 해 줘", "전화 좀 해줘")
 _DISMISS = ("괜찮아", "괜찮습니다", "사기 아니", "사기가 아니", "진짜 아들", "진짜 딸", "진짜 손주", "진짜야",
             "내가 알아서", "필요 없", "필요없", "아니야", "아니에요", "아냐")
@@ -210,6 +217,23 @@ class SafetyConversation:
             return said
         finally:
             self.recent = [*self.recent, text][-4:]
+
+    def warning(self) -> dict | None:
+        """대답을 기다리는 경고. 앱이 경고 화면(#27)을 띄우는 데 쓴다. 없으면 None.
+
+        {"type": "fraud" | "emergency", "choices": [명세 4 user_response, ...]}. 원문·유형 설명은 넣지 않는다
+        (경고 말은 reply에 있음). 앱은 choices의 버튼을 보여 주고, 누르면 그 값으로 respond()를 부른다
+        """
+        alert = self.awaiting
+        if alert is None:
+            return None
+        if not alert.is_emergency:
+            choices = FRAUD_CHOICES
+        elif alert.detection.category == "self_harm":
+            choices = SELF_HARM_CHOICES
+        else:
+            choices = EMERGENCY_CHOICES
+        return {"type": alert.detection.type, "choices": list(choices)}
 
     def _choice(self, text: str) -> str | None:
         if self.awaiting.is_emergency:
