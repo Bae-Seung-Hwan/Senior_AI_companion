@@ -242,8 +242,9 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
     @app.exception_handler(StarletteHTTPException)
     async def on_http_error(_request: Request, exc: StarletteHTTPException):
         if exc.status_code in (404, 405):
-            # 명세 공통 오류 코드에 맞춰 예전 서버처럼 없는 주소로 본다 (주소는 있는데 방법이 다른 경우 포함)
-            return _error(404, "NOT_FOUND", "없는 주소입니다")
+            # 명세 공통 오류 코드: 없는 경로는 ROUTE_NOT_FOUND (없는 대상의 NOT_FOUND와 구분, B와 같음).
+            # 주소는 있는데 방법이 다른 경우도 포함
+            return _error(404, "ROUTE_NOT_FOUND", "없는 주소입니다")
         return _error(exc.status_code, "HTTP_ERROR", str(exc.detail))
 
     @app.exception_handler(Exception)

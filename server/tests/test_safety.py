@@ -442,6 +442,17 @@ class AlertApiTest(unittest.TestCase):
         self.assertEqual(self.api.create({"request_id": "rid"}).status, UNAVAILABLE)
         self.assertEqual(self.b.received[-2:], [{"request_id": "rid"}, {"request_id": "rid"}])  # 같은 본문으로 재시도
 
+    def test_B_경로를_못_찾으면_그만두지_않고_나중에_다시_보냄(self):
+        # B 주소·포트 설정이 틀렸을 때 NOT_FOUND(그만둠)로 보면 긴급 알림이 조용히 사라짐
+        with self.assertLogs("companion.safety.b_client", "ERROR"):
+            self.b.responses += [(404, error("ROUTE_NOT_FOUND")), (404, {}), (404, error("NOT_FOUND"))]
+            self.assertEqual(self.api.respond("al_1", {}).status, UNAVAILABLE)
+            self.assertEqual(self.api.respond("al_1", {}).status, UNAVAILABLE)  # 코드 없는 404 (다른 서버)
+            self.assertEqual(self.api.create({}).status, UNAVAILABLE)  # 4-1에는 없을 대상이 없음 (예전 B의 없는 경로)
+            # StubB 밖의 경로 (B가 ROUTE_NOT_FOUND로 답함)
+            wrong = AlertApi(self.b.url + "/v9", retry_delays=(0,), sleep=lambda s: None)
+            self.assertEqual(wrong.create({"request_id": "rid"}).status, UNAVAILABLE)
+
     def test_408_429는_잠깐의_거절이라_나중에_다시_보냄(self):
         # REJECTED로 보면 flow가 그만둬서(post_gave_up) 보호자가 끝내 알림을 못 받음
         for status in (408, 429):

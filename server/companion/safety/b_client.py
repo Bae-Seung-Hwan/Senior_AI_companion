@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 ACCEPTED = "accepted"                    # 4-1 202 (같은 request_id 재요청도 202), 4-2 200
 ALREADY_RESPONDED = "already_responded"  # 4-2 409: 이미 최종 선택이 기록됨
-NOT_FOUND = "not_found"                  # 4-2 404: 없는 alert_id
+NOT_FOUND = "not_found"                  # 4-2 404 NOT_FOUND: 없는 alert_id
 USER_NOT_FOUND = "user_not_found"
 REJECTED = "rejected"                    # 그 밖의 4xx
 UNAVAILABLE = "unavailable"              # 재시도를 다 해도 5xx·시간 초과
@@ -60,14 +60,14 @@ class AlertApi:
 
     def create(self, body: dict) -> AlertResult:
         """4-1 감지 즉시 `POST /alerts`."""
-        return self._call(self.http.post, "/alerts", body)
+        return self._call(self.http.post, "/alerts", body, has_target=False)
 
     def respond(self, alert_id: str, body: dict) -> AlertResult:
         """4-2 어르신의 선택 `PATCH /alerts/{alert_id}`."""
-        return self._call(self.http.patch, f"/alerts/{alert_id}", body)
+        return self._call(self.http.patch, f"/alerts/{alert_id}", body, has_target=True)
 
     @staticmethod
-    def _call(send, path: str, body: dict) -> AlertResult:
+    def _call(send, path: str, body: dict, *, has_target: bool) -> AlertResult:
         try:
             resp = send(path, body)
         except Unavailable:
@@ -79,8 +79,13 @@ class AlertApi:
             return AlertResult(ALREADY_RESPONDED, error_code=code)
         if resp.status == 404 and code == "USER_NOT_FOUND":
             return AlertResult(USER_NOT_FOUND, error_code=code)
-        if resp.status == 404:
+        if resp.status == 404 and code == "NOT_FOUND" and has_target:
             return AlertResult(NOT_FOUND, error_code=code)
+        if resp.status == 404:
+            # 없는 경로(ROUTE_NOT_FOUND), 코드 없는 404, 대상이 없는 4-1의 NOT_FOUND(예전 B의 없는 경로)는
+            # B 주소·포트 설정이 틀린 것. 그만두면 긴급 알림이 조용히 사라지므로 flush()에서 다시 보내고 크게 남긴다
+            log.error("긴급 알림 경로를 B에서 찾지 못함 (B 주소 설정 확인): HTTP 404 %s %s", code, path)
+            return AlertResult(UNAVAILABLE, error_code=code)
         if resp.status in RETRY_LATER:
             # 잠깐의 거절이라 그만두면 안 된다 (그만두면 보호자가 끝내 알림을 못 받음). flush()에서 다시
             return AlertResult(UNAVAILABLE, error_code=code)
