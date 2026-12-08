@@ -19,6 +19,9 @@
     GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
     GET    /guardian/alerts/{alert_id}?user_id=…           알림 상세 (G5, 앱). 아무것도 바꾸지 않음
     POST   /guardian/alerts/{alert_id}/opened              보호자가 G5를 봄 → 안 보낸 줄 취소, opened_at (앱)
+    GET    /usage/{user_id}/today                          명세 6-1 대화 시작 전 확인 (A → B, 서버 키)
+    POST   /usage/conversations                            명세 6-2 대화 1회 기록 (A → B, 서버 키)
+    GET    /users/{user_id}                                명세 7 사용자·공유 범위 (A → B, 서버 키)
     GET    /health                                         살아 있는지
 
 할 일 알림과 긴급 알림의 기다리던 줄은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
@@ -39,7 +42,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from . import alerts, errors, reminders, todos
+from . import alerts, errors, profile, reminders, todos, usage
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
 from .notifier import Notifier
@@ -233,6 +236,19 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     @app.patch("/alerts/{alert_id}", dependencies=[Depends(require_server_key)])
     def respond_alert(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         return alerts.respond(conn, alert_id, body, now, delivery(settings))
+
+    @app.get("/usage/{user_id}/today", dependencies=[Depends(require_server_key)])
+    def usage_today(user_id: str, conn: Db, now: Now):
+        return usage.today(conn, load_user(conn, user_id), now)
+
+    @app.post("/usage/conversations", dependencies=[Depends(require_server_key)])
+    def usage_record(body: Body, conn: Db, now: Now):
+        status, resp = usage.record(conn, body, now)
+        return JSONResponse(resp, status_code=status)
+
+    @app.get("/users/{user_id}", dependencies=[Depends(require_server_key)])
+    def get_user(user_id: str, conn: Db, now: Now):
+        return profile.get(conn, load_user(conn, user_id), now)
 
     def guardian(conn, ref, settings) -> User:
         return alerts.require_guardian(load_user(conn, app_user_ref(ref, settings)))
