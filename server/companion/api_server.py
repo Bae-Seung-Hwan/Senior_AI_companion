@@ -77,10 +77,15 @@ _FIELD_ERRORS = {
 
 
 class Sessions:
-    """어르신마다 세션 하나 (흐름마다 상태가 있어서). 서버를 다시 켜면 새로 만든다."""
+    """어르신마다 세션 하나 (흐름마다 상태가 있어서). 서버를 다시 켜면 새로 만든다.
 
-    def __init__(self, factory):
+    background: 어르신 세션과 상관없이 flush()마다 같이 부르는 것들 (각각 아직 못 보낸 수를 돌려줌).
+    DB를 쓰면: 꺼진 서버가 남긴 긴급 알림(safety/outbox.py RecoveredAlerts), DB 큐의 6-2(usage/queue.py PendingRecords)
+    """
+
+    def __init__(self, factory, *, background=()):
         self.factory = factory
+        self.background = list(background)
         self.lock = threading.Lock()
         self.by_user: dict[str, CompanionSession] = {}
 
@@ -95,6 +100,11 @@ class Sessions:
         with self.lock:
             sessions = list(self.by_user.values())  # 보내는 동안 새 어르신 세션을 막지 않게
         left = 0
+        for job in self.background:
+            try:
+                left += job()
+            except Exception as e:  # noqa: BLE001 - 하나가 실패해도 나머지는 보낸다
+                log.error("다시 보내기 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
         for session in sessions:
             try:
                 left += session.flush()
@@ -298,10 +308,13 @@ def main():
     ap.add_argument("--host", default=_env("COMPANION_HOST", "127.0.0.1"),
                     help="Render 같은 서버에서는 0.0.0.0 (환경 변수 COMPANION_HOST)")
     ap.add_argument("--port", type=int, default=_env("PORT", "8040"), help="환경 변수 PORT (Render가 줌)")
+    ap.add_argument("--database-url", default=_env("DATABASE_URL", ""),
+                    help="PostgreSQL 주소 (환경 변수 DATABASE_URL). 주면 대화 기록·못 보낸 6-2·긴급 알림을 companion "
+                         "스키마에 둠 (배포 서버는 필수: 디스크가 지워짐). 없으면 아래 폴더의 파일")
     ap.add_argument("--log-dir", type=Path, default=Path(_env("COMPANION_LOG_DIR", "../.conversations")),
-                    help="대화 기록 폴더 (민감정보)")
+                    help="대화 기록 폴더 (민감정보). DATABASE_URL이 없을 때만")
     ap.add_argument("--queue-dir", type=Path, default=Path(_env("COMPANION_QUEUE_DIR", "../.queue")),
-                    help="못 보낸 6-2 기록 큐 (어르신마다 파일)")
+                    help="못 보낸 6-2 기록 큐 (어르신마다 파일). DATABASE_URL이 없을 때만")
     ap.add_argument("--todos-url", default=_env("B_TODOS_URL", BUrls.todos))
     ap.add_argument("--alerts-url", default=_env("B_ALERTS_URL", BUrls.alerts))
     ap.add_argument("--users-url", default=_env("B_USERS_URL", BUrls.users), help="명세 6 사용량·명세 7 사용자 정보")
@@ -327,12 +340,36 @@ def main():
     urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url, interests=args.interests_url,
                  meetups=args.meetups_url)
     client = voice_client()[0]  # 모든 세션이 Claude client 하나(연결 풀)를 같이 씀
+    db = outbox = None
+    background = []
+    if args.database_url:
+        from .db import Db
+        from .safety.b_client import AlertApi
+        from .safety.outbox import AlertOutbox, RecoveredAlerts
+        from .usage.b_client import UsageApi
+        from .usage.queue import PendingRecords
+
+        db = Db(args.database_url)
+        db.ensure_schema()  # 못 하면 서버를 켜지 않음 (기록이 남지 않는 채로 돌지 않게)
+        outbox = AlertOutbox(db)
+        recovered = RecoveredAlerts(outbox, AlertApi(urls.alerts))
+        recovered.adopt()
+        background = [recovered.flush, PendingRecords(db, UsageApi(urls.users)).flush]
+        print("저장: DB (companion 스키마)")
+    else:
+        print(f"저장: 파일 ({args.log_dir}, {args.queue_dir}). 배포 서버는 DATABASE_URL을 주세요")
     sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_dir=args.queue_dir,
-                                                  client=client))
+                                                  client=client, db=db, outbox=outbox),
+                        background=background)
     docs = ", 문서 /docs" if args.docs else ""
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns{docs} (끝내려면 Ctrl+C)")
     # access_log: 경로만 남김 (본문은 남기지 않음)
-    uvicorn.run(create_app(sessions, docs=args.docs, cors_origins=tuple(args.cors_origin)), host=args.host, port=args.port, log_level="info")
+    try:
+        uvicorn.run(create_app(sessions, docs=args.docs, cors_origins=tuple(args.cors_origin)), host=args.host,
+                    port=args.port, log_level="info")
+    finally:
+        if db is not None:
+            db.close()
 
 
 if __name__ == "__main__":
