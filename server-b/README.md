@@ -155,6 +155,16 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f ../docs/db/schema.sql -f db/seed_demo.
 CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.main:app --port 8100
 ```
 
+**전에 만든 DB**는 `migrations/`의 SQL 가운데 그 DB를 만든 뒤에 생긴 것을 번호 차례로 넣습니다. 새로 만드는 DB는 `schema.sql`에 이미 들어 있어서 넣지 않습니다. 파일마다 여러 번 넣어도 결과가 같게 씁니다.
+
+```bash
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   # #107 전에 만든 DB
+```
+
+| 파일 | 바꾸는 것 |
+| --- | --- |
+| `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
+
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100`. **A는 아직 서버 키를 보내지 않아서** `CONNECT_ENV=dev`(키 없음)에서만 붙습니다. A가 FastAPI로 옮길 때(tech-stack 7장 3번) `Authorization: Bearer`를 같이 붙이면 됩니다
 
@@ -188,6 +198,7 @@ server-b/
     errors.py    명세 공통 에러 형식
     ids.py       "u_123" ↔ 123
   db/seed_demo.sql   로컬·시연 사용자
+  migrations/        전에 만든 DB에 넣는 스키마 변경 (번호 차례)
   tests/
 ```
 
@@ -201,4 +212,4 @@ server-b/
 - [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
 - [ ] 명세 3·6·7 (하루 요약·사용량·사용자)을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
-- [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
+- [x] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장, 첫 파일 001)
