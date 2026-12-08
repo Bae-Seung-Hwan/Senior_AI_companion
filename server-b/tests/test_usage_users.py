@@ -130,6 +130,9 @@ def test_6_2_다른_시간대로_보내도_사용자_시간대_날짜(client):
     {"conversation_id": 3},
     {"started_at": "2026-12-03T09:50:00"},  # 시간대 없음
     {"started_at": "어제"},
+    {"started_at": "0001-01-01T00:00:00+09:00"},  # 사용자 시간대로 바꾸면 1년 1월 1일 전
+    {"started_at": "9999-12-31T23:00:00-05:00"},  # 사용자 시간대로 바꾸면 9999년 뒤
+    {"started_at": "9999-12-31T10:00:00+09:00"},  # 그날 다음 자정(resets_at)을 만들 수 없음
     {"user_id": ""},
 ])
 def test_6_2_형식_오류는_400(client, over):
@@ -207,6 +210,17 @@ def test_7_해제한_연결과_탈퇴한_보호자는_빼고_바뀐_시각에는
     body = client.get("/users/u_123", headers=AUTH).json()
     assert [g["guardian_id"] for g in body["guardians"]] == ["u_790"]
     assert body["updated_at"] >= "2026-12-03T09:00:00+09:00"
+
+
+def test_7_보호자가_탈퇴하면_바뀐_시각이_늘어남(client, db):
+    db.execute("UPDATE guardian_links SET linked_at = '2026-11-20T19:02:00+09:00'")
+    db.execute("UPDATE users SET created_at = '2026-11-20T18:00:00+09:00'")
+    db.execute("DELETE FROM user_preferences WHERE user_id = 123")
+    assert client.get("/users/u_123", headers=AUTH).json()["updated_at"] == "2026-11-20T19:02:00+09:00"
+    db.execute("UPDATE users SET deleted_at = '2026-12-03T09:00:00+09:00' WHERE id = 789")
+    body = client.get("/users/u_123", headers=AUTH).json()
+    assert body["guardians"] == []
+    assert body["updated_at"] == "2026-12-03T09:00:00+09:00"
 
 
 def test_7_구독(client, db):

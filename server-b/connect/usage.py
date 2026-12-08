@@ -12,7 +12,7 @@
 """
 
 import uuid
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from .errors import invalid
 from .profile import current_plan
@@ -65,6 +65,20 @@ def _started_at(value) -> datetime:
     return at
 
 
+def _local_day(at: datetime, user: User) -> date:
+    """사용자 시간대 날짜. 날짜 범위 끝이라 바꿀 수 없거나 다음 자정(resets_at)을 못 만들면 400.
+
+    500이면 A가 B 장애로 보고 같은 기록을 계속 다시 보낸다 (명세 6 "B 장애 시").
+    """
+    try:
+        day = at.astimezone(user.tz).date()
+    except OverflowError:
+        day = None
+    if day is None or day == date.max:
+        raise invalid("started_at이 날짜 범위를 벗어났습니다")
+    return day
+
+
 def _existing(conn, rid: str, user_ref) -> tuple[int, dict]:
     row = conn.execute("SELECT user_id, date FROM usage_conversations WHERE request_id = %s", (rid,)).fetchone()
     user = load_user(conn, user_ref)
@@ -82,7 +96,7 @@ def record(conn, body: dict) -> tuple[int, dict]:
     if not isinstance(conv, str) or not conv.strip():
         raise invalid("conversation_id가 필요합니다")
     started_at = _started_at(body.get("started_at"))
-    day = started_at.astimezone(user.tz).date()
+    day = _local_day(started_at, user)
     inserted = conn.execute(
         """
         INSERT INTO usage_conversations (request_id, user_id, conversation_id, started_at, date)

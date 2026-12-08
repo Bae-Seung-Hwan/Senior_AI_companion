@@ -147,7 +147,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - `plan`: 살아 있는 구독(`trial`·`active`·`grace`)의 등급, 없거나 끝났으면 `free`
 - `guardians`: `active` 연결만, 탈퇴한 보호자는 뺌. `sharing`: `consent_events`의 `share_*` 최신 값, 정한 적 없으면 `granted: false`·`decided_at: null`
 - `preferences`: `user_preferences` (행이 없으면 schema.sql 기본값). 방해 금지를 끈 사용자(둘 다 null)는 `quiet_hours: null`. 보호자는 `{quiet_hours}`만
-- `updated_at`: 설정·공유 범위·연결(해제 포함)·구독 중 마지막으로 바뀐 시각. **호칭은 바뀐 시각을 두는 칸이 없어서** 가입 시각까지만 봄 (호칭을 바꾸는 API를 만들 때 `user_preferences.updated_at`처럼 함께 고침)
+- `updated_at`: 설정·공유 범위·연결(해제 포함)·보호자 탈퇴·구독 중 마지막으로 바뀐 시각. `users`의 호칭·지역(`area_name`)·시간대는 바뀐 시각을 두는 칸이 없어서 가입 시각까지만 봄. 지금은 셋 다 바꾸는 API가 없고, 만들 때 `user_preferences.updated_at`처럼 바뀐 시각을 같이 남김
 - 탈퇴한 사용자는 `404 USER_NOT_FOUND`
 
 ## 설정 (환경 변수)

@@ -7,8 +7,9 @@ mock(tools/mocks/user_mock.py)과 같은 모양. 꼭 필요한 필드만 (실명
 - plan: 살아 있는 구독(trial·active·grace)의 등급, 없으면 free
 - sharing: consent_events의 share_* 최신 값. 한 번도 정하지 않았으면 granted: false, decided_at: null
 - preferences: user_preferences (행이 없으면 schema.sql 기본값)
-- updated_at: 이 응답에 담긴 것들(설정·공유 범위·연결·구독)이 마지막으로 바뀐 시각.
-  호칭(users.display_name)은 바뀐 시각을 두는 칸이 없어서 가입 시각까지만 봄
+- updated_at: 이 응답에 담긴 것들(설정·공유 범위·연결·보호자 탈퇴·구독)이 마지막으로 바뀐 시각.
+  users의 호칭(display_name)·지역(region_code → area_name)·시간대(timezone)는 바뀐 시각을 두는 칸이 없어서
+  가입 시각까지만 봄. 지금은 이 셋을 바꾸는 API가 없음
 """
 
 from datetime import datetime
@@ -107,7 +108,7 @@ def get(conn, user: User) -> dict:
 
 
 def _guardians(conn, senior_id: int, tz: ZoneInfo) -> tuple[list[dict], datetime | None]:
-    """연결된(해제되지 않은) 보호자. 탈퇴한 보호자는 뺌. 해제된 연결도 바뀐 시각에는 셈."""
+    """연결된(해제되지 않은) 보호자. 탈퇴한 보호자는 뺌. 해제한 연결과 보호자 탈퇴도 바뀐 시각에는 셈."""
     rows = conn.execute(
         """
         SELECT l.guardian_id, l.relation, l.linked_at
@@ -119,7 +120,13 @@ def _guardians(conn, senior_id: int, tz: ZoneInfo) -> tuple[list[dict], datetime
         (senior_id,),
     ).fetchall()
     last = conn.execute(
-        "SELECT max(greatest(linked_at, revoked_at)) AS at FROM guardian_links WHERE senior_id = %s", (senior_id,)
+        """
+        SELECT max(greatest(l.linked_at, l.revoked_at, g.deleted_at)) AS at
+          FROM guardian_links l
+          JOIN users g ON g.id = l.guardian_id
+         WHERE l.senior_id = %s
+        """,
+        (senior_id,),
     ).fetchone()["at"]
     return [{"guardian_id": to_ref("u", r["guardian_id"]), "relation": r["relation"],
              "linked_at": _iso(r["linked_at"], tz)} for r in rows], last
