@@ -1,4 +1,4 @@
-"""할 일 (#44): 명세 1 등록 + 어르신 앱의 회차 목록·끝냄·되돌리기.
+"""할 일 (#44): 명세 1 등록 + 어르신 앱의 회차 목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기.
 
 규칙은 할 일 mock(`tools/mocks/todo_mock.py`)과 같고, 저장만 DB(`todos`, `todo_completions`)로 합니다.
 날짜·시각은 그 어르신의 시간대로 셈하고, 응답 시각도 그 시간대 오프셋으로 줍니다.
@@ -21,6 +21,10 @@ WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 COMPLETION_SOURCES = {"tap", "reminder_button"}
 
 _TODO_COLUMNS = "id, user_id, kind, title, date, time, time_hint, repeat_freq, repeat_weekdays, repeat_until, created_at"
+# 상세(T2)에만: 말로 등록한 것의 근거 발화는 어르신 본인에게만 보임 (명세 공통 "민감정보")
+_DETAIL_COLUMNS = _TODO_COLUMNS + ", source_type, original_text"
+# 고치기(PATCH)로 바꿀 수 있는 칸. 이름은 명세 1과 같게
+EDITABLE = ("kind", "title", "date", "time", "time_hint", "repeat")
 
 
 # ─── 검사 ───────────────────────────────────────
@@ -57,67 +61,92 @@ def parse_hhmm(value, field) -> time:
     return time(h, m)
 
 
-def validate_new(body, user: User, now: datetime) -> dict:
-    """명세 1 요청 검사. DB에 넣을 값을 돌려줌 (date가 없는 반복은 오늘로 채움)."""
-    if not isinstance(body, dict):
-        raise invalid("요청 본문은 JSON 객체여야 합니다")
-    if not one_of(body.get("kind"), KINDS):
+def parse_kind(value) -> str:
+    # 배열·객체는 set에 넣을 수 없어 `in`이 TypeError(500)가 되므로 문자열인지 먼저 봄
+    if not isinstance(value, str) or value not in KINDS:
         raise invalid("kind는 appointment / medication / task 중 하나여야 합니다")
+    return value
 
-    title = body.get("title")
-    if not isinstance(title, str) or not title.strip():
+
+def parse_title(value) -> str:
+    if not isinstance(value, str) or not value.strip():
         raise bad("MISSING_TITLE", "title이 필요합니다")
-    if not isinstance(body.get("original_text"), str) or not body["original_text"]:
-        raise invalid("original_text가 필요합니다")
-    source = body.get("source")
-    if not isinstance(source, dict):
-        raise invalid("source가 필요합니다")
+    return value.strip()
 
-    repeat = body.get("repeat")
-    freq = weekdays = None
-    if repeat is not None:
-        if not isinstance(repeat, dict) or not one_of(repeat.get("freq"), {"daily", "weekly"}):
-            raise invalid('repeat.freq는 "daily" 또는 "weekly"여야 합니다')
-        freq = repeat["freq"]
-        if freq == "weekly":
-            days = repeat.get("weekdays")
-            if not isinstance(days, list) or not days or any(not one_of(d, WEEKDAYS) for d in days):
-                raise invalid("weekly 반복에는 weekdays(MON~SUN)가 필요합니다")
-            weekdays = sorted(set(days), key=WEEKDAYS.index)
 
-    today = now.astimezone(user.tz).date()
-    if body.get("date") is not None:
-        the_date = parse_date(body["date"], "date")
-    elif repeat is None:
-        raise bad("MISSING_SCHEDULE", "반복이 아니면 date가 필요합니다")
-    else:
-        the_date = today  # 반복은 받은 날부터 (명세 1, DB todos.date = 시작일)
+def parse_repeat(repeat) -> tuple[str | None, list[str] | None]:
+    """명세 1 repeat → (repeat_freq, repeat_weekdays). null이면 한 번짜리."""
+    if repeat is None:
+        return None, None
+    freq = repeat.get("freq") if isinstance(repeat, dict) else None
+    if not isinstance(freq, str) or freq not in {"daily", "weekly"}:
+        raise invalid('repeat.freq는 "daily" 또는 "weekly"여야 합니다')
+    if freq == "daily":
+        return "daily", None
+    days = repeat.get("weekdays")
+    if not isinstance(days, list) or not days or any(not isinstance(d, str) or d not in WEEKDAYS for d in days):
+        raise invalid("weekly 반복에는 weekdays(MON~SUN)가 필요합니다")
+    return "weekly", sorted(set(days), key=WEEKDAYS.index)
 
-    hint = body.get("time_hint")
-    if hint is not None and not one_of(hint, TIME_HINTS):
+
+def parse_clock(at, hint) -> tuple[time | None, str | None]:
+    """time·time_hint → (time, time_hint). 둘 다 null이면 시각 미정 (알림 없음)."""
+    if hint is not None and (not isinstance(hint, str) or hint not in TIME_HINTS):
         raise invalid("time_hint는 morning / noon / evening / bedtime 중 하나여야 합니다")
-    if body.get("time") is not None and hint is not None:
+    if at is not None and hint is not None:
         raise invalid("time과 time_hint는 둘 중 하나만 보내야 합니다")
-    at_time = parse_hhmm(body["time"], "time") if body.get("time") is not None else None
+    return (parse_hhmm(at, "time") if at is not None else None), hint
 
-    if the_date < today:
+
+def check_not_past(the_date: date, at_time: time | None, hint: str | None, freq: str | None, user: User,
+                   now: datetime) -> None:
+    """INVALID_DATE: 날짜가 오늘 전이거나, 한 번짜리인데 그 시각이 이미 지남 (반복은 다음 회차부터 울려서 괜찮음)."""
+    if the_date < now.astimezone(user.tz).date():
         raise bad("INVALID_DATE", "date는 오늘 이후여야 합니다")
     clock = at_time or (user.hint_times[hint] if hint else None)
-    if repeat is None and clock is not None and datetime.combine(the_date, clock, user.tz) < now:
+    if freq is None and clock is not None and datetime.combine(the_date, clock, user.tz) < now:
         raise bad("INVALID_DATE", "이미 지난 시각입니다")
+
+
+def validate_new(body, user: User, now: datetime, *, manual: bool = False) -> dict:
+    """명세 1 요청 검사. DB에 넣을 값을 돌려줌 (date가 없는 반복은 오늘로 채움).
+
+    manual: 앱에서 손으로 추가(T3). 근거 발화(original_text)·대화 출처(source)가 없음.
+    """
+    if not isinstance(body, dict):
+        raise invalid("요청 본문은 JSON 객체여야 합니다")
+    kind = parse_kind(body.get("kind"))
+    title = parse_title(body.get("title"))
+    source = {}
+    if not manual:
+        if not isinstance(body.get("original_text"), str) or not body["original_text"]:
+            raise invalid("original_text가 필요합니다")
+        source = body.get("source")
+        if not isinstance(source, dict):
+            raise invalid("source가 필요합니다")
+
+    freq, weekdays = parse_repeat(body.get("repeat"))
+    if body.get("date") is not None:
+        the_date = parse_date(body["date"], "date")
+    elif freq is None:
+        raise bad("MISSING_SCHEDULE", "반복이 아니면 date가 필요합니다")
+    else:
+        the_date = now.astimezone(user.tz).date()  # 반복은 받은 날부터 (명세 1, DB todos.date = 시작일)
+    at_time, hint = parse_clock(body.get("time"), body.get("time_hint"))
+    check_not_past(the_date, at_time, hint, freq, user, now)
 
     def text_or_none(v):
         return v if isinstance(v, str) and v else None
 
     return {
-        "kind": body["kind"],
-        "title": title.strip(),
+        "kind": kind,
+        "title": title,
         "date": the_date,
         "time": at_time,
         "time_hint": hint,
         "repeat_freq": freq,
         "repeat_weekdays": weekdays,
-        "original_text": body["original_text"],
+        "original_text": None if manual else body["original_text"],
         "conversation_id": text_or_none(source.get("conversation_id")),
         "message_id": text_or_none(source.get("message_id")),
     }
@@ -204,6 +233,11 @@ def _dup_id(conn, user: User, v: dict) -> int | None:
     return row["id"] if row else None
 
 
+def _duplicate(dup_id: int) -> ApiError:
+    """409 DUPLICATE_TODO + 겹친 할 일 ID (DB todos_no_dup과 같은 기준)."""
+    return ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다", existing_todo_id=to_ref("t", dup_id))
+
+
 def create(conn, user: User, body, now: datetime, source_type: str = "voice") -> tuple[int, dict]:
     """(HTTP 상태, 응답). 같은 request_id면 (200, 처음 결과), 같은 할 일이 있으면 409 DUPLICATE_TODO."""
     rid = require_uuid(body.get("request_id") if isinstance(body, dict) else None)
@@ -211,7 +245,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
     if existing:
         return _same_request(existing, user)
 
-    v = validate_new(body, user, now)
+    v = validate_new(body, user, now, manual=source_type == "manual")
     # 같은 할 일과 부딪쳤는데 그 사이 원래 할 일이 지워졌으면(그래서 찾지 못하면) 한 번 더 넣어 봄.
     # 409에 existing_todo_id: null을 주면 A가 없는 할 일을 "이미 등록돼 있어요"라고 말함 (#87 A 재리뷰)
     for attempt in range(3):
@@ -238,8 +272,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
                 raise
             dup = _dup_id(conn, user, v)
             if dup is not None:
-                raise ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다",
-                               existing_todo_id=to_ref("t", dup)) from None
+                raise _duplicate(dup) from None
             if attempt == 2:
                 raise
     # TODO(#47): 알림 줄(reminders) 예약은 알림 작업을 만들 때
@@ -286,12 +319,13 @@ def occurrences(conn, user: User, the_date: date) -> list[dict]:
     return rows
 
 
-def _todo_for(conn, user: User, ref: str) -> dict:
+def _todo_for(conn, user: User, ref: str, columns: str = _TODO_COLUMNS, lock: bool = False) -> dict:
     tid = from_ref("t", ref)
     row = None
     if tid is not None:
         row = conn.execute(
-            f"SELECT {_TODO_COLUMNS} FROM todos WHERE id = %s AND user_id = %s AND deleted_at IS NULL",
+            f"SELECT {columns} FROM todos WHERE id = %s AND user_id = %s AND deleted_at IS NULL"
+            + (" FOR UPDATE" if lock else ""),
             (tid, user.id),
         ).fetchone()
     if row is None:
@@ -360,3 +394,189 @@ def uncomplete(conn, user: User, todo_ref: str, occurrence_date, now: datetime) 
         conn.execute("DELETE FROM todo_completions WHERE todo_id = %s AND occurrence_date = %s", (todo["id"], the_date))
     return 200, {"todo_id": to_ref("t", todo["id"]), "occurrence_date": the_date.isoformat(),
                  "completed": False, "completed_at": None}
+
+
+# ─── 어르신 앱: 상세·고치기·지우기 (T2~T4) ────────────
+
+
+def _cancel_unsent_reminders(conn, todo_id: int) -> None:
+    """안 보낸 알림(미리·정각·다시)을 모두 취소. TODO(#47): 고치기면 새 규칙으로 다시 예약."""
+    conn.execute("UPDATE reminders SET status = 'canceled' WHERE todo_id = %s AND status = 'scheduled'", (todo_id,))
+
+
+def _upcoming_at(todo: dict, user: User, now: datetime, done: set[date]) -> datetime | None:
+    """다음에 알릴 시각: 지금 뒤의 회차 중 안 끝낸 첫 회차. 시각 미정이거나 남은 회차가 없으면 None."""
+    clock = clock_of(todo, user)
+    if clock is None:
+        return None
+    start = max(todo["date"], now.astimezone(user.tz).date())
+    for offset in range(1 if todo["repeat_freq"] is None else 15):  # 매주 반복도 오늘 회차를 끝냈으면 다음 주까지
+        d = start + timedelta(days=offset)
+        at = datetime.combine(d, clock, user.tz)
+        if occurs_on(todo, d) and at >= now and d not in done:
+            return at
+    return None
+
+
+def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
+    """할 일 상세 (T2). 칸 이름은 명세 1·회차 목록과 같게.
+
+    - clock: 그 할 일의 시각 (time_hint는 그 사람의 기본 시각으로 바꾼 값). null이면 시각 미정 → 알림 없음
+    - next_at: 다음에 알릴 시각 (끝낸 회차·지난 시각은 건너뜀). TODO(#47): reminders 줄이 생기면 그 줄로
+    - today: 오늘 회차가 있으면 끝냈는지 (되돌리기 버튼)
+    - week: 반복 할 일만. 이번 주 월~일 날마다 회차가 있는지(occurs)와 끝냈는지 (✔ · 빈칸은 앱이 그림)
+    - spoken: 말로 등록한 것만. 근거 발화와 등록한 날 (본인에게만, 로그에 남기지 않음)
+    """
+    todo = _todo_for(conn, user, todo_ref, _DETAIL_COLUMNS)
+    today = now.astimezone(user.tz).date()
+    monday = today - timedelta(days=today.weekday())
+    done = {
+        r["occurrence_date"]: r["completed_at"]
+        for r in conn.execute(
+            "SELECT occurrence_date, completed_at FROM todo_completions"
+            " WHERE todo_id = %s AND occurrence_date BETWEEN %s AND %s",
+            (todo["id"], min(monday, today), today + timedelta(days=14)),
+        ).fetchall()
+    }
+    clock = clock_of(todo, user)
+
+    today_block = None
+    if occurs_on(todo, today):
+        today_block = {
+            "occurrence_date": today.isoformat(),
+            "at": iso(datetime.combine(today, clock, user.tz) if clock else None, user),
+            "completed": today in done,
+            "completed_at": iso(done.get(today), user),
+        }
+    week = None
+    if todo["repeat_freq"] is not None:
+        days = [monday + timedelta(days=i) for i in range(7)]
+        # 요일을 바꾸면 회차가 없어진 날에 예전 완료 기록이 남음. 앱이 그릴 수 없는 {occurs: false, completed: true}가
+        # 되지 않게 회차가 있는 날만 끝냄으로 봄
+        week = [{"date": d.isoformat(), "occurs": occurs_on(todo, d), "completed": occurs_on(todo, d) and d in done}
+                for d in days]
+    spoken = None
+    if todo["source_type"] == "voice" and todo["original_text"]:
+        spoken = {"original_text": todo["original_text"],
+                  "said_on": todo["created_at"].astimezone(user.tz).date().isoformat()}
+
+    return {
+        "todo_id": to_ref("t", todo["id"]),
+        "kind": todo["kind"],
+        "title": todo["title"],
+        "date": todo["date"].isoformat(),  # 한 번짜리: 그날, 반복: 시작일
+        "time": todo["time"].strftime("%H:%M") if todo["time"] else None,
+        "time_hint": todo["time_hint"],
+        "repeat": {"freq": todo["repeat_freq"], "weekdays": todo["repeat_weekdays"]} if todo["repeat_freq"] else None,
+        "source_type": todo["source_type"],
+        "clock": clock.strftime("%H:%M") if clock else None,
+        "next_at": iso(_upcoming_at(todo, user, now, set(done)), user),
+        "today": today_block,
+        "week": week,
+        "spoken": spoken,
+    }
+
+
+def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
+    """고치기 (T3). 보낸 칸만 바꾸고 상세(T2)와 같은 모양을 돌려줌.
+
+    - time·time_hint는 한 묶음: 둘 중 하나라도 보내면 둘 다 그 값으로 (안 보낸 쪽은 null). 둘 다 null이면 시각 미정
+    - date: 한 번짜리는 그날, 반복은 시작일. 바꾸면 오늘 이후여야 함 (편집 폼이 그대로 보낸 지난 날짜는 괜찮음).
+      반복을 안 바꾸고 시각만 고치면 시작일은 그대로 (지난 회차·완료 기록을 그대로 두려고).
+      한 번짜리를 반복으로 바꾸면 날짜를 안 바꿔도 오늘 이후부터
+    - "바뀜"은 보낸 칸이 아니라 저장된 값과 다른지로 봄
+    - 날짜·시각·반복이 바뀌면 한 번짜리는 지난 시각이 아니어야 하고(INVALID_DATE), 안 보낸 알림은 모두 취소
+    - 반복 종료일(repeat_until)은 반복을 끌 때만 지움 (PATCH로는 다시 넣을 수 없어서 시각·요일만 고칠 때는 그대로)
+    - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준)
+    - 이미 끝난 반복(repeat_until < 오늘)의 일정을 바꾸면 409 REPEAT_ENDED. 제목·종류는 고칠 수 있음
+    """
+    if not isinstance(body, dict):
+        raise invalid("요청 본문은 JSON 객체여야 합니다")
+    if not any(k in body for k in EDITABLE):
+        raise invalid("바꿀 값이 없습니다 (kind, title, date, time, time_hint, repeat)")
+    with conn.transaction():
+        old = _todo_for(conn, user, todo_ref, lock=True)
+        today = now.astimezone(user.tz).date()
+        v = {k: old[k] for k in ("kind", "title", "date", "time", "time_hint", "repeat_freq", "repeat_weekdays")}
+        if "kind" in body:
+            v["kind"] = parse_kind(body["kind"])
+        if "title" in body:
+            v["title"] = parse_title(body["title"])
+        if "repeat" in body:
+            v["repeat_freq"], v["repeat_weekdays"] = parse_repeat(body["repeat"])
+        if "time" in body or "time_hint" in body:
+            v["time"], v["time_hint"] = parse_clock(body.get("time"), body.get("time_hint"))
+        if "date" in body:
+            if body["date"] is None:
+                raise invalid("date는 비울 수 없습니다")
+            v["date"] = parse_date(body["date"], "date")
+        repeat_changed = (v["repeat_freq"], v["repeat_weekdays"]) != (old["repeat_freq"], old["repeat_weekdays"])
+        if v["repeat_freq"] is not None and repeat_changed and v["date"] == old["date"]:
+            # 반복을 새로 켜거나 주기·요일을 바꿨는데 날짜는 그대로(안 보냈거나 그대로 보냄)면 오늘부터.
+            # 시작일을 두면 새 요일이 지난 날에도 적용돼 원래 할 날이 아니던 날에 "안 함(·)"이 찍힘 (#89 A 재리뷰).
+            # 지난 완료 기록은 지우지 않음
+            v["date"] = max(old["date"], today)
+
+        schedule = ("date", "time", "time_hint", "repeat_freq", "repeat_weekdays")
+        rescheduled = any(v[k] != old[k] for k in schedule)
+        # 보낸 칸이 아니라 바뀐 날짜만 검사 (편집 폼은 안 바꾼 지난 시작일도 같이 보냄).
+        # 반복의 시작일을 그대로 두고 시각·요일만 고친 것은 지난 시작일이어도 됨 (지난 회차를 지우지 않으려고)
+        if rescheduled and (v["date"] != old["date"] or v["repeat_freq"] is None):
+            check_not_past(v["date"], v["time"], v["time_hint"], v["repeat_freq"], user, now)
+        # 반복을 끌 때만 종료일을 지움. 시각·요일·시작일을 고쳐도 그대로 (PATCH로는 다시 넣을 수 없음)
+        repeat_until = None if v["repeat_freq"] is None else old["repeat_until"]
+        if repeat_until is not None and v["date"] > repeat_until:
+            if repeat_until < today:
+                # 이미 끝난 반복. 날짜를 안 보냈는데 시작일이 오늘로 옮겨져 걸린 것이라 "지난 날짜"가 아님 (#89 A 재리뷰 2)
+                raise ApiError(409, "REPEAT_ENDED", "이미 끝난 반복 할 일이라 일정을 바꿀 수 없습니다")
+            # 끝나는 날보다 뒤에 시작하면 회차가 하나도 없어 모든 목록에서 사라짐 (#89 A 재리뷰)
+            raise bad("INVALID_DATE", "반복이 끝나는 날보다 뒤에 시작할 수 없습니다")
+
+        # 부딪친 할 일이 그 사이 지워졌으면 다시 해 봄 (등록과 같음, #87 A 재리뷰)
+        for attempt in range(3):
+            try:
+                with conn.transaction():
+                    conn.execute(
+                        """
+                        UPDATE todos
+                           SET kind = %(kind)s, title = %(title)s, date = %(date)s, time = %(time)s,
+                               time_hint = %(time_hint)s, repeat_freq = %(repeat_freq)s,
+                               repeat_weekdays = %(repeat_weekdays)s,
+                               repeat_until = %(repeat_until)s, updated_at = %(now)s
+                         WHERE id = %(id)s
+                        """,
+                        {**v, "repeat_until": repeat_until, "now": now, "id": old["id"]},
+                    )
+                break
+            except pg_errors.UniqueViolation as e:
+                if e.diag.constraint_name != "todos_no_dup":
+                    raise
+                dup = _dup_id(conn, user, v)
+                if dup is not None:
+                    raise _duplicate(dup) from None
+                if attempt == 2:
+                    raise
+        if rescheduled:
+            _cancel_unsent_reminders(conn, old["id"])
+    return detail(conn, user, todo_ref, now)
+
+
+def delete(conn, user: User, todo_ref: str, now: datetime) -> dict:
+    """지우기 (T4). deleted_at만 채우고(지난 완료 기록은 남음) 안 보낸 알림을 취소.
+
+    이미 지운 자기 할 일을 다시 지우면 200 (앱이 응답을 못 받고 다시 보낼 때). 남의 것·없는 것은 404.
+    """
+    tid = from_ref("t", todo_ref)
+    # 잠금(FOR UPDATE)이 지우기 끝까지 가도록 트랜잭션 안에서 읽음 (autocommit이면 SELECT 뒤에 바로 풀림)
+    with conn.transaction():
+        row = None
+        if tid is not None:
+            row = conn.execute(
+                "SELECT id, deleted_at FROM todos WHERE id = %s AND user_id = %s FOR UPDATE", (tid, user.id)
+            ).fetchone()
+        if row is None:
+            raise ApiError(404, "TODO_NOT_FOUND", "할 일을 찾을 수 없습니다")
+        if row["deleted_at"] is None:
+            conn.execute("UPDATE todos SET deleted_at = %s, updated_at = %s WHERE id = %s", (now, now, row["id"]))
+            _cancel_unsent_reminders(conn, row["id"])
+    return {"todo_id": to_ref("t", row["id"]), "deleted": True}

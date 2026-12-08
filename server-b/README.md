@@ -3,7 +3,7 @@
 할 일·보호자·모임·구독을 맡는 서버입니다. **Python 3.13 + FastAPI + PostgreSQL** ([기술 스택](../docs/tech-stack.md) 2·4장).
 A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로 HTTP로만 주고받습니다.
 
-> 지금은 **뼈대 + 할 일 API(#44)** 까지입니다. 할 일 mock(`tools/mocks/todo_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
+> 지금은 **뼈대 + 할 일 API(#44)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기). 할 일 mock(`tools/mocks/todo_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
 
 ## 지금 있는 API
 
@@ -11,6 +11,10 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | --- | --- | --- |
 | `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` |
 | `GET /senior/todos?user_id=&date=` | 앱 (T1) | 그날(없으면 오늘)의 회차 목록. 반복은 그날 회차로 펼치고 `time_hint`는 그 사람의 기본 시각(`user_preferences`)으로 바꿔 `at`에 |
+| `GET /senior/todos/{todo_id}?user_id=` | 앱 (T2) | 할 일 상세 (아래 "상세 응답") |
+| `POST /senior/todos` | 앱 (T3) | 손으로 추가. 본문·검사·응답은 명세 1 `POST /todos`와 같고 `original_text`·`source`만 없음 (보내도 저장하지 않음). `source_type = 'manual'` |
+| `PATCH /senior/todos/{todo_id}` | 앱 (T3) | 고치기. 보낸 칸만 바꾸고 상세와 같은 모양을 돌려줌 (아래 "고치기 규칙") |
+| `DELETE /senior/todos/{todo_id}?user_id=` | 앱 (T4) | 지우기. `deleted_at`만 채우고(지난 완료 기록은 남음) 안 보낸 알림 취소. 이미 지운 자기 할 일이면 다시 `200` |
 | `POST /senior/todos/{todo_id}/completions` | 앱 (T1) | 오늘 회차 끝냄. 처음이면 `201`, 이미 끝낸 회차면 `200` + 처음 기록. 그 회차의 안 보낸 알림(`reminders`)은 취소 |
 | `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만) |
 | `GET /health` | Render | 살아 있는지 |
@@ -18,14 +22,50 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - 날짜·시각은 **그 어르신의 시간대**(`users.timezone`)로 셈하고, 응답 시각에도 그 시간대 오프셋을 붙입니다 (`2026-12-03T15:30:00+09:00`)
 - 오류는 명세 공통 형식 `{"error": {"code", "message"}}`. 형식 오류는 FastAPI 기본(422)이 아니라 명세대로 `400 INVALID_REQUEST`
-- 할 일 API는 **어르신 계정(`role: "senior"`)만** 씁니다. 보호자 `user_id`(시드 `u_789`)면 `403 NOT_SENIOR` (등록·목록·끝냄·되돌리기 모두)
+- 할 일 API는 **어르신 계정(`role: "senior"`)만** 씁니다. 보호자 `user_id`(시드 `u_789`)면 `403 NOT_SENIOR` (등록·목록·끝냄·되돌리기·상세·손으로 추가·고치기·지우기 모두)
 - ID는 DB 숫자에 접두어: 사용자 `u_123`, 할 일 `t_1` (`docs/db/schema.sql` 규칙)
+
+### 상세 응답 (T2)
+
+```json
+{
+  "todo_id": "t_7", "kind": "medication", "title": "혈압약",
+  "date": "2026-11-30", "time": null, "time_hint": "morning", "repeat": {"freq": "daily", "weekdays": null},
+  "source_type": "voice",
+  "clock": "08:00",
+  "next_at": "2026-12-04T08:00:00+09:00",
+  "today": {"occurrence_date": "2026-12-03", "at": "2026-12-03T08:00:00+09:00", "completed": true, "completed_at": "2026-12-03T08:05:00+09:00"},
+  "week": [{"date": "2026-11-30", "occurs": true, "completed": true}, "… 월~일 7개"],
+  "spoken": {"original_text": "혈압약은 매일 아침 먹어야 해요", "said_on": "2026-11-30"}
+}
+```
+
+- `date`: 한 번짜리는 그날, 반복은 시작일
+- `clock`: 그 할 일의 시각 (`time_hint`는 그 사람의 기본 시각으로 바꾼 값). `null`이면 시각 미정 → "시간을 정하지 않아서 알림이 없어요"
+- `next_at`: 다음에 알릴 시각. 끝낸 회차와 지난 시각은 건너뜀 (오늘 약을 드셨으면 내일 아침). 지난 한 번짜리면 `null`
+- `today`: 오늘 회차가 있을 때만 (되돌리기 버튼). 없으면 `null`
+- `week`: 반복만. 이번 주 월~일마다 회차가 있는지(`occurs`)와 끝냈는지. ✔(끝냄)·점(지난 회차인데 안 끝냄)·빈칸(회차 없음, 오늘 뒤)은 앱이 그림
+- `spoken`: 말로 등록한 것(`voice`)만. 근거 발화는 **어르신 본인 앱에만** 내보냄 (보호자 API·로그에는 없음)
+
+### 고치기 규칙 (T3)
+
+- 바꿀 수 있는 칸: `kind`, `title`, `date`, `time`, `time_hint`, `repeat` (이름은 명세 1과 같음). 하나도 없으면 `400`
+- **`time`·`time_hint`는 한 묶음**: 둘 중 하나라도 보내면 둘 다 그 값 (`{"time_hint": "evening"}`이면 `time`은 `null`). 둘 다 `null`이면 시각 미정
+- **반복의 시각만 바꾸면 시작일은 그대로**: 지난 시작일이어도 되고, 지난 완료 기록도 그대로 (같은 `todo_id`). `date`를 **바꾸면** 오늘 이후여야 함 (편집 폼이 안 바꾼 지난 시작일을 같이 보내도 됨)
+- **반복의 주기·요일을 바꾸면 오늘부터**: `date`를 안 바꿨으면 시작일을 오늘로 옮김. 새 요일이 지난 날에도 적용돼 원래 할 날이 아니던 날이 "안 함"으로 보이지 않게 (#89 A 재리뷰). 지난 완료 기록은 지우지 않음
+- "바뀜"은 요청에 칸이 있는지가 아니라 **저장된 값과 다른지**로 봅니다 (날짜·시각·반복 모두)
+- 반복 종료일(`repeat_until`)은 **반복을 끌 때만** 지웁니다. 시각·요일·시작일을 고쳐도 그대로 (PATCH로는 다시 넣을 수 없어서). 시작일이 종료일보다 뒤가 되면 `INVALID_DATE` (회차가 하나도 없어 목록에서 사라지므로). 단 반복이 **이미 끝났으면**(종료일이 오늘 전) 일정을 바꿀 때 `409 REPEAT_ENDED` (날짜를 안 보냈는데 "지난 날짜"라고 하지 않게). 제목·종류는 고칠 수 있음
+- 한 번짜리를 반복으로 바꾸면 `date`를 안 바꿔도 오늘 이후부터. 반복을 한 번짜리로 바꿀 때 시작일이 지났으면 `date`를 같이 보내야 함 (`INVALID_DATE`)
+- 날짜·시각·반복이 바뀌면: 한 번짜리는 지난 시각이 아니어야 하고(`INVALID_DATE`), 안 보낸 알림(`reminders`)은 모두 취소 (다시 예약은 #47). 제목·종류만 바꾸면 알림은 그대로
+- 바꾼 결과가 다른 할 일과 같으면 `409 DUPLICATE_TODO` + `existing_todo_id` (등록과 같은 기준)
+- 말로 등록한 것을 고쳐도 근거 발화(`original_text`)는 그대로 (그때 하신 말)
 
 ### mock과 다른 점
 - 저장이 DB라 **껐다 켜도 남습니다**. 할 일 ID는 `t_001`이 아니라 `t_1`처럼 DB 번호입니다
 - 명세 1 응답의 `reminder`는 아직 항상 `false`입니다. 알림 줄(`reminders`)을 만드는 것은 #47이라서, 그 전까지 A가 "알림 맞춰 드렸어요"라고 말하지 않게
 - 끝냄의 `request_id`는 형식만 봅니다. `todo_completions`에 `request_id` 칸이 없어서, 같은 회차를 두 번 보내면 DB UNIQUE로 처음 기록이 돌아옵니다 (결과는 mock과 같음, #85)
 - mock 전용 헤더(`X-Mock-Fail`, `X-Mock-Delay`)와 확인용 `GET /todos`는 없습니다
+- 상세·손으로 추가·고치기·지우기는 **이 서버에만** 있습니다 (mock에는 없음). 앱 화면(T2~T4)을 만들 때 앱은 이 서버에 붙입니다
 
 ## 설정 (환경 변수)
 
@@ -74,7 +114,7 @@ uvx ruff@0.17.6 check .   # CI와 같은 버전
 server-b/
   connect/
     main.py      FastAPI 앱, 경로, 의존성 (DB 연결, 지금 시각, 서버 키, 앱 사용자)
-    todos.py     할 일 규칙: 명세 1 검사·등록, 회차 펼치기, 끝냄·되돌리기
+    todos.py     할 일 규칙: 명세 1 검사·등록, 회차 펼치기, 상세·고치기·지우기, 끝냄·되돌리기
     users.py     사용자·시간대·time_hint 기본 시각 읽기
     config.py    환경 변수
     errors.py    명세 공통 에러 형식
@@ -86,8 +126,9 @@ server-b/
 ## 다음에 할 것
 
 - [ ] 로그인(#4): Supabase Auth 토큰 확인 → 앱 API를 배포에서도 열기
-- [ ] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
-- [ ] 알림 예약·보내기 (#47): 등록할 때 `reminders` 줄 만들기, B 서버 안 스레드로 보내기 (tech-stack 3장)
+- [x] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
+- [ ] 앱 T2~T4 화면 (#46)
+- [ ] 알림 예약·보내기 (#47): 등록·고칠 때 `reminders` 줄 만들기(고치기는 지금 취소만 함), B 서버 안 스레드로 보내기 (tech-stack 3장)
 - [ ] 명세 3·4·6·7 (하루 요약·긴급 알림·사용량·사용자)을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
