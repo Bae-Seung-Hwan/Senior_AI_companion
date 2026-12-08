@@ -1,4 +1,4 @@
-"""할 일 알림 보내기 (#47). B 서버 안의 스레드 (docs/tech-stack.md 3장: 시연까지는 Worker 대신 스레드).
+"""할 일 알림 보내기 (#47)와 긴급 알림의 기다리던 줄 보내기 (#49, alerts.run_due). B 서버 안의 스레드 (docs/tech-stack.md 3장: 시연까지는 Worker 대신 스레드).
 
 FLUSH_EVERY마다:
 1. (TOP_UP_EVERY마다) 시각이 있는 할 일의 오늘·내일 회차에 정한 시각 줄을 채움 (날이 바뀌면 다음 날 줄이 생김)
@@ -23,17 +23,17 @@ FLUSH_EVERY마다:
 import logging
 import threading
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
 
 import psycopg
 from psycopg.rows import dict_row
 
-from . import reminders
+from . import alerts, reminders
 from .errors import ApiError
 from .ids import to_ref
 from .occurrences import clock_of
+from .push import LogSender, Push, Sender, SendResult  # noqa: F401 - 테스트·main이 여기서 가져다 씀
 from .speech import reminder_message
 from .users import load_user
 
@@ -43,39 +43,6 @@ FLUSH_EVERY = 30.0  # 초
 TOP_UP_EVERY = timedelta(minutes=10)
 STALE_AFTER = timedelta(minutes=30)
 BATCH = 100  # 한 번에 보내는 최대 줄 수 (나머지는 다음 차례)
-
-
-@dataclass(frozen=True)
-class Push:
-    user_id: int
-    tokens: tuple[str, ...]
-    title: str
-    body: str
-    data: dict = field(default_factory=dict)  # 앱이 T6을 열 때 쓰는 값 (reminder_id, todo_id, occurrence_date, …)
-
-
-@dataclass(frozen=True)
-class SendResult:
-    ok: bool
-    error_code: str | None = None
-    provider_message_id: str | None = None
-
-
-class Sender(Protocol):
-    needs_tokens: bool
-
-    def send(self, push: Push) -> SendResult: ...
-
-
-class LogSender:
-    """보내지 않고 로그만 (로컬·시연 준비). 제목·본문은 남기지 않음."""
-
-    needs_tokens = False
-
-    def send(self, push: Push) -> SendResult:
-        log.info("할 일 알림 (로그만): user=u_%s reminder=%s kind=%s tokens=%d", push.user_id,
-                 push.data.get("reminder_id"), push.data.get("reminder_kind"), len(push.tokens))
-        return SendResult(ok=True)
 
 
 _DUE_ROW = """
@@ -168,8 +135,15 @@ class Notifier:
                     counts[claim] += 1
                 else:
                     counts[self._send(conn, row, claim, now)] += 1
+            # 긴급 알림의 기다리던 줄 (5분 뒤 재알림, 방해 금지로 미룬 medium 알림·후속 푸시, #49)
+            if not conn.broken:
+                try:
+                    for k, n in alerts.run_due(conn, self.sender, now).items():
+                        counts[f"alert_{k}"] = n
+                except Exception as e:  # noqa: BLE001 - 할 일 알림과 따로
+                    log.error("긴급 알림 차례 실패 (%s)", _fail(e))
         if any(counts.values()):
-            log.info("할 일 알림: %s", counts)
+            log.info("알림: %s", counts)
         return counts
 
     def _claim(self, conn, row: dict, now: datetime) -> str | Claim:

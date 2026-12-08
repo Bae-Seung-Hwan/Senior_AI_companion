@@ -13,9 +13,16 @@
     POST   /senior/reminders/{reminder_id}/snooze          10분 뒤에 다시 알려 줘요 (T6, 앱)
     POST   /senior/reminders/{reminder_id}/ack             알겠어요 (T6 일정, 앱)
     DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
+    POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
+    PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
+    GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
+    GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
+    GET    /guardian/alerts/{alert_id}?user_id=…           알림 상세 (G5, 앱). 아무것도 바꾸지 않음
+    POST   /guardian/alerts/{alert_id}/opened              보호자가 G5를 봄 → 안 보낸 줄 취소, opened_at (앱)
     GET    /health                                         살아 있는지
 
-할 일 알림은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
+할 일 알림과 긴급 알림의 기다리던 줄은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
+긴급 알림의 처음 푸시는 요청 안에서 바로 보냄 (connect/alerts.py).
 """
 
 import hmac
@@ -32,10 +39,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from . import errors, reminders, todos
+from . import alerts, errors, reminders, todos
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
-from .notifier import LogSender, Notifier
+from .notifier import Notifier
+from .push import LogSender, Sender
 from .users import User, load_user, require_senior
 
 
@@ -120,13 +128,16 @@ def setup_logging() -> None:
         logger.setLevel(logging.INFO)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, sender: Sender | None = None) -> FastAPI:
+    """sender: 푸시를 보내는 쪽. 없으면 B_NOTIFIER가 log일 때 LogSender, off면 없음 (테스트는 가짜를 넘김)."""
     settings = settings or load_settings()
     setup_logging()
+    if sender is None and settings.notifier == "log":
+        sender = LogSender()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        notifier = Notifier(settings.database_url, LogSender()) if settings.notifier == "log" else None
+        notifier = Notifier(settings.database_url, sender) if settings.notifier != "off" and sender else None
         if notifier:
             notifier.start()
         try:
@@ -206,6 +217,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def ack_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         user = senior(conn, body.get("user_id"), settings)
         return reminders.acknowledge(conn, user, reminder_id, now)
+
+    # ─── 긴급 알림 (명세 4, #49) ───
+
+    def delivery(settings: Settings) -> alerts.Delivery:
+        return alerts.Delivery(sender=sender, delivers=settings.delivers)
+
+    @app.post("/alerts", dependencies=[Depends(require_server_key)])
+    def create_alert(body: Body, conn: Db, now: Now, settings: Conf):
+        # 공유 범위·사용량과 상관없이 항상 처리 (명세 4). 보호자 계정에는 긴급 알림을 만들지 않음 (403)
+        user = require_senior(load_user(conn, body.get("user_id")))
+        status, resp = alerts.create(conn, user, body, now, delivery(settings))
+        return JSONResponse(resp, status_code=status)
+
+    @app.patch("/alerts/{alert_id}", dependencies=[Depends(require_server_key)])
+    def respond_alert(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return alerts.respond(conn, alert_id, body, now, delivery(settings))
+
+    def guardian(conn, ref, settings) -> User:
+        return alerts.require_guardian(load_user(conn, app_user_ref(ref, settings)))
+
+    @app.get("/guardian/alerts")
+    def guardian_alerts(conn: Db, settings: Conf, user_id: str | None = None):
+        return alerts.guardian_list(conn, guardian(conn, user_id, settings))
+
+    @app.get("/guardian/seniors/{senior_id}/alerts")
+    def guardian_senior_alerts(senior_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        return alerts.guardian_list(conn, guardian(conn, user_id, settings), senior_id)
+
+    @app.get("/guardian/alerts/{alert_id}")
+    def guardian_alert(alert_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        return alerts.guardian_detail(conn, guardian(conn, user_id, settings), alert_id)
+
+    @app.post("/guardian/alerts/{alert_id}/opened")
+    def guardian_alert_opened(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return alerts.guardian_opened(conn, guardian(conn, body.get("user_id"), settings), alert_id, now)
 
     return app
 
