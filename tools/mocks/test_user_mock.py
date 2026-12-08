@@ -189,6 +189,38 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(status, 201)
 
 
+class SeniorGuardiansTest(unittest.TestCase):
+    """어르신 앱 보호자 번호 (#103). 실제 B GET /senior/guardians와 같은 모양."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    def test_처음에는_번호가_없음(self):
+        status, body = self.store.senior_guardians("u_123")
+        self.assertEqual((status, body), (200, {"guardians": [
+            {"guardian_id": "u_789", "relation": "딸", "display_name": "지은 님", "phone": None}]}))
+
+    def test_mock으로_보호자_번호_넣고_빼기(self):
+        self.store.patch_user("u_789", {"phone": "+821012345678"})
+        self.assertEqual(self.store.senior_guardians("u_123")[1]["guardians"][0]["phone"], "+821012345678")
+        self.assertNotIn("phone", self.store.get_user("u_789")[1])  # 명세 7 응답에는 넣지 않음
+        self.store.patch_user("u_789", {"phone": None})
+        self.assertIsNone(self.store.senior_guardians("u_123")[1]["guardians"][0]["phone"])
+
+    def test_보호자가_없는_어르신(self):
+        self.assertEqual(self.store.senior_guardians("u_no_guardian")[1], {"guardians": []})
+
+    def test_오류_코드(self):
+        self.assertEqual(error_code(self.store.senior_guardians, "u_789"), (403, "NOT_SENIOR"))
+        self.assertEqual(error_code(self.store.senior_guardians, "u_unknown"), (404, "USER_NOT_FOUND"))
+        self.assertEqual(error_code(self.store.senior_guardians, None), (400, "INVALID_REQUEST"))
+        # 어르신 번호는 이 mock에서 바꾸지 않음, 보호자 번호는 E.164만
+        self.assertEqual(error_code(self.store.patch_user, "u_123", {"phone": "+821012345678"}),
+                         (400, "INVALID_REQUEST"))
+        self.assertEqual(error_code(self.store.patch_user, "u_789", {"phone": "010-1234-5678"}),
+                         (400, "INVALID_REQUEST"))
+
+
 class TimezoneTest(unittest.TestCase):
     """Windows에 tzdata가 없을 때 (python -I -S로 site-packages를 빼면 재현됨)"""
 
@@ -294,6 +326,12 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((senior["area_name"], senior["preferences"]["tts_speed"]), ("서울 강남구", 1.0))
         _, guardian = self.call("GET", "/users/u_789")
         self.assertEqual((guardian["sharing"], guardian["preferences"]["quiet_hours"]["end"]), (None, "07:00"))
+
+    def test_보호자_번호(self):
+        status, body = self.call("GET", "/senior/guardians?user_id=u_123")
+        self.assertEqual((status, body["guardians"][0]["guardian_id"]), (200, "u_789"))
+        status, body = self.call("GET", "/senior/guardians")
+        self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"))
 
     def test_없는_경로와_사용자(self):
         status, resp = self.call("GET", "/users/u_unknown")

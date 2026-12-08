@@ -1,4 +1,4 @@
-"""사용자·공유 범위 조회(명세 7, #42) + 대화 사용량(명세 6, #58) mock
+"""사용자·공유 범위 조회(명세 7, #42) + 대화 사용량(명세 6, #58) + 어르신 앱 보호자 번호(#103) mock
 
 A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안내(7)와 무료 등급 대화 제한(6)을 개발할 수 있게 하는
 가짜 서버. docs/api-contracts.md 6·7번 (PR #67 초안) 형식을 따른다. 6번의 한도는 7번의 등급(plan)으로 정해지므로
@@ -13,7 +13,9 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     GET   /users/{user_id}               7. 사용자·공유 범위 조회
     GET   /usage/{user_id}/today         6-1. 대화 시작 전 확인
     POST  /usage/conversations           6-2. 대화 1회 기록
-    PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing)
+    GET   /senior/guardians?user_id=     어르신 앱: 보호자 목록 + 번호 (#103, 명세 7이 아닌 B 앱 API. 실제 B와 같은 모양)
+    PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing.
+                                         보호자 계정은 phone도: {"phone": "+821012345678"} 또는 null)
     POST  /mock/usage/{user_id}/reset    오늘 횟수 비우기 (mock 전용)
     GET   /health                        살아 있는지 확인
 
@@ -25,7 +27,8 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     u_123           어르신, 무료, 호칭 "김영자 님", 지역 "서울 강남구", 보호자 u_789(딸), 일정·기분 공유 (명세 예시와 같음)
     u_456           어르신, premium (무제한), 지역 "부산 해운대구"
     u_no_guardian   어르신, 무료, 보호자 없음
-    u_789           보호자 계정 (sharing은 null, preferences는 보호자 자신의 방해 금지 시간)
+    u_789           보호자 계정 (sharing은 null, preferences는 보호자 자신의 방해 금지 시간). 호칭 "지은 님",
+                    번호는 처음엔 없음 (PATCH /mock/users/u_789 {"phone": …}로 넣음)
     u_unknown       404 USER_NOT_FOUND
     그 밖의 사용자    어르신, 무료, 호칭·지역 없음, 보호자 u_789, 공유 안 함
 
@@ -39,6 +42,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from _common import (
     KST,
+    ApiError,
     MockHandler,
     invalid,
     parse_datetime,
@@ -51,6 +55,7 @@ from _common import (
 PLANS = {"free", "basic", "premium"}
 SECTIONS = ("schedule", "health", "mood")
 PATCHABLE = {"plan", "display_name", "area_name", "sharing"}
+GUARDIAN_PATCHABLE = PATCHABLE | {"phone"}  # 보호자 번호는 #103 앱 API에만 나옴 (명세 7 응답에는 넣지 않음)
 DEFAULT_FREE_LIMIT = 10  # 임시값 (#67 회의에서 정할 것)
 GUARDIAN_ID = "u_789"
 DEFAULT_TIMEZONE = "Asia/Seoul"
@@ -108,7 +113,7 @@ def seed_users():
         "u_456": _senior("u_456", display_name="박정호 님", area_name="부산 해운대구", plan="premium"),
         "u_no_guardian": _senior("u_no_guardian", guardians=[]),
         GUARDIAN_ID: {
-            "user_id": GUARDIAN_ID, "role": "guardian", "display_name": None, "timezone": DEFAULT_TIMEZONE,
+            "user_id": GUARDIAN_ID, "role": "guardian", "display_name": "지은 님", "timezone": DEFAULT_TIMEZONE,
             "area_name": None, "plan": "free", "guardians": [], "sharing": None,
             # 보호자 자신의 설정. 어르신 quiet_hours(할 일 알림)와 달리 하루 요약·medium 알림을 아침까지 미루는 기준
             "preferences": {"quiet_hours": dict(GUARDIAN_QUIET_HOURS)},
@@ -124,6 +129,7 @@ class Store:
         self.lock = threading.Lock()
         self.users = seed_users()
         self.conversations = {}  # request_id → {"user_id", "date", "response"}
+        self.phones = {}  # 보호자 user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians에만
 
     # --- 7. 사용자 ---
 
@@ -138,11 +144,16 @@ class Store:
             return 200, copy.deepcopy(self._user(user_id))
 
     def patch_user(self, user_id, body):
-        """mock 전용: plan, display_name, area_name, sharing({schedule: true, …})만 바꾼다."""
+        """mock 전용: plan, display_name, area_name, sharing({schedule: true, …})만 바꾼다. 보호자는 phone도."""
         with self.lock:
             user = self._user(user_id)
-            if not isinstance(body, dict) or not body or set(body) - PATCHABLE:
-                raise invalid("plan / display_name / area_name / sharing 만 바꿀 수 있습니다")
+            allowed = GUARDIAN_PATCHABLE if user["role"] == "guardian" else PATCHABLE
+            if not isinstance(body, dict) or not body or set(body) - allowed:
+                raise invalid("plan / display_name / area_name / sharing 만 바꿀 수 있습니다 (보호자는 phone도)")
+            phone = body.get("phone")
+            if phone is not None and (not isinstance(phone, str) or not phone.startswith("+")
+                                      or not phone[1:].isdigit() or not 8 <= len(phone) <= 16):
+                raise invalid("phone은 E.164 형식이어야 합니다 (예: +821012345678)")
             if "plan" in body and body["plan"] not in PLANS:
                 raise invalid("plan은 free / basic / premium 중 하나여야 합니다")
             for field in ("display_name", "area_name"):
@@ -163,8 +174,25 @@ class Store:
                     user[field] = body[field]
             for name, granted in (sharing or {}).items():
                 user["sharing"][name] = {"granted": granted, "decided_at": now}
+            if "phone" in body:
+                self.phones[user_id] = phone
             user["updated_at"] = now
             return 200, copy.deepcopy(user)
+
+    # --- 어르신 앱: 보호자 번호 (#103) ---
+
+    def senior_guardians(self, user_id):
+        """실제 B GET /senior/guardians와 같은 모양. 명세 7 guardians와 같은 사람·같은 순서에 호칭·번호를 더함."""
+        with self.lock:
+            user = self._user(user_id)
+            if user["role"] != "senior":
+                raise ApiError(403, "NOT_SENIOR", "어르신 계정만 보호자 목록을 볼 수 있습니다")
+            out = []
+            for g in user["guardians"]:
+                guardian = self.users.get(g["guardian_id"], {})
+                out.append({"guardian_id": g["guardian_id"], "relation": g["relation"],
+                            "display_name": guardian.get("display_name"), "phone": self.phones.get(g["guardian_id"])})
+            return 200, {"guardians": out}
 
     # --- 6. 사용량 ---
 
@@ -235,6 +263,8 @@ def make_handler(store):
                 return store.today(parts[1])
             if method == "POST" and path == "/usage/conversations":
                 return store.record(body)
+            if method == "GET" and path == "/senior/guardians":
+                return store.senior_guardians(query.get("user_id", [None])[0])
             if method == "PATCH" and len(parts) == 3 and parts[:2] == ["mock", "users"]:
                 return store.patch_user(parts[2], body)
             if method == "POST" and len(parts) == 4 and parts[:2] == ["mock", "usage"] and parts[3] == "reset":

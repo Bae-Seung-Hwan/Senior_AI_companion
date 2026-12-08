@@ -19,6 +19,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만). 끝낼 때 취소한 알림은 아직 그 시각 전이면 다시 예약 |
 | `POST /senior/reminders/{reminder_id}/snooze` | 앱 (T6) | "10분 뒤에 다시 알려 줘요". 그 회차의 안 보낸 다시 알림을 누른 때부터 10분 뒤로. 이미 보냈거나 대답했으면 `409 REPEAT_NOT_AVAILABLE`, 10분 뒤가 방해 금지 시간이면 `409 QUIET_HOURS` (원래 다시 알림은 그대로) |
 | `POST /senior/reminders/{reminder_id}/ack` | 앱 (T6) | 일정의 "알겠어요". 그 회차의 다시 알림만 취소 (끝냄으로 적지 않음). 일정이 아닌 알림이면 `400` (약·할 일은 "먹었어요"·"했어요"로 끝냄) |
+| `GET /senior/guardians?user_id=` | 앱 (대화 화면) | 보호자 목록 + 번호 (#103). A가 `action: "call_guardian"`을 주면 앱이 첫 번째 보호자 번호로 전화 앱을 엶 (아래 "보호자 번호") |
 | `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
 | `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
 | `GET /guardian/alerts?user_id=` | 앱 (G1) | 연결된 어르신들의 알림, 최근 것부터 (진행 중 알림 배너) |
@@ -110,6 +111,16 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 끝냄의 `request_id`는 형식만 봅니다. `todo_completions`에 `request_id` 칸이 없어서, 같은 회차를 두 번 보내면 DB UNIQUE로 처음 기록이 돌아옵니다 (결과는 mock과 같음, #85)
 - mock 전용 헤더(`X-Mock-Fail`, `X-Mock-Delay`)와 확인용 `GET /todos`는 없습니다
 - 상세·손으로 추가·고치기·지우기는 **이 서버에만** 있습니다 (mock에는 없음). 앱 화면(T2~T4)을 만들 때 앱은 이 서버에 붙입니다
+
+## 보호자 번호 (#103)
+
+`GET /senior/guardians?user_id=u_123` → `{"guardians": [{"guardian_id": "u_789", "relation": "딸", "display_name": "지은 님", "phone": "+821012345678"}]}`
+
+- **명세 7에 넣지 않고 앱 API로만**: 보호자 앱이 어르신 번호를 `GET /guardian/alerts/{id}`의 `phone`으로 받는 것과 같은 생각 ([보호자 화면](../docs/screens/guardian.md) "전화 버튼과 어르신 번호")
+- **사람·순서**: 명세 7 `guardians`와 같음. 활성 연결만, 탈퇴한 보호자는 뺌, **연결한 순서**(`linked_at`, 같으면 연결 id). 대표 보호자 칸이 아직 없어서 앱은 첫 번째에게 걺. 보호자가 없으면 `[]`
+- `phone`은 보호자의 `users.phone` 그대로(E.164), 없으면 `null` (앱은 버튼을 두고 누르면 안내). `relation`·`display_name`도 비었으면 `null`
+- 보호자가 번호 공개를 끄는 설정은 두지 않음: 보호자로 연결하는 것이 "응급 때 어르신이 연락할 수 있음"에 동의하는 것. 초대·연결 안내(#43)에 적기로 함
+- 어르신 계정만 (보호자면 `403 NOT_SENIOR`), 로그인 전이라 다른 앱 API처럼 `CONNECT_ENV=dev`에서만 열림
 
 ## 긴급 알림 (#49, 명세 4)
 
