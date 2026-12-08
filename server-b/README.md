@@ -3,29 +3,152 @@
 할 일·보호자·모임·구독을 맡는 서버입니다. **Python 3.13 + FastAPI + PostgreSQL** ([기술 스택](../docs/tech-stack.md) 2·4장).
 A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로 HTTP로만 주고받습니다.
 
-> 지금은 **뼈대 + 할 일 API(#44)** 까지입니다. 할 일 mock(`tools/mocks/todo_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
+> 지금은 **뼈대 + 할 일 API(#44) + 할 일 알림(#47) + 긴급 알림(#49) + 사용량·사용자 조회(명세 6·7)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기, 알림 예약·보내기·T6 버튼, 명세 4 긴급 알림·보호자 G4·G5, 명세 6 대화 사용량, 명세 7 사용자·공유 범위). 할 일 mock(`tools/mocks/todo_mock.py`)·긴급 알림 mock(`tools/mocks/alert_mock.py`)·사용자 mock(`tools/mocks/user_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
 
 ## 지금 있는 API
 
 | API | 누가 부름 | 내용 |
 | --- | --- | --- |
-| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` |
+| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id`. `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
 | `GET /senior/todos?user_id=&date=` | 앱 (T1) | 그날(없으면 오늘)의 회차 목록. 반복은 그날 회차로 펼치고 `time_hint`는 그 사람의 기본 시각(`user_preferences`)으로 바꿔 `at`에 |
+| `GET /senior/todos/{todo_id}?user_id=` | 앱 (T2) | 할 일 상세 (아래 "상세 응답") |
+| `POST /senior/todos` | 앱 (T3) | 손으로 추가. 본문·검사·응답은 명세 1 `POST /todos`와 같고 `original_text`·`source`만 없음 (보내도 저장하지 않음). `source_type = 'manual'` |
+| `PATCH /senior/todos/{todo_id}` | 앱 (T3) | 고치기. 보낸 칸만 바꾸고 상세와 같은 모양을 돌려줌 (아래 "고치기 규칙") |
+| `DELETE /senior/todos/{todo_id}?user_id=` | 앱 (T4) | 지우기. `deleted_at`만 채우고(지난 완료 기록은 남음) 안 보낸 알림 취소. 이미 지운 자기 할 일이면 다시 `200` |
 | `POST /senior/todos/{todo_id}/completions` | 앱 (T1) | 오늘 회차 끝냄. 처음이면 `201`, 이미 끝낸 회차면 `200` + 처음 기록. 그 회차의 안 보낸 알림(`reminders`)은 취소 |
-| `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만) |
+| `DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=` | 앱 (T2) | 끝냄 되돌리기 (오늘 회차만). 끝낼 때 취소한 알림은 아직 그 시각 전이면 다시 예약 |
+| `POST /senior/reminders/{reminder_id}/snooze` | 앱 (T6) | "10분 뒤에 다시 알려 줘요". 그 회차의 안 보낸 다시 알림을 누른 때부터 10분 뒤로. 이미 보냈거나 대답했으면 `409 REPEAT_NOT_AVAILABLE`, 10분 뒤가 방해 금지 시간이면 `409 QUIET_HOURS` (원래 다시 알림은 그대로) |
+| `POST /senior/reminders/{reminder_id}/ack` | 앱 (T6) | 일정의 "알겠어요". 그 회차의 다시 알림만 취소 (끝냄으로 적지 않음). 일정이 아닌 알림이면 `400` (약·할 일은 "먹었어요"·"했어요"로 끝냄) |
+| `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
+| `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
+| `GET /usage/{user_id}/today` | A (서버 키) | 명세 6-1 대화 시작 전 확인. A는 `allowed`만 봄 (아래 "대화 사용량") |
+| `POST /usage/conversations` | A (서버 키) | 명세 6-2 대화 1회 기록. 처음이면 `201`, 같은 `request_id`면 `200` (횟수를 늘리지 않음). 한도를 넘어도 거절하지 않음 |
+| `GET /users/{user_id}` | A (서버 키) | 명세 7 사용자·공유 범위 (아래 "사용자 조회") |
+| `GET /guardian/alerts?user_id=` | 앱 (G1) | 연결된 어르신들의 알림, 최근 것부터 (진행 중 알림 배너) |
+| `GET /guardian/seniors/{senior_id}/alerts?user_id=` | 앱 (G4) | 한 어르신의 알림 기록 |
+| `GET /guardian/alerts/{alert_id}?user_id=` | 앱 (G5) | 알림 상세 + 어르신 번호 `phone`. **아무것도 바꾸지 않음** |
+| `POST /guardian/alerts/{alert_id}/opened` | 앱 (G5) | 보호자가 G5를 봄 → 그 보호자의 안 보낸 줄 취소(재알림 등), 처음 연 시각 `opened_at` |
 | `GET /health` | Render | 살아 있는지 |
 | `GET /docs` | 사람 | FastAPI가 만드는 API 문서 |
 
 - 날짜·시각은 **그 어르신의 시간대**(`users.timezone`)로 셈하고, 응답 시각에도 그 시간대 오프셋을 붙입니다 (`2026-12-03T15:30:00+09:00`)
 - 오류는 명세 공통 형식 `{"error": {"code", "message"}}`. 형식 오류는 FastAPI 기본(422)이 아니라 명세대로 `400 INVALID_REQUEST`
-- 할 일 API는 **어르신 계정(`role: "senior"`)만** 씁니다. 보호자 `user_id`(시드 `u_789`)면 `403 NOT_SENIOR` (등록·목록·끝냄·되돌리기 모두)
+- 할 일 API는 **어르신 계정(`role: "senior"`)만** 씁니다. 보호자 `user_id`(시드 `u_789`)면 `403 NOT_SENIOR` (등록·목록·끝냄·되돌리기·상세·손으로 추가·고치기·지우기 모두)
 - ID는 DB 숫자에 접두어: 사용자 `u_123`, 할 일 `t_1` (`docs/db/schema.sql` 규칙)
+
+### 상세 응답 (T2)
+
+```json
+{
+  "todo_id": "t_7", "kind": "medication", "title": "혈압약",
+  "date": "2026-11-30", "time": null, "time_hint": "morning", "repeat": {"freq": "daily", "weekdays": null},
+  "source_type": "voice",
+  "clock": "08:00",
+  "next_at": "2026-12-04T08:00:00+09:00",
+  "reminder": false,
+  "today": {"occurrence_date": "2026-12-03", "at": "2026-12-03T08:00:00+09:00", "completed": true, "completed_at": "2026-12-03T08:05:00+09:00"},
+  "week": [{"date": "2026-11-30", "occurs": true, "completed": true}, "… 월~일 7개"],
+  "spoken": {"original_text": "혈압약은 매일 아침 먹어야 해요", "said_on": "2026-11-30"}
+}
+```
+
+- `date`: 한 번짜리는 그날, 반복은 시작일
+- `clock`: 그 할 일의 시각 (`time_hint`는 그 사람의 기본 시각으로 바꾼 값). `null`이면 시각 미정 → "시간을 정하지 않아서 알림이 없어요"
+- `next_at`: 다음에 알릴 시각. 끝낸 회차와 지난 시각은 건너뜀 (오늘 약을 드셨으면 내일 아침). 지난 한 번짜리면 `null`
+- `reminder`: `next_at`에 폰으로 실제 알림이 가는지. 폰에 보내는 발송기가 없으면 늘 `false` (등록 응답의 `reminder`와 같은 뜻). 앱은 `true`일 때만 "소리로 알려 드려요"라고 함. 고치기(PATCH) 응답도 같음
+- `today`: 오늘 회차가 있을 때만 (되돌리기 버튼). 없으면 `null`
+- `week`: 반복만. 이번 주 월~일마다 회차가 있는지(`occurs`)와 끝냈는지. ✔(끝냄)·점(지난 회차인데 안 끝냄)·빈칸(회차 없음, 오늘 뒤)은 앱이 그림
+- `spoken`: 말로 등록한 것(`voice`)만. 근거 발화는 **어르신 본인 앱에만** 내보냄 (보호자 API·로그에는 없음)
+
+### 고치기 규칙 (T3)
+
+- 바꿀 수 있는 칸: `kind`, `title`, `date`, `time`, `time_hint`, `repeat` (이름은 명세 1과 같음). 하나도 없으면 `400`
+- **`time`·`time_hint`는 한 묶음**: 둘 중 하나라도 보내면 둘 다 그 값 (`{"time_hint": "evening"}`이면 `time`은 `null`). 둘 다 `null`이면 시각 미정
+- **반복의 시각만 바꾸면 시작일은 그대로**: 지난 시작일이어도 되고, 지난 완료 기록도 그대로 (같은 `todo_id`). `date`를 **바꾸면** 오늘 이후여야 함 (편집 폼이 안 바꾼 지난 시작일을 같이 보내도 됨)
+- **반복의 주기·요일을 바꾸면 오늘부터**: `date`를 안 바꿨으면 시작일을 오늘로 옮김. 새 요일이 지난 날에도 적용돼 원래 할 날이 아니던 날이 "안 함"으로 보이지 않게 (#89 A 재리뷰). 지난 완료 기록은 지우지 않음
+- "바뀜"은 요청에 칸이 있는지가 아니라 **저장된 값과 다른지**로 봅니다 (날짜·시각·반복 모두)
+- 반복 종료일(`repeat_until`)은 **반복을 끌 때만** 지웁니다. 시각·요일·시작일을 고쳐도 그대로 (PATCH로는 다시 넣을 수 없어서). 시작일이 종료일보다 뒤가 되면 `INVALID_DATE` (회차가 하나도 없어 목록에서 사라지므로). 단 반복이 **이미 끝났으면**(종료일이 오늘 전) 일정을 바꿀 때 `409 REPEAT_ENDED` (날짜를 안 보냈는데 "지난 날짜"라고 하지 않게). 제목·종류는 고칠 수 있음
+- 한 번짜리를 반복으로 바꾸면 `date`를 안 바꿔도 오늘 이후부터. 반복을 한 번짜리로 바꿀 때 시작일이 지났으면 `date`를 같이 보내야 함 (`INVALID_DATE`)
+- 날짜·시각·반복이 바뀌면: 한 번짜리는 지난 시각이 아니어야 하고(`INVALID_DATE`), 안 보낸 알림(`reminders`)은 모두 취소하고 새 날짜·시각으로 다시 예약. 제목·종류만 바꾸면 알림은 그대로
+- 바꾼 결과가 다른 할 일과 같으면 `409 DUPLICATE_TODO` + `existing_todo_id` (등록과 같은 기준)
+- 말로 등록한 것을 고쳐도 근거 발화(`original_text`)는 그대로 (그때 하신 말)
+
+## 할 일 알림 (#47)
+
+서버 안 스레드(`connect/notifier.py`)가 30초마다 돕니다 (tech-stack 3장: 시연까지는 Worker 대신 스레드). 규칙은 `docs/screens/senior-todos.md` T6과 `docs/db/README.md` 14.
+
+- **줄 만들기**: 시각이 있는 할 일은 회차마다 정한 시각(`due`) 줄 하나. 등록·손으로 추가·고치기·되돌리기 때 **오늘·내일 회차**까지 만들고, 스레드가 10분마다 채워서 날이 바뀌면 다음 날 줄이 생깁니다. 시각 미정·지난 시각·끝낸 회차는 만들지 않음
+- **고치기**: 날짜·시각·반복이 바뀌면 안 보낸 줄을 모두 취소하고 새로 예약. 그 회차가 이미 울렸으면 그날은 다시 울리지 않음
+- **등록 응답의 `reminder`**: **폰에 실제로 보내는 발송기(Expo 푸시, #50)가 없으면 늘 `false`** (`log`·`off`는 보내지 않으므로, A가 "알려 드릴게요"라고 하지 않게). 발송기가 있으면: 다음 알림이 오늘·내일 회차면 그 회차의 `due` 줄이 만들어졌을 때만 `true`, 모레 이후면 스레드가 그날 앞두고 채우므로 `true`, 시각 미정이면 `false`. 할 일과 알림 줄은 한 트랜잭션으로 커밋 (손으로 추가도 같음)
+- **보내기**: 때가 된 줄을 `FOR UPDATE SKIP LOCKED`로 하나씩 잠가 보냄 (서버가 둘이어도 한 번만). 줄마다 아래 순서 (**최대 한 번**: 약 알림이 두 번 가면 두 번 드실 수 있어서)
+  1. 보내기 **전에** 줄을 `sent`로, `notification_deliveries`(subject_type `reminder`)를 `queued`로 넣고 커밋
+  2. 보냄 (잠금 없이)
+  3. 발송 기록을 `sent`/`failed`로 고침. 보내기가 실패하면 줄도 `failed`, 성공한 정한 시각 알림이면 다시 알림 줄을 만듦
+  - 3에서 DB 오류가 나도 줄은 이미 `sent`라 **다시 보내지 않음** (발송 기록은 `queued`로 남음 = 보냈는지 모름). 1과 2 사이에 서버가 꺼져도 마찬가지
+- **오류는 그 할 일·그 줄에서 끝냄**: 채우기는 할 일마다 savepoint, 보내기는 줄마다 트랜잭션. 채우기가 실패해도 보내기는 하고, 다음 채우기는 10분 뒤. 준비(1)하다 오류가 난 줄은 보내지 않고 `failed`. 로그에는 id와 예외 종류만 (제목·본문·원문 없음)
+- **다시 알림**: 정한 시각 알림을 보내면 10분 뒤 `repeat` 줄 하나 (회차마다 한 번). 끝내거나(어디서든) "알겠어요"면 취소
+- **버리는 줄** (`canceled`): 지운 할 일, 끝낸 회차, **30분 넘게 늦은 줄**(서버가 꺼져 있었음. 몇 시간 늦은 약 알림은 두 번 드시게 할 수 있어서), **방해 금지 시간에 걸린 다시 알림** (#77 정할 것 4)
+- 정한 시각 알림은 방해 금지 시간이어도 보냄 (어르신이 직접 정한 시각, 정할 것 4 B 추천)
+- **"10분 뒤에 다시 알려 줘요"가 방해 금지 시간에 걸리면 `409 QUIET_HOURS`** (예: 21:52에 누르면 22:02). 받아 주고 보낼 때 버리면 "다시 알려 드릴게요"라고 해 놓고 안 울려서. 스레드도 다시 알림의 방해 금지를 **정한 시각**으로 봐서, 21:59:50으로 받아 준 것을 22:00:10에 처리해도 보냄. 그 시각에 같은 할 일의 다른 줄이 있으면 1분 밀음. 원래 다시 알림 줄은 그대로라 그 시각(방해 금지 전)에 울림. 앱 T6은 "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요"
+- 아직 안 함: 일정 1시간 전 미리 알림(`before`, 정할 것 5), 실패한 줄 다시 보내기, 보호자가 기본 시각을 바꿨을 때 다시 예약(#43)
+
+### 알림 내용
+
+| 할 일 | 푸시 제목 | 본문 |
+| --- | --- | --- |
+| 약 (`time_hint: morning`) | 약 드실 시간이에요 | 아침 (오전 8시) 혈압약 |
+| 일정 | 치과 예약 | 오후 3시 반에 치과 예약이 있어요 |
+| 할 일 | 은행 가기 | 오후 2시 은행 가기, 잊지 마세요 |
+| 다시 알림 | (처음과 같음) | 혈압약, 다시 알려 드려요 |
+
+시각은 A와 같은 읽는 법(`connect/speech.py`, 화면 문서 "시각 읽는 법" 표로 테스트). 푸시 `data`에는 앱이 T6을 열 값을 넣습니다: `{"type": "todo_reminder", "reminder_id", "reminder_kind", "todo_id", "todo_kind", "occurrence_date"}`.
+
+### 보내는 쪽 (`B_NOTIFIER`)
+- `log` (`CONNECT_ENV=dev`의 기본): 실제로 보내지 않고 로그만 남김. 줄은 `sent`로 적히므로 **로컬 확인용** (배포 기본은 `off`). **로그에는 제목(약 이름)·본문을 남기지 않음** (사용자·알림 ID만)
+- `off`: 스레드를 켜지 않음
+- Expo 푸시: Expo(EAS) 계정과 기기 푸시 토큰(`push_tokens`)이 생기면 `Sender`를 하나 더 만듦. 토큰이 없으면 `failed` + `NO_PUSH_TOKEN`으로 적고 다시 알림을 만들지 않음 (이미 들어 있음)
 
 ### mock과 다른 점
 - 저장이 DB라 **껐다 켜도 남습니다**. 할 일 ID는 `t_001`이 아니라 `t_1`처럼 DB 번호입니다
-- 명세 1 응답의 `reminder`는 아직 항상 `false`입니다. 알림 줄(`reminders`)을 만드는 것은 #47이라서, 그 전까지 A가 "알림 맞춰 드렸어요"라고 말하지 않게
 - 끝냄의 `request_id`는 형식만 봅니다. `todo_completions`에 `request_id` 칸이 없어서, 같은 회차를 두 번 보내면 DB UNIQUE로 처음 기록이 돌아옵니다 (결과는 mock과 같음, #85)
 - mock 전용 헤더(`X-Mock-Fail`, `X-Mock-Delay`)와 확인용 `GET /todos`는 없습니다
+- 상세·손으로 추가·고치기·지우기는 **이 서버에만** 있습니다 (mock에는 없음). 앱 화면(T2~T4)을 만들 때 앱은 이 서버에 붙입니다
+
+## 긴급 알림 (#49, 명세 4)
+
+규칙은 [명세 4](../docs/api-contracts.md)·[보호자 화면](../docs/screens/guardian.md) G5와 mock(`tools/mocks/alert_mock.py`)과 같습니다.
+
+- **severity 규칙** (서버가 정함): 사기 + `dismissed` → `medium`, 응급 + `no_response` → `high`. 그 밖은 A가 보낸 값 그대로. 4-1에 처음부터 선택이 들어 있으면 이 규칙을 먼저 적용
+- **보내는 법**: `high`는 긴급 푸시를 **방해 금지 시간에도 바로** 보내고 5분 뒤 재알림(`re_alert`) 줄을 예약. `medium`·후속(`follow_up`)은 일반 푸시이고 그 보호자의 방해 금지 시간이면 끝나는 시각까지 `queued`
+- **4-2로 바뀔 때**: `medium`→`high`(응급 무응답)면 그 알림의 안 보낸 줄을 취소하고 긴급으로 다시 보냄. 보호자가 처음 알림을 **받은 적이 있을 때만** "대답이 없으셔서 다시 알려 드려요."를 붙임. `high`→`medium`(사기 괜찮아요)이면 재알림 취소. `dismissed`면 보호자에게 후속 푸시 (응급 "괜찮다고 하셨어요", 사기 "확인은 필요 없다고 하셨어요")
+- **같은 `request_id`**: 4-1·4-2 모두 새로 만들거나 보내지 않고 **지금 상태**를 같은 모양으로 돌려줌 (그 사이 4-2로 severity가 바뀌었으면 바뀐 값). 다른 사용자·다른 알림에 쓴 `request_id`면 `400`
+- **보낸다고 하지 않음** (#90과 같은 원칙): 폰에 실제로 보내는 발송기(Expo 푸시, #50)가 없으면 `alert` 줄이 모두 `failed` + `NO_PUSH_SENDER`. A는 응급인데 `alert` 줄이 전부 `failed`(또는 보호자가 없어 `deliveries: []`)면 어르신께 119를 직접 안내
+- **처음 푸시는 요청 안에서** 보내고 커밋함 (트랜잭션 안에서 보내므로 커밋이 실패하면 두 번 갈 수 있음. 긴급 알림은 안 가는 것보다 두 번이 나아서 이 순서)
+- **잠금 화면**: 사기 푸시 본문은 `reason`까지, **응급 푸시 본문은 늘 "앱에서 바로 확인해 주세요"** (명세 4의 `category`·`stage`를 아직 저장하지 않아 세부 종류를 알 수 없음. 자해 응급의 `reason`이 잠금 화면에 뜨지 않게). 근거 발화는 푸시에 넣지 않음. 푸시 `data`는 `{"type": "guardian_alert", "alert_id", "senior_id", "kind"}`
+- **기다리던 줄** (할 일 알림과 같은 스레드): 재알림은 한 번. 보낼 때 **연결이 끊긴 보호자**(`UNLINKED`), **이미 `medium`으로 내려간 알림의 재알림**(`SEVERITY_LOWERED`), **30분 넘게 늦은 줄**(`STALE`, 서버가 꺼져 있었음)은 `canceled`
+- **G5 상세**: 근거 발화(`evidence`)는 어르신이 **긴급 알림 동의**(`consent_events`의 `emergency_alert`)를 했을 때만. 그 보호자의 발송 줄(`deliveries`)도 줌
+- **열어 본 기록**: 보호자 화면 문서의 "열어 본 기록" 규칙 그대로 (한 트랜잭션에서 그 보호자의 줄을 잠그고 → 안 보낸 줄 취소 → `opened_at`이 빈 보낸 줄에 지금 시각). 다시 열어도 처음 시각은 그대로. **G5 GET과 나눔**: 화면 데이터를 다시 불러오는 것(새로고침·재시도)이 열어 본 것으로 세지지 않게, 앱이 화면을 보여 준 뒤 한 번 부름 (mock과 같음)
+- 보호자 앱 API도 로그인 전이라 `CONNECT_ENV=dev`에서만 열림 (아래). 연결(`guardian_links` `active`)된 어르신의 알림만 보이고, 아니면 `404 NOT_FOUND`. 보호자가 아니면 `403 NOT_GUARDIAN`
+- 아직 안 함: 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
+
+## 대화 사용량 (명세 6)
+
+- 한도는 등급(명세 7 `plan`)으로 정함: `free` 하루 **10회**(임시, 명세 6 "회의에서 정할 것"), `basic`·`premium` 무제한(`limit: null`). 체험(`trial`)·유예(`grace`)는 그 등급 그대로. 체험은 `trial_ends_at`, `active`는 `current_period_end`가 지나면 `free` (status를 바꾸는 웹훅 #60 전에도). 유예는 스토어가 결제를 다시 해 보는 동안이라 기간이 지나도 유료
+- 날짜는 **사용자 시간대 자정** 경계 (`users.timezone`). 6-2는 A가 보낸 `started_at`의 날짜로 셈: B 장애 뒤 늦게 기록해도 대화한 날짜에 들어감. 48시간 넘게 전이거나 10분 넘게 뒤면 `400`
+- 대화 하나에 `usage_conversations` 한 줄 (`request_id` PK), 횟수는 줄을 세서 냄 (따로 저장하지 않음)
+- **한도를 넘어도 기록은 받음**: `201` + `allowed: false` (`used`가 `limit`보다 클 수 있음, `remaining`은 0 아래로 내려가지 않음)
+- **같은 `request_id`**: 횟수를 늘리지 않고 `200` + 그 날짜의 **지금** 횟수 (긴급 알림과 같은 원칙). 다른 사용자로 보내면 `400`
+- 보호자 계정도 막지 않음 (명세 6에 없는 에러라서). A는 어르신만 부름
+
+## 사용자 조회 (명세 7)
+
+- **꼭 필요한 것만**: 실명·전화번호·생년·행정동·주소는 넣지 않음
+- `area_name`: `users.region_code` → `regions.name`("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지** ("서울 강남구", "경기 성남시 분당구"). 두 마디짜리도 마지막은 행정동이라 뗌 ("세종 한솔동" → "세종"). 지역이 없으면 `null`
+- `plan`: 살아 있는 구독(`trial`·`active`·`grace`)의 등급, 없거나 끝났으면 `free`
+- `guardians`: `active` 연결만, 탈퇴한 보호자는 뺌. `sharing`: `consent_events`의 `share_*` 최신 값, 정한 적 없으면 `granted: false`·`decided_at: null`
+- `preferences`: `user_preferences` (행이 없으면 schema.sql 기본값). 방해 금지를 끈 사용자(둘 다 null)는 `quiet_hours: null`. 보호자는 `{quiet_hours}`만
+- `updated_at`: 설정·공유 범위·연결(해제 포함)·보호자 탈퇴·구독 중 마지막으로 바뀐 시각. `users`의 호칭·지역(`area_name`)·시간대는 바뀐 시각을 두는 칸이 없어서 가입 시각까지만 봄. 지금은 셋 다 바꾸는 API가 없고, 만들 때 `user_preferences.updated_at`처럼 바뀐 시각을 같이 남김
+- 탈퇴한 사용자는 `404 USER_NOT_FOUND`
 
 ## 설정 (환경 변수)
 
@@ -35,6 +158,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `CONNECT_ENV` | `dev`면 로컬 개발. 기본(`prod`)은 아래 두 줄을 지킴 |
 | `B_SERVER_KEY` | A → B 서버끼리 키 (`Authorization: Bearer …`). `prod`에서는 없으면 켜지지 않음 |
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
+| `B_NOTIFIER` | 알림 스레드 (할 일 알림·긴급 알림의 미룬 줄과 재알림). `log`(로그만, `dev` 기본) / `off`(배포 기본) |
 
 **로그인(#4) 전이라 앱 API는 `CONNECT_ENV=dev`에서만 열립니다.** 지금은 `user_id`를 그대로 믿어서, 배포한 서버에서 열면 누구나 남의 할 일을 보고 끝낼 수 있기 때문입니다. `prod`에서는 `401 UNAUTHORIZED`이고, Supabase Auth 토큰 확인을 붙이면 엽니다 (`connect/main.py` `app_user_ref`).
 
@@ -54,7 +178,7 @@ CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.
 ```
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
-- A: `python -m companion.api_server --todos-url http://127.0.0.1:8100`. **A는 아직 서버 키를 보내지 않아서** `CONNECT_ENV=dev`(키 없음)에서만 붙습니다. A가 FastAPI로 옮길 때(tech-stack 7장 3번) `Authorization: Bearer`를 같이 붙이면 됩니다
+- A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
 
 ## 테스트
 
@@ -74,7 +198,15 @@ uvx ruff@0.17.6 check .   # CI와 같은 버전
 server-b/
   connect/
     main.py      FastAPI 앱, 경로, 의존성 (DB 연결, 지금 시각, 서버 키, 앱 사용자)
-    todos.py     할 일 규칙: 명세 1 검사·등록, 회차 펼치기, 끝냄·되돌리기
+    todos.py     할 일 규칙: 명세 1 검사·등록, 회차 펼치기, 상세·고치기·지우기, 끝냄·되돌리기
+    occurrences.py  회차 계산 (어느 날 몇 시에 있는지)
+    reminders.py 알림 줄 예약·취소, T6 버튼 (미루기·알겠어요)
+    alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
+    push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
+    notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
+    usage.py     대화 사용량 (명세 6): 하루 횟수, 기록
+    profile.py   사용자·공유 범위 조회 (명세 7), 지금 등급
+    speech.py    알림 문구, 시각 읽는 법
     users.py     사용자·시간대·time_hint 기본 시각 읽기
     config.py    환경 변수
     errors.py    명세 공통 에러 형식
@@ -86,8 +218,12 @@ server-b/
 ## 다음에 할 것
 
 - [ ] 로그인(#4): Supabase Auth 토큰 확인 → 앱 API를 배포에서도 열기
-- [ ] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
-- [ ] 알림 예약·보내기 (#47): 등록할 때 `reminders` 줄 만들기, B 서버 안 스레드로 보내기 (tech-stack 3장)
-- [ ] 명세 3·4·6·7 (하루 요약·긴급 알림·사용량·사용자)을 mock에서 옮기기
+- [x] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
+- [ ] 앱 T2~T4 화면 (#46)
+- [x] 알림 예약·보내기 (#47): `reminders` 줄, 서버 안 스레드, T6 버튼
+- [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
+- [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
+- [x] 명세 6·7 대화 사용량·사용자 조회
+- [ ] 명세 3 하루 요약을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)

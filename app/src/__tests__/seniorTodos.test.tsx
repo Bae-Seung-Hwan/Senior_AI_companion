@@ -4,10 +4,12 @@ import type { Todo } from '@/api/b';
 import SeniorTodos from '@/app/senior/index';
 
 // 화면이 보일 때 불러오기 → 테스트에서는 처음 그릴 때 한 번
+const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useFocusEffect: (run: () => void) => {
     jest.requireActual('react').useEffect(run, []);
   },
+  router: { push: (...a: unknown[]) => mockPush(...a) },
 }));
 
 jest.mock('react-native-safe-area-context', () => {
@@ -60,6 +62,7 @@ const list = [
 beforeEach(() => {
   mockFetchTodos.mockReset().mockResolvedValue(list);
   mockComplete.mockReset();
+  mockPush.mockReset();
 });
 
 function titles() {
@@ -182,4 +185,21 @@ it('실패 안내는 다시 받은 목록에 끝난 것으로 나오면 지움',
   await fireEvent.press(screen.getByText('다녀왔어요'));
   expect(await screen.findByText('✔ 먹었어요 · 오전 8시 6분')).toBeTruthy();
   expect(screen.queryByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeNull();
+});
+
+it('할 일을 누르면 T2 상세, 시간 안 정한 일만 "시간 정하기 >" (T3 몇 시 단계)', async () => {
+  await render(<SeniorTodos />);
+  await fireEvent.press(await screen.findByLabelText('오후 3시 반, 치과 예약'));
+  expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/senior/todos/[id]', params: { id: 't_002' } });
+  expect(screen.getAllByLabelText('시간 정하기')).toHaveLength(1);
+  await fireEvent.press(screen.getByLabelText('시간 정하기'));
+  expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/senior/todos/[id]/edit', params: { id: 't_003', step: 'time' } });
+});
+
+it('손으로 추가하기 > (할 일이 없는 날에도)', async () => {
+  mockFetchTodos.mockResolvedValue([]);
+  await render(<SeniorTodos />);
+  expect(await screen.findByText('오늘은 정해 둔 일이 없어요')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('손으로 추가하기'));
+  expect(mockPush).toHaveBeenLastCalledWith('/senior/todos/new');
 });

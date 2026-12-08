@@ -5,14 +5,34 @@
 엔드포인트 (할 일 mock과 같은 경로·모양, README 참고):
     POST   /todos                                          명세 1 할 일 등록 (A → B, 서버 키)
     GET    /senior/todos?user_id=…&date=…                  그날의 회차 목록 (T1, 앱)
+    POST   /senior/todos                                   손으로 추가 (T3, 앱)
+    GET    /senior/todos/{todo_id}?user_id=…               할 일 상세 (T2, 앱)
+    PATCH  /senior/todos/{todo_id}                         고치기 (T3, 앱)
+    DELETE /senior/todos/{todo_id}?user_id=…               지우기 (T4, 앱)
     POST   /senior/todos/{todo_id}/completions             오늘 회차 끝냄 (T1, 앱)
+    POST   /senior/reminders/{reminder_id}/snooze          10분 뒤에 다시 알려 줘요 (T6, 앱)
+    POST   /senior/reminders/{reminder_id}/ack             알겠어요 (T6 일정, 앱)
     DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
+    POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
+    PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
+    GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
+    GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
+    GET    /guardian/alerts/{alert_id}?user_id=…           알림 상세 (G5, 앱). 아무것도 바꾸지 않음
+    POST   /guardian/alerts/{alert_id}/opened              보호자가 G5를 봄 → 안 보낸 줄 취소, opened_at (앱)
+    GET    /usage/{user_id}/today                          명세 6-1 대화 시작 전 확인 (A → B, 서버 키)
+    POST   /usage/conversations                            명세 6-2 대화 1회 기록 (A → B, 서버 키)
+    GET    /users/{user_id}                                명세 7 사용자·공유 범위 (A → B, 서버 키)
     GET    /health                                         살아 있는지
+
+할 일 알림과 긴급 알림의 기다리던 줄은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
+긴급 알림의 처음 푸시는 요청 안에서 바로 보냄 (connect/alerts.py).
 """
 
 import hmac
 import json
+import logging
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -22,9 +42,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from . import errors, todos
+from . import alerts, errors, profile, reminders, todos, usage
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
+from .notifier import Notifier
+from .push import LogSender, Sender
 from .users import User, load_user, require_senior
 
 
@@ -99,9 +121,36 @@ def _has_nul(value) -> bool:
 Body = Annotated[Any, Depends(json_body)]
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="시니어 AI 동반자 B 서버", version="0.1.0")
-    app.state.settings = settings or load_settings()
+def setup_logging() -> None:
+    """connect.* 로그(알림 스레드 등)를 INFO부터 찍음. uvicorn은 자기 로거만 설정해서 그대로 두면 WARNING 아래는 안 보임."""
+    logger = logging.getLogger("connect")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+
+
+def create_app(settings: Settings | None = None, *, sender: Sender | None = None) -> FastAPI:
+    """sender: 푸시를 보내는 쪽. 없으면 B_NOTIFIER가 log일 때 LogSender, off면 없음 (테스트는 가짜를 넘김)."""
+    settings = settings or load_settings()
+    setup_logging()
+    if sender is None and settings.notifier == "log":
+        sender = LogSender()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        notifier = Notifier(settings.database_url, sender) if settings.notifier != "off" and sender else None
+        if notifier:
+            notifier.start()
+        try:
+            yield
+        finally:
+            if notifier:
+                notifier.stop()
+
+    app = FastAPI(title="시니어 AI 동반자 B 서버", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
     errors.install(app)
     app.add_middleware(
         CORSMiddleware,
@@ -115,9 +164,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.post("/todos", dependencies=[Depends(require_server_key)])
-    def create_todo(body: Body, conn: Db, now: Now):
+    def create_todo(body: Body, conn: Db, now: Now, settings: Conf):
         user = require_senior(load_user(conn, body.get("user_id")))
-        status, resp = todos.create(conn, user, body, now)
+        status, resp = todos.create(conn, user, body, now, delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
     def senior(conn, ref, settings) -> User:
@@ -128,6 +177,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = senior(conn, user_id, settings)
         the_date = todos.parse_date(date, "date") if date is not None else now.astimezone(user.tz).date()
         return {"date": the_date.isoformat(), "todos": todos.occurrences(conn, user, the_date)}
+
+    @app.post("/senior/todos")
+    def add_todo(body: Body, conn: Db, now: Now, settings: Conf):
+        # 검사·중복·request_id는 명세 1과 같고, 근거 발화·대화 출처만 없음 (source_type "manual")
+        user = senior(conn, body.get("user_id"), settings)
+        status, resp = todos.create(conn, user, body, now, source_type="manual", delivers=settings.delivers)
+        return JSONResponse(resp, status_code=status)
+
+    @app.get("/senior/todos/{todo_id}")
+    def todo_detail(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
+        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now, settings.delivers)
+
+    @app.patch("/senior/todos/{todo_id}")
+    def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), settings)
+        return todos.update(conn, user, todo_id, body, now, settings.delivers)
+
+    @app.delete("/senior/todos/{todo_id}")
+    def delete_todo(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
+        return todos.delete(conn, senior(conn, user_id, settings), todo_id, now)
 
     @app.post("/senior/todos/{todo_id}/completions")
     def complete_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
@@ -141,6 +210,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = senior(conn, user_id, settings)
         status, resp = todos.uncomplete(conn, user, todo_id, occurrence_date, now)
         return JSONResponse(resp, status_code=status)
+
+    @app.post("/senior/reminders/{reminder_id}/snooze")
+    def snooze_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), settings)
+        return reminders.snooze(conn, user, reminder_id, now)
+
+    @app.post("/senior/reminders/{reminder_id}/ack")
+    def ack_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), settings)
+        return reminders.acknowledge(conn, user, reminder_id, now)
+
+    # ─── 긴급 알림 (명세 4, #49) ───
+
+    def delivery(settings: Settings) -> alerts.Delivery:
+        return alerts.Delivery(sender=sender, delivers=settings.delivers)
+
+    @app.post("/alerts", dependencies=[Depends(require_server_key)])
+    def create_alert(body: Body, conn: Db, now: Now, settings: Conf):
+        # 공유 범위·사용량과 상관없이 항상 처리 (명세 4). 보호자 계정에는 긴급 알림을 만들지 않음 (403)
+        user = require_senior(load_user(conn, body.get("user_id")))
+        status, resp = alerts.create(conn, user, body, now, delivery(settings))
+        return JSONResponse(resp, status_code=status)
+
+    @app.patch("/alerts/{alert_id}", dependencies=[Depends(require_server_key)])
+    def respond_alert(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return alerts.respond(conn, alert_id, body, now, delivery(settings))
+
+    @app.get("/usage/{user_id}/today", dependencies=[Depends(require_server_key)])
+    def usage_today(user_id: str, conn: Db, now: Now):
+        return usage.today(conn, load_user(conn, user_id), now)
+
+    @app.post("/usage/conversations", dependencies=[Depends(require_server_key)])
+    def usage_record(body: Body, conn: Db, now: Now):
+        status, resp = usage.record(conn, body, now)
+        return JSONResponse(resp, status_code=status)
+
+    @app.get("/users/{user_id}", dependencies=[Depends(require_server_key)])
+    def get_user(user_id: str, conn: Db, now: Now):
+        return profile.get(conn, load_user(conn, user_id), now)
+
+    def guardian(conn, ref, settings) -> User:
+        return alerts.require_guardian(load_user(conn, app_user_ref(ref, settings)))
+
+    @app.get("/guardian/alerts")
+    def guardian_alerts(conn: Db, settings: Conf, user_id: str | None = None):
+        return alerts.guardian_list(conn, guardian(conn, user_id, settings))
+
+    @app.get("/guardian/seniors/{senior_id}/alerts")
+    def guardian_senior_alerts(senior_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        return alerts.guardian_list(conn, guardian(conn, user_id, settings), senior_id)
+
+    @app.get("/guardian/alerts/{alert_id}")
+    def guardian_alert(alert_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        return alerts.guardian_detail(conn, guardian(conn, user_id, settings), alert_id)
+
+    @app.post("/guardian/alerts/{alert_id}/opened")
+    def guardian_alert_opened(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return alerts.guardian_opened(conn, guardian(conn, body.get("user_id"), settings), alert_id, now)
 
     return app
 
