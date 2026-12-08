@@ -32,7 +32,8 @@ type Unsent = { text: string; messageId: string };
  * - 읽는 중에 말하기를 누르면 읽기를 멈추고 바로 들음 (어르신이 끝까지 기다리지 않아도 되게)
  * - A에 못 보내면 그 말을 들고 있다가 "다시 보내기"로 **같은 message_id**로 보냄 (A가 두 번 처리하지 않음)
  * - A가 전화를 걸어 달라고 하면(action) 답을 다 읽은 뒤 전화 앱을 엶. 번호가 이미 눌린 채로 열려서
- *   통화 버튼은 어르신이 누름. 전화 버튼은 다음 말을 할 때까지 남겨 둠 (다시 걸 수 있게)
+ *   통화 버튼은 어르신이 누름. 전화 버튼은 **A의 다음 답이 올 때까지** 남겨 둠 (다시 걸 수 있게).
+ *   A는 action을 한 번만 보내서, 말하기를 눌렀다고 지우면 다시 받을 길이 없음 (답을 다 듣기 전에 누른 경우 등)
  */
 export function useTalk(userId: string) {
   const [phase, setPhase] = useState<Phase>('idle');
@@ -140,7 +141,7 @@ export function useTalk(userId: string) {
     stopSpeaking();
     setNotice(null);
     setUnsent(null);
-    setCall(null);
+    // call은 지우지 않음: send()가 A의 다음 답으로 바꿈
     setPartial('');
     setPhase('listening');
     const l = listen({ onPartial: (t) => alive.current && setPartial(t) });

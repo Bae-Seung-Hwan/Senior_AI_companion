@@ -189,6 +189,28 @@ it('읽는 중에 말하기를 누르면 읽기를 멈추고 바로 들음', asy
   expect(screen.getByText('듣고 있어요…')).toBeTruthy();
 });
 
+it('119 답을 읽는 중에 말하기를 눌러도 119 버튼은 남음 (A는 action을 한 번만 보냄)', async () => {
+  let doneSpeaking: () => void = () => {};
+  mockSpeak.mockImplementationOnce(() => new Promise<void>((r) => (doneSpeaking = r)));
+  mockSendTurn.mockResolvedValueOnce(
+    reply({ reply: '119에 연결해 드릴게요.', handledBy: 'safety', action: 'call_119' }),
+  );
+  await render(<SeniorTalk />);
+  await talk({ kind: 'text', text: '119 불러 줘' });
+
+  await fireEvent.press(screen.getByRole('button', { name: '말하기' }));
+  await act(async () => doneSpeaking());
+  // 끝까지 듣지 않았으니 전화 앱은 열지 않지만, 버튼으로 걸 수 있어야 함
+  expect(mockOpenDialer).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByRole('button', { name: '119에 전화하기' }));
+  expect(mockOpenDialer).toHaveBeenCalledWith('119');
+
+  // A의 다음 답에 action이 없으면 그때 버튼이 사라짐
+  mockSendTurn.mockResolvedValueOnce(reply());
+  await act(async () => mockListens[1].finish({ kind: 'text', text: '괜찮아졌어요' }));
+  expect(screen.queryByRole('button', { name: '119에 전화하기' })).toBeNull();
+});
+
 it('화면을 떠나면 듣기와 읽기를 멈춤', async () => {
   const view = await render(<SeniorTalk />);
   await fireEvent.press(screen.getByRole('button', { name: '말하기' }));

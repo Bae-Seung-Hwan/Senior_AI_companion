@@ -310,10 +310,13 @@ def main():
     ap.add_argument("--docs", action=argparse.BooleanOptionalAction, default=_env("COMPANION_DOCS", "") == "1",
                     help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1, --no-docs로 끔). "
                          "인증(#39) 전에는 배포 서버에서 끔")
-    ap.add_argument("--cors-origin", action="append", default=[o for o in _env("COMPANION_CORS_ORIGINS", "").split(",") if o],
-                    help="브라우저에서 부를 수 있는 출처. 앱을 웹으로 띄울 때 http://localhost:8081 (개발용, 여러 번 줄 수 있음, "
-                         "환경 변수 COMPANION_CORS_ORIGINS는 쉼표로)")
+    # default를 None으로: append에 목록 default를 주면 명령줄 값이 그 뒤에 붙어서, 명령줄이 환경 변수를 바꾸지 못함
+    ap.add_argument("--cors-origin", action="append", default=None,
+                    help="브라우저에서 부를 수 있는 출처. 앱을 웹으로 띄울 때 http://localhost:8081 (개발용, 여러 번 줄 수 있음. "
+                         "주면 환경 변수 COMPANION_CORS_ORIGINS(쉼표로)는 쓰지 않음)")
     args = ap.parse_args()
+    if args.cors_origin is None:
+        args.cors_origin = [o for o in _env("COMPANION_CORS_ORIGINS", "").split(",") if o]
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
     import uvicorn
