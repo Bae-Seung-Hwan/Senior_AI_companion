@@ -20,6 +20,7 @@ import {
   NO_ALERT,
   NOTHING_CHANGED,
   PAST_DATE,
+  REPEAT_ENDED,
   SAVE_FAILED,
   savedSpoken,
   timeLabel,
@@ -64,7 +65,7 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
   const [linear, setLinear] = useState(mode === 'add' && !startStep);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<
-    { kind: 'past' } | { kind: 'failed' } | { kind: 'duplicate'; id: string | null } | null
+    { kind: 'past' } | { kind: 'failed' } | { kind: 'ended' } | { kind: 'duplicate'; id: string | null } | null
   >(null);
   const [saved, setSaved] = useState<{ nextAt: string | null; reminder: boolean }>({ nextAt: null, reminder: false });
   // 같은 내용을 다시 보낼 때만 같은 request_id (명세 공통 규칙). 내용이 바뀌면 새로
@@ -119,6 +120,10 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         // 오늘 한 번짜리면 날짜가 아니라 시각이 지난 것이라 '몇 시'로 (날짜를 다시 골라도 같은 실패, #96 A 리뷰)
         setView(!fields.repeat && fields.date === today ? 'time' : 'when');
         AccessibilityInfo.announceForAccessibility(PAST_DATE);
+      } else if (e instanceof ApiError && e.code === 'REPEAT_ENDED') {
+        // 다시 눌러도 같은 실패라 "다시 눌러 주세요"가 아니라 새로 추가하게 (이름·종류만 바꾸면 아니요 → 이름·종류)
+        setError({ kind: 'ended' });
+        AccessibilityInfo.announceForAccessibility(REPEAT_ENDED);
       } else {
         setError({ kind: 'failed' });
         AccessibilityInfo.announceForAccessibility(SAVE_FAILED);
@@ -180,6 +185,16 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
             }}
           />
           {error?.kind === 'failed' && <Txt>{SAVE_FAILED}</Txt>}
+          {error?.kind === 'ended' && (
+            <>
+              <Txt variant="large">{REPEAT_ENDED}</Txt>
+              <LinkButton
+                label="새로 추가하기"
+                hint="할 일을 하나씩 골라서 새로 넣습니다"
+                onPress={() => router.replace('/senior/todos/new')}
+              />
+            </>
+          )}
           {error?.kind === 'duplicate' && fields && (
             <>
               <Txt variant="large">{duplicateLine(fields.title)}</Txt>

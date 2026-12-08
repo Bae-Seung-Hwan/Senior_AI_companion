@@ -354,6 +354,19 @@ describe('T3 고치기', () => {
     expect(mockRouter.back).toHaveBeenCalled();
   });
 
+  it('이미 끝난 반복의 일정을 바꾸면(409 REPEAT_ENDED) 다시 누르라 하지 않고 새로 추가하게', async () => {
+    mockParams = { id: 't_1', step: 'time' };
+    mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
+    mockApi.updateTodo.mockRejectedValue(new ApiError(409, 'REPEAT_ENDED', 'x'));
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('저녁'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('이미 끝난 되풀이라 날짜·시각·되풀이는 바꿀 수 없어요. 새로 추가해 주세요')).toBeTruthy();
+    expect(screen.queryByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('새로 추가하기'));
+    expect(mockRouter.replace).toHaveBeenCalledWith('/senior/todos/new');
+  });
+
   it('바꿀 단계 고르기 → 이름만 바꿈', async () => {
     mockApi.fetchTodoDetail.mockResolvedValue(detail());
     mockApi.updateTodo.mockResolvedValue(detail({ title: '치과' }));
