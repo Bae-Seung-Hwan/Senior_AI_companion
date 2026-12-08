@@ -585,6 +585,27 @@ class ApiServerTest(unittest.TestCase):
         body = schema["paths"]["/conversation/turns"]["post"]["requestBody"]["content"]["application/json"]["schema"]
         self.assertEqual(set(body["required"]), {"user_id", "text", "message_id"})
 
+    def test_CORS는_기본으로_꺼져_있고_준_출처만_허용(self):
+        # 앱을 웹(npm run web)으로 띄워 개발할 때만 켬. 폰 앱은 CORS를 보지 않음
+        origin = {"Origin": "http://localhost:8081"}
+        r = self.client.post("/conversation/turns", json={"user_id": "u_c", "text": "안녕", "message_id": "m_c1"},
+                             headers=origin)
+        self.assertNotIn("access-control-allow-origin", r.headers)
+        on = TestClient(create_app(Sessions(lambda uid: None),
+                                   flush_every=None, cors_origins=("http://localhost:8081",)))
+        pre = on.options("/conversation/turns", headers={**origin, "Access-Control-Request-Method": "POST",
+                                                         "Access-Control-Request-Headers": "content-type"})
+        self.assertEqual(pre.status_code, 200)
+        self.assertEqual(pre.headers["access-control-allow-origin"], "http://localhost:8081")
+        other = on.options("/conversation/turns", headers={"Origin": "http://evil.example",
+                                                           "Access-Control-Request-Method": "POST"})
+        self.assertNotIn("access-control-allow-origin", other.headers)
+        # 본문 길이에서 거절한 응답(limit_body)에도 헤더가 붙어야 앱이 "다시 보내기" 대신 제대로 안내함
+        big = on.post("/conversation/turns", content=b"x" * 20000,
+                      headers={**origin, "Content-Type": "application/json"})
+        self.assertEqual((big.status_code, big.headers.get("access-control-allow-origin")),
+                         (400, "http://localhost:8081"))
+
 
 class ApiServerErrorTest(unittest.TestCase):
     def test_처리_중_오류는_JSON_500이고_예외_메시지는_남기지_않음(self):

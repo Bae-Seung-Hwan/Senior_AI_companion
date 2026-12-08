@@ -13,6 +13,10 @@ python tools/mocks/todo_mock.py
 python tools/mocks/report_mock.py
 python tools/mocks/alert_mock.py
 python tools/mocks/user_mock.py
+python tools/mocks/meetup_mock.py   # 대화 화면을 쓸 때만 (A가 부름)
+
+# 1-1) 대화 화면(#19)을 쓸 때만: A 대화 API. 웹으로 볼 때는 브라우저가 부를 수 있게 출처를 줌
+cd server && python -m companion.api_server --cors-origin http://localhost:8081 && cd ..
 
 # 2) 앱
 cd app
@@ -30,9 +34,11 @@ EXPO_PUBLIC_TODO_URL=http://192.168.0.10:8045
 EXPO_PUBLIC_REPORT_URL=http://192.168.0.10:8048
 EXPO_PUBLIC_ALERT_URL=http://192.168.0.10:8049
 EXPO_PUBLIC_USER_URL=http://192.168.0.10:8042
+EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API (A는 --host 0.0.0.0)
 ```
 
 **푸시 알림·결제·음성 인식**은 Expo Go에서 제대로 안 됩니다. 그 기능을 붙일 때는 development build(`npx eas-cli@latest build --profile development`)로 시험합니다.
+대화 화면의 음성 인식(`expo-speech-recognition`)은 Expo Go에 없어서 **폰에서는 development build에서만** 됩니다. 웹은 브라우저 음성 인식(Chrome)을 씁니다.
 
 ## 검사
 
@@ -53,6 +59,8 @@ CI의 `app` 검사가 PR마다 같은 세 가지를 돌립니다 (`app/`이 바�
 | `src/constants/theme.ts` | 글자 크기(본문 22pt 이상), 버튼 높이(64 이상), 색. **화면마다 따로 정하지 않고 여기 값만 씀** |
 | `src/api/` | 서버 호출. 할 일은 mock의 어르신 앱용 API(`/senior/todos`), 나머지는 mock의 확인용 GET. 실제 B 앱 API가 생기면 `b.ts`만 바꿈 |
 | `src/lib/speech.ts` | 시각·날짜 말: "오후 3시 반", "아침 (오전 8시)", "내일". **A `speech.py`와 같은 규칙** (#77 "시각 읽는 법") |
+| `src/api/companion.ts` | A 대화 API `POST /conversation/turns` (#21). 한 마디 20초까지 기다림 (A가 Claude·B를 차례로 부름) |
+| `src/voice/` | 기기 음성 인식(`expo-speech-recognition`)과 음성 합성(`expo-speech`). **화면은 이 폴더만 부르고** 테스트는 이 폴더를 통째로 바꿈 |
 | `src/notifications/channels.ts` | Android 알림 채널 `urgent`(긴급)·`normal`(일반). B가 Expo Push로 보낼 때 `channelId`에 이 값 |
 
 ## 지금 있는 화면 (뼈대)
@@ -61,9 +69,10 @@ CI의 `app` 검사가 PR마다 같은 세 가지를 돌립니다 (`app/`이 바�
 | --- | --- | --- | --- |
 | 첫 화면 (어르신/보호자 고르기) | — | 시연용 임시 | 로그인(#40) 뒤 없앰 |
 | T1 오늘 할 일 | #77 | 오늘 회차 목록 (시각 순, "시간 안 정한 일" 묶음), 끝냄 버튼 (먹었어요·다녀왔어요·했어요) | 읽어 주기, 내일 보기, T2 상세·되돌리기 |
+| 말벗 대화 (#19·#20) | — | 말하기 → 기기 STT → A → 답을 글자로 보이고 천천히(0.85배) 읽음. 다시 듣기, 못 들음·못 보냄 안내, 다시 보내기(같은 `message_id`), A가 준 전화(119·109는 다 읽은 뒤 전화 앱, 보호자는 번호가 없어 안내만) | 실기기 확인, 보호자 번호(B 명세 7), `tts_speed` 설정 반영 |
 | G1 보호자 홈 | #76 | 진행 중 긴급 알림 배너, 하루 요약 목록 | G3 요약 상세, G5 알림 상세, 어르신께 전화 |
 
-A의 대화 화면(#19), 위험 경고 화면(#27), 요약 화면(#30), 홈 추천 카드(#34)는 `src/app/` 아래에 A가 만듭니다.
+A의 위험 경고 화면(#27), 요약 화면(#30), 홈 추천 카드(#34)는 `src/app/` 아래에 A가 만듭니다.
 
 ## 지킬 것
 

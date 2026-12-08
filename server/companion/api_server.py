@@ -49,6 +49,7 @@ from pathlib import Path
 import anyio.to_thread
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -195,11 +196,14 @@ def _validation_error(errors) -> JSONResponse:
     return _invalid("요청 형식이 다릅니다")
 
 
-def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False) -> FastAPI:
+def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False,
+               cors_origins: tuple[str, ...] = ()) -> FastAPI:
     """sessions로 답하는 앱.
 
     flush_every: None이면 다시 보내기 스레드를 켜지 않는다 (테스트).
     docs: /docs·/openapi.json을 켤지. 인증(#39) 전에는 배포한 서버에서 API 목록이 누구에게나 보여서 기본은 끔.
+    cors_origins: 브라우저에서 부를 수 있는 출처 (개발용. 앱을 `npm run web`으로 띄울 때 "http://localhost:8081").
+        폰 앱은 CORS를 보지 않아서 배포 서버에는 필요 없다. 기본은 없음
     """
 
     @asynccontextmanager
@@ -234,6 +238,12 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
             # uvicorn이 예외 메시지(원문이 섞일 수 있음)를 그대로 로그에 남긴다
             _log_failure("처리 실패", e)
             return _error(500, "INTERNAL", "요청을 처리하지 못했습니다")
+
+    if cors_origins:
+        # limit_body 다음에 넣어야 가장 바깥이 됨 (Starlette는 나중에 넣은 미들웨어가 바깥).
+        # 그래야 limit_body가 거절한 400·500에도 CORS 헤더가 붙어 브라우저가 연결 실패로 보지 않음
+        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST"],
+                           allow_headers=["Content-Type"])
 
     @app.exception_handler(RequestValidationError)
     async def on_invalid(_request: Request, exc: RequestValidationError):
@@ -313,7 +323,13 @@ def main():
     ap.add_argument("--docs", action=argparse.BooleanOptionalAction, default=_env("COMPANION_DOCS", "") == "1",
                     help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1, --no-docs로 끔). "
                          "인증(#39) 전에는 배포 서버에서 끔")
+    # default를 None으로: append에 목록 default를 주면 명령줄 값이 그 뒤에 붙어서, 명령줄이 환경 변수를 바꾸지 못함
+    ap.add_argument("--cors-origin", action="append", default=None,
+                    help="브라우저에서 부를 수 있는 출처. 앱을 웹으로 띄울 때 http://localhost:8081 (개발용, 여러 번 줄 수 있음. "
+                         "주면 환경 변수 COMPANION_CORS_ORIGINS(쉼표로)는 쓰지 않음)")
     args = ap.parse_args()
+    if args.cors_origin is None:
+        args.cors_origin = [o for o in _env("COMPANION_CORS_ORIGINS", "").split(",") if o]
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
     import uvicorn
@@ -349,7 +365,8 @@ def main():
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns{docs} (끝내려면 Ctrl+C)")
     # access_log: 경로만 남김 (본문은 남기지 않음)
     try:
-        uvicorn.run(create_app(sessions, docs=args.docs), host=args.host, port=args.port, log_level="info")
+        uvicorn.run(create_app(sessions, docs=args.docs, cors_origins=tuple(args.cors_origin)), host=args.host,
+                    port=args.port, log_level="info")
     finally:
         if db is not None:
             db.close()
