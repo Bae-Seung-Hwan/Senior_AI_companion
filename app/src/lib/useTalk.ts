@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { type CallAction, type SafetyChoice, sendChoice, sendTurn, type Warning } from '@/api/companion';
+import {
+  type CallAction,
+  type SafetyChoice,
+  sendChoice,
+  sendTurn,
+  type TurnReply,
+  type Warning,
+} from '@/api/companion';
 import { ApiError } from '@/api/http';
 import { openDialer } from '@/lib/call';
 import {
@@ -8,6 +15,7 @@ import {
   CHOICE_CALL,
   CHOICE_FAILED,
   CHOICE_LABEL,
+  CHOICE_REJECTED,
   DIDNT_HEAR,
   GUARDIAN_NO_NUMBER,
   LISTEN_FAILED,
@@ -49,8 +57,20 @@ export function useTalk(userId: string) {
   const [unsent, setUnsent] = useState<Unsent | null>(null);
   const [call, setCall] = useState<CallAction | null>(null);
   const [warning, setWarning] = useState<Warning | null>(null);
+  /**
+   * 경고 화면에 보일 경고 말. 경고 중에 한 다른 말(말벗 답 등)로 바뀌지 않게 따로 둠.
+   * A가 경고를 처음 하거나 다시 알릴 때(handled_by safety)만 바꿈
+   */
+  const [warningSaid, setWarningSaid] = useState<string | null>(null);
   /** 응답을 못 받은 버튼 선택. 같은 버튼을 다시 누르면 같은 message_id로 (A가 두 번 보내지 않고 앞서 정한 action을 줌) */
   const unsentChoice = useRef<{ choice: SafetyChoice; messageId: string } | null>(null);
+
+  /** A의 답에 따라 경고 화면을 맞춤 */
+  const showWarning = useCallback((answer: TurnReply) => {
+    setWarning(answer.warning);
+    if (!answer.warning) setWarningSaid(null);
+    else if (answer.handledBy === 'safety' && answer.reply) setWarningSaid(answer.reply);
+  }, []);
 
   const alive = useRef(true);
   const listening = useRef<Listening | null>(null);
@@ -134,12 +154,15 @@ export function useTalk(userId: string) {
       if (!alive.current) return;
       addTurn('ai', answer.reply);
       setCall(answer.action);
-      setWarning(answer.warning);
+      showWarning(answer);
+      // 말로 대답한 뒤에는 못 보낸 버튼의 message_id를 쓰지 않음 (그 경고는 끝났거나 바뀌었을 수 있어서,
+      // 다시 쓰면 A가 지난 답을 돌려주고 새 경고에 대한 선택은 B에 가지 않음)
+      unsentChoice.current = null;
       const heardAll = await say(answer.reply);
       // 119·109는 다 읽은 뒤 바로 전화 앱을 엶 (읽는 중에 말하기를 누르셨으면 열지 않고 버튼만). 보호자는 번호가 없어서 버튼으로 안내만
       if (heardAll && answer.action && answer.action !== 'call_guardian') await placeCall(answer.action);
     },
-    [userId, addTurn, say, tell, placeCall],
+    [userId, addTurn, say, tell, placeCall, showWarning],
   );
 
   /** 큰 버튼 "말하기" */
@@ -192,24 +215,28 @@ export function useTalk(userId: string) {
       setNotice(null);
       setUnsent(null);
       const prev = unsentChoice.current;
-      const messageId = prev && prev.choice === choice ? prev.messageId : newMessageId();
+      const retry = prev !== null && prev.choice === choice;
+      const messageId = retry ? prev.messageId : newMessageId();
       unsentChoice.current = { choice, messageId };
-      addTurn('senior', CHOICE_LABEL[choice]);
+      if (!retry) addTurn('senior', CHOICE_LABEL[choice]); // 다시 누른 것은 대화에 또 쌓지 않음
       setPhase('thinking');
       let answer;
       try {
         answer = await sendChoice(userId, choice, messageId);
-      } catch {
+      } catch (e) {
         busy.current = false;
         if (!alive.current) return;
-        // 경고 화면은 그대로 (다시 누르면 같은 message_id로 보냄)
+        // 4xx는 같은 요청을 다시 보내도 같음 → 다시 누르라고 하지 않고 말로 대답해 달라고
+        const rejected = e instanceof ApiError && e.status >= 400 && e.status < 500;
+        if (rejected) unsentChoice.current = null;
+        // 경고 화면은 그대로 (시간 초과·5xx면 다시 누를 때 같은 message_id로 보냄)
         const action = CHOICE_CALL[choice];
         if (action) {
           setCall(action);
           setPhase('idle');
           await placeCall(action);
         } else {
-          await tell(CHOICE_FAILED);
+          await tell(rejected ? CHOICE_REJECTED : CHOICE_FAILED);
         }
         return;
       }
@@ -217,8 +244,9 @@ export function useTalk(userId: string) {
       unsentChoice.current = null;
       if (!alive.current) return;
       if (answer === null) {
-        // 기다리는 경고가 없음 (이미 말로 고르셨거나 대화가 끝남). 그래도 전화를 고르셨으면 엶
+        // 기다리는 경고가 없거나 바뀜 (이미 말로 고르셨거나 대화가 끝남). 그래도 전화를 고르셨으면 엶
         setWarning(null);
+        setWarningSaid(null);
         setPhase('idle');
         const action = CHOICE_CALL[choice];
         if (action) {
@@ -229,14 +257,14 @@ export function useTalk(userId: string) {
       }
       if (answer.reply) addTurn('ai', answer.reply);
       setCall(answer.action);
-      setWarning(answer.warning);
+      showWarning(answer);
       let heardAll = true;
       if (answer.reply) heardAll = await say(answer.reply);
       else setPhase('idle');
       // 버튼은 어르신이 직접 고른 것이라 보호자 전화도 바로 시도 (번호가 없으면 안내). 읽는 중에 다른 걸 누르셨으면 버튼만
       if (heardAll && answer.action) await placeCall(answer.action);
     },
-    [userId, addTurn, say, tell, placeCall],
+    [userId, addTurn, say, tell, placeCall, showWarning],
   );
 
   /** "다 말했어요" */
@@ -269,6 +297,7 @@ export function useTalk(userId: string) {
     canReplay: lastReply !== null,
     call,
     warning,
+    warningSaid,
     choose,
     startListening,
     stopListening,

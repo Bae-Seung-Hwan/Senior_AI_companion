@@ -6,6 +6,7 @@ import { ApiError } from '@/api/http';
 import SeniorTalk from '@/app/senior/talk';
 import {
   CHOICE_FAILED,
+  CHOICE_REJECTED,
   DIDNT_HEAR,
   GUARDIAN_NO_NUMBER,
   MIC_DENIED,
@@ -294,9 +295,8 @@ describe('위험 경고 화면 (#27)', () => {
     await talk({ kind: 'text', text: '아들이라는데 돈 보내 달래' });
 
     expect(screen.getByText('잠깐만요, 확인이 필요해요')).toBeTruthy();
-    expect(screen.getByText(FRAUD_WARNING.reply)).toBeTruthy();
+    expect(screen.getAllByText(FRAUD_WARNING.reply).length).toBeGreaterThan(0);
     expect(mockSpeak).toHaveBeenLastCalledWith(FRAUD_WARNING.reply, SPEECH_RATE); // 음성 안내 동시
-    expect(screen.queryByText('손주가 와서 좋으셨겠어요.')).toBeNull(); // 지난 대화는 숨김
     expect(screen.getByRole('button', { name: '말하기' })).toBeTruthy(); // 말로도 대답 가능
 
     const ok = '잘 생각하셨어요. 확인하기 전에는 보내지 마세요.';
@@ -367,5 +367,58 @@ describe('위험 경고 화면 (#27)', () => {
     await talk({ kind: 'text', text: '괜찮아졌어' });
     expect(screen.queryByText('도움이 필요하세요?')).toBeNull();
     expect(screen.getByText('다행이에요.')).toBeTruthy();
+  });
+
+  it('경고 중에 다른 말을 해도 경고 말은 그대로, 그 대답은 아래 대화에 보임', async () => {
+    mockSendTurn
+      .mockResolvedValueOnce(FRAUD_WARNING)
+      .mockResolvedValueOnce({ ...reply({ reply: '날씨가 좋네요.' }), warning: FRAUD_WARNING.warning });
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '아들이라는데 돈 보내 달래' });
+    await talk({ kind: 'text', text: '오늘 날씨 좋네' });
+    expect(screen.getByText('잠깐만요, 확인이 필요해요')).toBeTruthy();
+    // 경고 카드와 대화에 경고 말이 그대로 있고, 말벗 답도 대화에 보임
+    expect(screen.getAllByText(FRAUD_WARNING.reply)).toHaveLength(2);
+    expect(screen.getByText('날씨가 좋네요.')).toBeTruthy();
+  });
+
+  it('다시 누른 버튼은 대화에 또 쌓지 않음', async () => {
+    mockSendTurn.mockResolvedValueOnce(FALL_WARNING);
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '넘어져서 못 일어나겠어' });
+    mockSendChoice.mockRejectedValueOnce(new ApiError(503, 'HTTP_ERROR', 'x'));
+    await fireEvent.press(screen.getByRole('button', { name: '괜찮아요' }));
+    mockSendChoice.mockResolvedValueOnce(reply({ reply: '다행이에요.', handledBy: 'safety' }));
+    await fireEvent.press(screen.getByRole('button', { name: '괜찮아요' }));
+    expect(screen.getAllByText('괜찮아요')).toHaveLength(1); // 대화에 한 번 (버튼은 닫힘)
+  });
+
+  it('A가 버튼을 받지 않으면(4xx) 다시 누르라고 하지 않고 말로 대답해 달라고 함', async () => {
+    mockSendTurn.mockResolvedValueOnce(FALL_WARNING);
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '넘어져서 못 일어나겠어' });
+    mockSendChoice.mockRejectedValueOnce(new ApiError(400, 'INVALID_REQUEST', 'x'));
+    await fireEvent.press(screen.getByRole('button', { name: '괜찮아요' }));
+    expect(screen.getByText(CHOICE_REJECTED)).toBeTruthy();
+    expect(screen.queryByText(CHOICE_FAILED)).toBeNull();
+    mockSendChoice.mockResolvedValueOnce(null);
+    await fireEvent.press(screen.getByRole('button', { name: '괜찮아요' }));
+    expect(mockSendChoice.mock.calls[1][2]).not.toBe(mockSendChoice.mock.calls[0][2]); // 같은 요청을 되풀이하지 않음
+  });
+
+  it('못 보낸 버튼 뒤에 말로 대답하면, 다음 경고의 버튼은 새 message_id로 (지난 답을 돌려받지 않게)', async () => {
+    mockSendTurn
+      .mockResolvedValueOnce(FALL_WARNING)
+      .mockResolvedValueOnce(reply({ reply: '119에 연결해 드릴게요.', handledBy: 'safety' }))
+      .mockResolvedValueOnce(FALL_WARNING);
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '넘어져서 못 일어나겠어' });
+    mockSendChoice.mockRejectedValueOnce(new ApiError(0, 'NETWORK', '서버에 연결하지 못했어요'));
+    await fireEvent.press(screen.getByRole('button', { name: '119에 전화해 주세요' }));
+    await talk({ kind: 'text', text: '119 불러 줘' }); // 말로 대답 → 경고 닫힘
+    await talk({ kind: 'text', text: '가슴이 너무 아파' }); // 새 경고
+    mockSendChoice.mockResolvedValueOnce(CALLING_119);
+    await fireEvent.press(screen.getByRole('button', { name: '119에 전화해 주세요' }));
+    expect(mockSendChoice.mock.calls[1][2]).not.toBe(mockSendChoice.mock.calls[0][2]);
   });
 });

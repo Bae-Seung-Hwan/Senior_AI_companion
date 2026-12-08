@@ -25,6 +25,7 @@ import threading
 import traceback
 from dataclasses import dataclass
 
+from .safety.flow import CHOSEN, NO_WARNING
 from .usage import speech as usage_speech
 from .usage.gate import CLOSED, NO_ACCOUNT, Conversation, UsageGate
 
@@ -117,20 +118,22 @@ class TurnRouter:
                 return Turn(said, TODOS, conv.conversation_id, action, warning)
         return Turn(None, None, conv.conversation_id, action, warning)
 
-    def choose(self, choice: str) -> Turn | None:
+    def choose(self, choice: str) -> tuple[str, Turn | None]:
         """경고 화면(#27)의 버튼. 지금 기다리는 경고에 어르신의 선택을 보낸다 (명세 4-2).
 
-        기다리는 경고가 없으면(이미 말로 고르셨거나, 대화가 끝나 무응답으로 마무리됨) None.
+        (결과, Turn). 결과는 safety.flow의 CHOSEN / NO_WARNING / NOT_OFFERED이고 CHOSEN일 때만 Turn이 있다.
         말로 고를 때(handle)와 같은 respond()를 부르므로 B에 보내는 것·action·들려 드릴 말이 같다.
         사용량에 세지 않는다 (경고와 그 대답은 명세 6 "세지 않는 것")
         """
         with self._boundary_lock:
             safety, conv = self.safety, self.conversation
-        if safety is None or conv is None or safety.awaiting is None:
-            return None
-        said = safety.respond(choice)
+        if safety is None or conv is None:
+            return NO_WARNING, None
+        result, said = safety.choose(choice)
+        if result != CHOSEN:
+            return result, None
         action, safety.action = safety.action, None
-        return Turn(said, SAFETY, conv.conversation_id, action, safety.warning())
+        return result, Turn(said, SAFETY, conv.conversation_id, action, safety.warning())
 
     def _overheard(self, text: str) -> None:
         """할 일 흐름이 받지 않은 말도 '바로 앞 말'로 알려 준다 (할 일 문지기, #94)."""

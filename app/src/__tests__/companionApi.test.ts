@@ -80,6 +80,12 @@ it('경고 화면 버튼은 safety-choice로 보내고, 기다리는 경고가 �
     json: async () => ({ error: { code: 'NO_WARNING', message: '대답을 기다리는 경고가 없습니다' } }),
   });
   await expect(sendChoice('u_123', 'dismissed', 'm_b2')).resolves.toBeNull();
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: { code: 'CHOICE_NOT_OFFERED', message: '지금 경고에 없는 선택입니다' } }),
+  });
+  await expect(sendChoice('u_123', 'helpline_109', 'm_b4')).resolves.toBeNull();
   globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null });
   await expect(sendChoice('u_123', 'dismissed', 'm_b3')).rejects.toMatchObject({ status: 500 });
 });

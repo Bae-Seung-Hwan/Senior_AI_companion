@@ -21,19 +21,19 @@ const STATUS: Record<Phase, string> = {
 /**
  * 말벗 대화 (#19·#20). 버튼 하나로 말하고, AI 답을 소리로 듣고 글자로도 봅니다.
  * 듣기·보내기·읽기 흐름은 `useTalk`, 소리는 기기 STT·TTS (`src/voice/`).
- * 사기·응급 경고 중에는 맨 위가 경고 화면(#27)으로 바뀌고, 지난 대화는 숨겨 버튼에만 눈이 가게 함
+ * 사기·응급 경고 중에는 맨 위가 경고 화면(#27)으로 바뀜. 경고 중에 다른 말을 해도 경고 말은 그대로 두고,
+ * 그 대답은 아래 대화에 보임
  */
 export default function SeniorTalk() {
   const t = useTalk(Api.demoSeniorId);
   const listening = t.phase === 'listening';
-  const lastAi = [...t.turns].reverse().find((turn) => turn.who === 'ai')?.text ?? null;
 
   return (
     <Screen>
       {t.warning && (
         <DangerWarning
           warning={t.warning}
-          said={lastAi}
+          said={t.warningSaid}
           disabled={t.phase === 'thinking' || listening}
           onChoose={(c) => void t.choose(c)}
         />
@@ -80,17 +80,15 @@ export default function SeniorTalk() {
         />
       )}
 
-      {/* 대화 내용. 최근 말이 위로 (버튼 바로 아래에서 방금 답을 읽을 수 있게). 경고 중에는 숨김 */}
-      {!t.warning && (
-        <View style={{ gap: Spacing.medium, marginTop: Spacing.small }}>
-          {[...t.turns].reverse().map((turn) => (
-            <Card key={turn.id}>
-              <Txt variant="secondary">{turn.who === 'senior' ? '나' : 'AI 말벗'}</Txt>
-              <Txt variant="large">{turn.text}</Txt>
-            </Card>
-          ))}
-        </View>
-      )}
+      {/* 대화 내용. 최근 말이 위로 (버튼 바로 아래에서 방금 답을 읽을 수 있게) */}
+      <View style={{ gap: Spacing.medium, marginTop: Spacing.small }}>
+        {[...t.turns].reverse().map((turn) => (
+          <Card key={turn.id}>
+            <Txt variant="secondary">{turn.who === 'senior' ? '나' : 'AI 말벗'}</Txt>
+            <Txt variant="large">{turn.text}</Txt>
+          </Card>
+        ))}
+      </View>
     </Screen>
   );
 }

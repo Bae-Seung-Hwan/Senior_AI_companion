@@ -47,6 +47,8 @@ export const CHOICE_CALL: Partial<Record<SafetyChoice, CallAction>> = {
 
 /** 버튼 선택을 A에 못 보냄 (전화를 거는 버튼은 전화 앱을 먼저 엶) */
 export const CHOICE_FAILED = '지금은 전해 드리지 못했어요. 버튼을 다시 눌러 주세요.';
+/** A가 버튼 선택을 받지 않음 (4xx). 다시 눌러도 같아서 말로 대답해 달라고 */
+export const CHOICE_REJECTED = '버튼으로는 전해 드리지 못했어요. 말로 대답해 주세요.';
 
 /** 전화 버튼 글자 */
 export const CALL_LABEL: Record<CallAction, string> = {

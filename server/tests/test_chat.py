@@ -22,6 +22,7 @@ from companion.clock import KST
 from companion.conversation import TurnRouter
 from companion.reports.models import DayLog
 from companion.safety.b_client import UNAVAILABLE, AlertResult
+from companion.safety.flow import CHOSEN, NO_WARNING, NOT_OFFERED
 from companion.service import CHAT, REMEMBER_REPLIES, CompanionSession
 from companion.users import UserApi, UserProfile
 from fastapi.testclient import TestClient
@@ -456,7 +457,8 @@ class WarningScreenTest(unittest.TestCase):
         s, _ = emergency_session(api)
         warned = s.handle(FALL, "m_1")
         self.assertEqual(warned.warning["type"], "emergency")
-        chose = s.choose("call_119_requested", "m_b1")
+        result, chose = s.choose("call_119_requested", "m_b1")
+        self.assertEqual(result, CHOSEN)
         self.assertEqual((chose.handled_by, chose.action, chose.warning), ("safety", "call_119", None))
         self.assertTrue(chose.text)
         self.assertEqual(api.responded[0][1]["user_response"], "call_119_requested")  # 말로 고른 것과 같이 4-2
@@ -472,12 +474,52 @@ class WarningScreenTest(unittest.TestCase):
         self.assertEqual(s.choose("dismissed", "m_b1"), first)
         self.assertEqual(len(api.responded), 1)
 
+    def test_지금_경고에_없는_버튼은_B에_보내지_않음(self):
+        api = FakeAlertApi()
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        self.assertEqual(s.choose("guardian_check_requested", "m_b1"), (NOT_OFFERED, None))  # 사기 경고의 버튼
+        self.assertEqual(s.choose("helpline_109", "m_b2"), (NOT_OFFERED, None))  # 죽고 싶다는 말의 버튼
+        self.assertEqual(api.responded, [])
+        self.assertIsNotNone(s.router.safety.awaiting)  # 경고는 그대로 기다림
+        self.assertEqual(s.choose("dismissed", "m_b1")[0], CHOSEN)  # 거절한 message_id는 기억하지 않음
+
+    def test_대화_마무리와_버튼이_겹쳐도_한쪽만_보냄(self):
+        # 리뷰: 버튼이 경고를 확인한 뒤 대화 마무리(expire)가 먼저 무응답을 보내면 선택이 사라지고 빈 답이 감
+        api = FakeAlertApi()
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        safety = s.router.safety
+        expired = threading.Event()
+        respond = safety.respond
+
+        def slow_respond(choice):
+            t = threading.Thread(target=lambda: (safety.expire(), expired.set()), daemon=True)
+            t.start()  # 버튼이 대답을 보내는 중에 마무리가 끼어듦
+            self.assertFalse(expired.wait(0.2))  # 버튼이 끝날 때까지 기다림
+            return respond(choice)
+
+        safety.respond = slow_respond
+        result, reply = s.choose("call_119_requested", "m_b1")
+        safety.respond = respond
+        self.assertTrue(expired.wait(2))
+        self.assertEqual((result, reply.action), (CHOSEN, "call_119"))
+        self.assertEqual([body["user_response"] for _, body in api.responded], ["call_119_requested"])
+
+    def test_마무리가_먼저면_버튼은_경고_없음(self):
+        api = FakeAlertApi()
+        s, _ = emergency_session(api)
+        s.handle(FALL, "m_1")
+        s.router.safety.expire()
+        self.assertEqual(s.choose("dismissed", "m_b1"), (NO_WARNING, None))
+        self.assertEqual([body["user_response"] for _, body in api.responded], ["no_response"])
+
     def test_기다리는_경고가_없으면_None(self):
         s, _ = emergency_session(FakeAlertApi())
-        self.assertIsNone(s.choose("dismissed", "m_b0"))  # 대화 전
+        self.assertEqual(s.choose("dismissed", "m_b0"), (NO_WARNING, None))  # 대화 전
         s.handle(FALL, "m_1")
         s.handle("119 불러 줘", "m_2")  # 말로 이미 고름
-        self.assertIsNone(s.choose("call_119_requested", "m_b1"))
+        self.assertEqual(s.choose("call_119_requested", "m_b1"), (NO_WARNING, None))
 
     def test_말로_고르면_경고가_사라짐(self):
         s, _ = emergency_session(FakeAlertApi())
@@ -675,6 +717,13 @@ class ApiServerChoiceTest(unittest.TestCase):
         r = self.client.post("/conversation/safety-choice",
                              json={"user_id": "u_123", "choice": "dismissed", "message_id": "m_b2"})
         self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "NO_WARNING"))
+
+    def test_지금_경고에_없는_선택은_409(self):
+        self.client.post("/conversation/turns", json={"user_id": "u_123", "text": FALL, "message_id": "m_1"})
+        r = self.client.post("/conversation/safety-choice",
+                             json={"user_id": "u_123", "choice": "guardian_check_requested", "message_id": "m_b1"})
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (409, "CHOICE_NOT_OFFERED"))
+        self.assertEqual(self.api.responded, [])
 
     def test_잘못된_선택(self):
         for body in ({"user_id": "u_123", "choice": "no_response", "message_id": "m_1"},  # 버튼이 아님

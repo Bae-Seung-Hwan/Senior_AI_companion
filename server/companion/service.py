@@ -29,6 +29,7 @@ from .chat.engine import ChatEngine, missed
 from .chat.store import AI, SENIOR, ConversationLog
 from .clock import KST
 from .conversation import TurnRouter
+from .safety.flow import CHOSEN
 from .users import UserApi, UserProfile
 
 log = logging.getLogger(__name__)
@@ -80,18 +81,20 @@ class CompanionSession:
                     self.answered.popitem(last=False)
             return reply
 
-    def choose(self, choice: str, message_id: str) -> Reply | None:
-        """경고 화면(#27)의 버튼. 기다리는 경고가 없으면 None (앱은 경고 화면을 닫음).
+    def choose(self, choice: str, message_id: str) -> tuple[str, Reply | None]:
+        """경고 화면(#27)의 버튼. (결과, 답). 결과는 safety.flow의 CHOSEN / NO_WARNING / NOT_OFFERED.
+
+        CHOSEN이 아니면 답이 없고 기억하지도 않는다 (아무것도 하지 않았으므로).
 
         말 한 마디와 같은 message_id 규칙: 같은 값으로 다시 오면 처리하지 않고 같은 답 (선택을 두 번 보내지 않게).
         대화 기록에는 어르신이 버튼으로 고른 것을 말처럼 남긴다 (하루 요약이 흐름을 알 수 있게)
         """
         with self.lock:
             if message_id in self.answered:
-                return self.answered[message_id]
-            turn = self.router.choose(choice)
+                return CHOSEN, self.answered[message_id]
+            result, turn = self.router.choose(choice)
             if turn is None:
-                return None
+                return result, None
             reply = Reply(turn.reply or "", turn.handled_by, turn.conversation_id, turn.action, turn.warning)
             conv = self.router.conversation
             try:
@@ -107,7 +110,7 @@ class CompanionSession:
             self.answered[message_id] = reply
             if len(self.answered) > REMEMBER_REPLIES:
                 self.answered.popitem(last=False)
-            return reply
+            return CHOSEN, reply
 
     def _handle(self, text: str, message_id: str | None) -> Reply:
         message_id = message_id or self.new_message_id()

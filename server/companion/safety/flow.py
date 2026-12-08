@@ -59,6 +59,11 @@ SELF_HARM_CHOICES = (GUARDIAN_CALL, HELPLINE_109, DISMISSED)
 # 화면 버튼으로 고를 수 있는 것 (api_server.py가 이 밖의 값은 400)
 BUTTON_CHOICES = frozenset((*FRAUD_CHOICES, *EMERGENCY_CHOICES, *SELF_HARM_CHOICES))
 
+# choose()의 결과
+CHOSEN = "chosen"
+NO_WARNING = "no_warning"      # 기다리는 경고가 없음 (이미 말로 고름, 대화가 끝나 무응답으로 마무리됨)
+NOT_OFFERED = "not_offered"    # 지금 경고에 없는 버튼 (사기 경고에 119 등. 앱 화면이 지난 경고일 때)
+
 _CALL = ("전화해 줘", "전화해줘", "전화 걸어", "전화 좀 걸어", "연결해", "전화 좀 해 줘", "전화 좀 해줘")
 _DISMISS = ("괜찮아", "괜찮습니다", "사기 아니", "사기가 아니", "진짜 아들", "진짜 딸", "진짜 손주", "진짜야",
             "내가 알아서", "필요 없", "필요없", "아니야", "아니에요", "아냐")
@@ -188,6 +193,9 @@ class SafetyConversation:
         self.action: str | None = None
         # 대화 기록에 남길 감지 기록 (#25 완료 조건). 발화 원문은 넣지 않는다
         self.events: list[dict] = []
+        # 기다리는 경고를 꺼내 대답을 정하는 일(respond·expire·choose)을 한 번에 하나씩.
+        # 화면 버튼(요청 스레드)과 대화 마무리의 무응답(뒤 스레드)이 같은 알림을 함께 꺼내지 않게
+        self._answer_lock = threading.RLock()
 
     # --- 어르신의 말 ---
 
@@ -313,7 +321,8 @@ class SafetyConversation:
         """지금 기다리는 알림에 어르신의 선택을 기록한다 (명세 4-2). 화면 버튼(#27)도 이것을 부른다."""
         if choice not in CHOICES:
             raise ValueError(choice)
-        alert, self.awaiting = self.awaiting, None
+        with self._answer_lock:
+            alert, self.awaiting = self.awaiting, None
         if alert is None:
             return None
         alert.event["user_response"] = choice
@@ -352,7 +361,23 @@ class SafetyConversation:
         응급 + no_response면 B가 severity를 high로 올린다 (명세 4 severity 규칙).
         """
         if self.awaiting is not None:
-            self.respond(NO_RESPONSE)
+            with self._answer_lock:
+                if self.awaiting is not None:
+                    self.respond(NO_RESPONSE)
+
+    def choose(self, choice: str) -> tuple[str, str | None]:
+        """경고 화면(#27) 버튼. (결과, 들려 드릴 말). 결과는 CHOSEN / NO_WARNING / NOT_OFFERED.
+
+        확인과 대답을 잠금 안에서 함께 한다: 그사이 대화 마무리(expire)가 무응답으로 먼저 보내지 않게.
+        지금 경고가 보여 준 버튼만 받는다 (지난 화면이 보낸 사기 경고의 119 같은 값을 B에 보내지 않게)
+        """
+        with self._answer_lock:
+            warning = self.warning()
+            if warning is None:
+                return NO_WARNING, None
+            if choice not in warning["choices"]:
+                return NOT_OFFERED, None
+            return CHOSEN, self.respond(choice)
 
     # --- B 호출 ---
 

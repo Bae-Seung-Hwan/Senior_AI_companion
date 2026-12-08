@@ -30,6 +30,8 @@ export type TurnReply = {
 };
 
 const ACTIONS: readonly string[] = ['call_119', 'call_guardian', 'call_109'];
+/** safety-choice 409: 앱의 경고 화면이 A의 지금 경고와 다름 → 화면을 닫음 */
+const WARNING_GONE: readonly string[] = ['NO_WARNING', 'CHOICE_NOT_OFFERED'];
 const CHOICES: readonly string[] = [
   'guardian_check_requested',
   'guardian_call_requested',
@@ -85,7 +87,8 @@ export async function sendTurn(userId: string, text: string, messageId: string):
 
 /**
  * 경고 화면 버튼 (`POST /conversation/safety-choice`). 말로 고른 것과 같이 A가 B에 4-2를 보냄.
- * 기다리는 경고가 없으면(이미 말로 고르셨거나 대화가 끝남, 409 NO_WARNING) null. 그 밖의 실패는 ApiError.
+ * 기다리는 경고가 없거나(이미 말로 고르셨거나 대화가 끝남, 409 NO_WARNING) 지금 경고에 없는 버튼이면
+ * (화면이 지난 경고, 409 CHOICE_NOT_OFFERED) null. 그 밖의 실패는 ApiError.
  * 응답을 못 받아 다시 누르면 같은 messageId로 보냄 (A가 두 번 보내지 않고, 앞서 정한 action을 돌려줌)
  */
 export async function sendChoice(userId: string, choice: SafetyChoice, messageId: string): Promise<TurnReply | null> {
@@ -98,7 +101,7 @@ export async function sendChoice(userId: string, choice: SafetyChoice, messageId
     );
     return toReply(data);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 409 && e.code === 'NO_WARNING') return null;
+    if (e instanceof ApiError && e.status === 409 && WARNING_GONE.includes(e.code)) return null;
     throw e;
   }
 }

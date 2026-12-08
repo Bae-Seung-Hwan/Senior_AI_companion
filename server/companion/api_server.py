@@ -24,6 +24,7 @@ API 문서는 --docs(또는 COMPANION_DOCS=1)로 켠 뒤 /docs 에서 본다.
     POST /conversation/safety-choice
     {"user_id": "u_123", "choice": "call_119_requested", "message_id": "m_2"}
     → 200 (turns와 같은 모양) / 409 NO_WARNING (기다리는 경고가 없음: 이미 말로 골랐거나 대화가 끝남)
+      / 409 CHOICE_NOT_OFFERED (지금 경고의 choices에 없는 값. B에 보내지 않음)
 
 - 경고 화면 버튼. 말로 고른 것과 같이 B에 4-2를 보낸다. message_id 규칙은 turns와 같다 (다시 보내도 한 번만)
 - message_id: 앱이 말 한 마디마다 새로 만드는 값 (필수, 영문·숫자·_·- 64자까지). 응답을 못 받아 같은 요청을
@@ -63,7 +64,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .safety.flow import BUTTON_CHOICES
+from .safety.flow import BUTTON_CHOICES, NOT_OFFERED
 from .service import BUrls, CompanionSession
 
 log = logging.getLogger(__name__)
@@ -154,7 +155,7 @@ class TurnRequest(BaseModel):
         return v
 
 
-class Warning(BaseModel):
+class SafetyWarning(BaseModel):
     type: str           # fraud / emergency
     choices: list[str]  # 경고 화면 버튼 (명세 4 user_response, 안전한 쪽이 앞)
 
@@ -164,7 +165,7 @@ class TurnResponse(BaseModel):
     handled_by: str
     conversation_id: str
     action: str | None
-    warning: Warning | None
+    warning: SafetyWarning | None
 
 
 class ChoiceRequest(BaseModel):
@@ -323,10 +324,13 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
 
     def _choose(req: ChoiceRequest) -> JSONResponse:
         try:
-            reply = sessions.get(req.user_id).choose(req.choice, req.message_id)
+            result, reply = sessions.get(req.user_id).choose(req.choice, req.message_id)
         except Exception as e:  # noqa: BLE001 - 맨 바깥 처리
             _log_failure("경고 선택 처리 실패", e)
             return _error(500, "INTERNAL", "선택을 처리하지 못했습니다")
+        if result == NOT_OFFERED:
+            # 앱 화면이 지난 경고일 때. B에는 아무것도 보내지 않았다
+            return _error(409, "CHOICE_NOT_OFFERED", "지금 경고에 없는 선택입니다")
         if reply is None:
             # 이미 말로 고르셨거나 대화가 끝나 마무리됨. 앱은 경고 화면을 닫는다
             return _error(409, "NO_WARNING", "대답을 기다리는 경고가 없습니다")
