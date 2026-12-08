@@ -242,13 +242,13 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         return usage.today(conn, load_user(conn, user_id), now)
 
     @app.post("/usage/conversations", dependencies=[Depends(require_server_key)])
-    def usage_record(body: Body, conn: Db):
-        status, resp = usage.record(conn, body)
+    def usage_record(body: Body, conn: Db, now: Now):
+        status, resp = usage.record(conn, body, now)
         return JSONResponse(resp, status_code=status)
 
     @app.get("/users/{user_id}", dependencies=[Depends(require_server_key)])
-    def get_user(user_id: str, conn: Db):
-        return profile.get(conn, load_user(conn, user_id))
+    def get_user(user_id: str, conn: Db, now: Now):
+        return profile.get(conn, load_user(conn, user_id), now)
 
     def guardian(conn, ref, settings) -> User:
         return alerts.require_guardian(load_user(conn, app_user_ref(ref, settings)))

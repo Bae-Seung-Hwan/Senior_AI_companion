@@ -54,6 +54,18 @@ def test_6_1_유료는_무제한(client, db):
     assert (body["limit"], body["remaining"], body["allowed"]) == (None, None, True)
 
 
+@pytest.mark.parametrize("status, ends, plan_limit", [
+    ("trial", "trial_ends_at", 10), ("active", "current_period_end", 10),
+    ("grace", "current_period_end", None),  # 스토어가 결제를 다시 해 보는 동안은 기간이 지나도 유료
+])
+def test_6_1_기간이_지난_체험_구독은_무료(client, db, status, ends, plan_limit):
+    subscribe(db, plan="basic", status=status)
+    db.execute(f"UPDATE subscriptions SET {ends} = '2026-12-03T09:59:00+09:00'")  # 지금(10시) 바로 전
+    assert today(client).json()["limit"] == plan_limit
+    db.execute(f"UPDATE subscriptions SET {ends} = '2026-12-03T10:01:00+09:00'")
+    assert today(client).json()["limit"] is None
+
+
 @pytest.mark.parametrize("status, plan_limit", [("trial", None), ("grace", None), ("canceled", 10), ("expired", 10)])
 def test_6_1_체험_유예는_유료_끝난_구독은_무료(client, db, status, plan_limit):
     subscribe(db, plan="basic", status=status)
@@ -118,6 +130,11 @@ def test_6_2_늦게_기록해도_대화한_날짜로(client):
     assert today(client).json()["used"] == 0
 
 
+def test_6_2_48시간_전부터_10분_뒤까지는_받음(client):
+    assert record(client, started_at="2026-12-01T10:00:00+09:00").json()["date"] == "2026-12-01"
+    assert record(client, started_at="2026-12-03T10:10:00+09:00").status_code == 201
+
+
 def test_6_2_다른_시간대로_보내도_사용자_시간대_날짜(client):
     # 2026-12-02T15:30Z = 12월 3일 00:30 KST
     assert record(client, started_at="2026-12-02T15:30:00+00:00").json()["date"] == "2026-12-03"
@@ -133,6 +150,8 @@ def test_6_2_다른_시간대로_보내도_사용자_시간대_날짜(client):
     {"started_at": "0001-01-01T00:00:00+09:00"},  # 사용자 시간대로 바꾸면 1년 1월 1일 전
     {"started_at": "9999-12-31T23:00:00-05:00"},  # 사용자 시간대로 바꾸면 9999년 뒤
     {"started_at": "9999-12-31T10:00:00+09:00"},  # 그날 다음 자정(resets_at)을 만들 수 없음
+    {"started_at": "2026-12-01T09:59:00+09:00"},  # 지금(12/3 10시)보다 48시간 넘게 전
+    {"started_at": "2026-12-03T10:11:00+09:00"},  # 10분 넘게 뒤
     {"user_id": ""},
 ])
 def test_6_2_형식_오류는_400(client, over):

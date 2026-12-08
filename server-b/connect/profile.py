@@ -4,7 +4,9 @@ mock(tools/mocks/user_mock.py)과 같은 모양. 꼭 필요한 필드만 (실명
 
 - area_name: users.region_code → regions.name ("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지**.
   regions.code는 늘 행정동 코드라 마지막 마디는 늘 행정동 ("세종 한솔동" → "세종")
-- plan: 살아 있는 구독(trial·active·grace)의 등급, 없으면 free
+- plan: 살아 있는 구독(trial·active·grace)의 등급, 없으면 free. trial은 trial_ends_at, active는 current_period_end가
+  지났으면 끝난 것으로 봄 (칸이 비었으면 안 끝남) (status를 expired로 바꾸는 웹훅 #60 전에도 무료로). grace는 스토어가 결제를 다시 해 보는 동안이라
+  기간이 지나도 유료
 - sharing: consent_events의 share_* 최신 값. 한 번도 정하지 않았으면 granted: false, decided_at: null
 - preferences: user_preferences (행이 없으면 schema.sql 기본값)
 - updated_at: 이 응답에 담긴 것들(설정·공유 범위·연결·보호자 탈퇴·구독)이 마지막으로 바뀐 시각.
@@ -44,15 +46,21 @@ def area_name(region_name: str | None) -> str | None:
     return " ".join(parts[:-1] if len(parts) >= 2 else parts)
 
 
-def current_plan(conn, user_id: int) -> str:
+def current_plan(conn, user_id: int, now: datetime) -> str:
     row = conn.execute(
-        "SELECT plan FROM subscriptions WHERE user_id = %s AND status = ANY(%s) ORDER BY id DESC LIMIT 1",
-        (user_id, list(LIVE_STATUSES)),
+        """
+        SELECT plan FROM subscriptions
+         WHERE user_id = %s AND status = ANY(%s)
+           AND (status <> 'trial' OR trial_ends_at IS NULL OR trial_ends_at > %s)
+           AND (status <> 'active' OR current_period_end IS NULL OR current_period_end > %s)
+         ORDER BY id DESC LIMIT 1
+        """,
+        (user_id, list(LIVE_STATUSES), now, now),
     ).fetchone()
     return row["plan"] if row else "free"
 
 
-def get(conn, user: User) -> dict:
+def get(conn, user: User, now: datetime) -> dict:
     tz = user.tz
     row = conn.execute(
         """
@@ -85,7 +93,7 @@ def get(conn, user: User) -> dict:
         "display_name": row["display_name"],
         "timezone": row["timezone"],
         "area_name": None,
-        "plan": current_plan(conn, user.id),
+        "plan": current_plan(conn, user.id, now),
         "guardians": [],
         "sharing": None,
         "preferences": {"quiet_hours": quiet_hours},

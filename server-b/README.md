@@ -133,8 +133,8 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 ## 대화 사용량 (명세 6)
 
-- 한도는 등급(명세 7 `plan`)으로 정함: `free` 하루 **10회**(임시, 명세 6 "회의에서 정할 것"), `basic`·`premium` 무제한(`limit: null`). 체험(`trial`)·유예(`grace`)는 그 등급 그대로
-- 날짜는 **사용자 시간대 자정** 경계 (`users.timezone`). 6-2는 A가 보낸 `started_at`의 날짜로 셈: B 장애 뒤 늦게 기록해도 대화한 날짜에 들어감
+- 한도는 등급(명세 7 `plan`)으로 정함: `free` 하루 **10회**(임시, 명세 6 "회의에서 정할 것"), `basic`·`premium` 무제한(`limit: null`). 체험(`trial`)·유예(`grace`)는 그 등급 그대로. 체험은 `trial_ends_at`, `active`는 `current_period_end`가 지나면 `free` (status를 바꾸는 웹훅 #60 전에도). 유예는 스토어가 결제를 다시 해 보는 동안이라 기간이 지나도 유료
+- 날짜는 **사용자 시간대 자정** 경계 (`users.timezone`). 6-2는 A가 보낸 `started_at`의 날짜로 셈: B 장애 뒤 늦게 기록해도 대화한 날짜에 들어감. 48시간 넘게 전이거나 10분 넘게 뒤면 `400`
 - 대화 하나에 `usage_conversations` 한 줄 (`request_id` PK), 횟수는 줄을 세서 냄 (따로 저장하지 않음)
 - **한도를 넘어도 기록은 받음**: `201` + `allowed: false` (`used`가 `limit`보다 클 수 있음, `remaining`은 0 아래로 내려가지 않음)
 - **같은 `request_id`**: 횟수를 늘리지 않고 `200` + 그 날짜의 **지금** 횟수 (긴급 알림과 같은 원칙). 다른 사용자로 보내면 `400`

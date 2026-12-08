@@ -572,13 +572,13 @@ curl -X POST http://127.0.0.1:8042/usage/conversations -H "Content-Type: applica
 | --- | --- |
 | 6-1 확인 | `200` + `limit`, `used`, `remaining`, `allowed`, `resets_at` |
 | 6-2 기록 | `201` + 같은 모양 (기록한 뒤의 횟수) |
-| 6-2 같은 `request_id` | `200` + 처음 결과 그대로 (**두 번 세지 않음**) |
+| 6-2 같은 `request_id` | `200` + 그 날짜의 **지금** 횟수 (**두 번 세지 않음**, B와 같음). 다른 사용자로 보내면 `400 INVALID_REQUEST` |
 | 한도를 다 씀 | `allowed: false`, `remaining: 0`. **에러가 아님** |
 | 한도를 넘겨 기록 (B 장애 뒤 늦게 기록 등) | 거절하지 않고 `201`. `used`가 `limit`보다 클 수 있음 |
 | 늦게 기록 | `started_at`을 사용자 시간대로 바꾼 날짜에 셈 (어제 대화는 어제 횟수) |
 | `basic`·`premium` | `limit: null`, `remaining: null`, 항상 `allowed: true` |
 | `user_id`가 `u_unknown` | `404 USER_NOT_FOUND` |
-| 형식 오류 (UUID 아님, 빈 `conversation_id`, 시간대 없는 `started_at` 등) | `400 INVALID_REQUEST` |
+| 형식 오류 (UUID 아님, 빈 `conversation_id`, 시간대 없는 `started_at`, 48시간 넘게 전이거나 10분 넘게 뒤인 `started_at` 등) | `400 INVALID_REQUEST` |
 
 > **mock에서 임시로 정한 것** (#67에서 확정되면 맞춰 고칩니다)
 >

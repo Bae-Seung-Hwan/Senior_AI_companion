@@ -12,24 +12,26 @@
 """
 
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 
 from .errors import invalid
 from .profile import current_plan
 from .users import User, load_user
 
 FREE_DAILY_LIMIT = 10  # 임시값 (명세 6 "회의에서 정할 것")
+MAX_AGE = timedelta(hours=48)  # A의 재전송 24시간 + 여유
+MAX_AHEAD = timedelta(minutes=10)  # 서버 사이 시계 차이
 
 
 def limit_for(plan: str) -> int | None:
     return FREE_DAILY_LIMIT if plan == "free" else None
 
 
-def _summary(conn, user: User, day) -> dict:
+def _summary(conn, user: User, day, now: datetime) -> dict:
     used = conn.execute(
         "SELECT count(*) AS n FROM usage_conversations WHERE user_id = %s AND date = %s", (user.id, day)
     ).fetchone()["n"]
-    limit = limit_for(current_plan(conn, user.id))
+    limit = limit_for(current_plan(conn, user.id, now))
     resets_at = datetime.combine(day + timedelta(days=1), time(0), tzinfo=user.tz)
     return {
         "user_id": user.ref,
@@ -43,7 +45,7 @@ def _summary(conn, user: User, day) -> dict:
 
 
 def today(conn, user: User, now: datetime) -> dict:
-    return _summary(conn, user, now.astimezone(user.tz).date())
+    return _summary(conn, user, now.astimezone(user.tz).date(), now)
 
 
 def _request_id(value) -> str:
@@ -53,7 +55,7 @@ def _request_id(value) -> str:
         raise invalid("request_id는 UUID여야 합니다") from None
 
 
-def _started_at(value) -> datetime:
+def _started_at(value, now: datetime) -> datetime:
     if not isinstance(value, str):
         raise invalid("started_at이 필요합니다 (시간대가 있는 ISO 8601)")
     try:
@@ -62,41 +64,31 @@ def _started_at(value) -> datetime:
         raise invalid("started_at은 ISO 8601 시각이어야 합니다") from None
     if at.tzinfo is None:
         raise invalid("started_at에 시간대가 필요합니다")
+    # A는 못 보낸 기록을 24시간 안에 다시 보냄 (명세 6 "B 장애 시"). 그보다 훨씬 옛날이거나 미래면 시계가 잘못된 것.
+    # 날짜 범위 끝 값(0001년, 9999년)도 여기서 걸러져서 날짜 계산이 넘치지 않음 (500이면 A가 계속 다시 보냄)
+    if not now - MAX_AGE <= at <= now + MAX_AHEAD:
+        raise invalid("started_at이 너무 옛날이거나 미래입니다 (48시간 전 ~ 10분 뒤)")
     return at
 
 
-def _local_day(at: datetime, user: User) -> date:
-    """사용자 시간대 날짜. 날짜 범위 끝이라 바꿀 수 없거나 다음 자정(resets_at)을 못 만들면 400.
-
-    500이면 A가 B 장애로 보고 같은 기록을 계속 다시 보낸다 (명세 6 "B 장애 시").
-    """
-    try:
-        day = at.astimezone(user.tz).date()
-    except OverflowError:
-        day = None
-    if day is None or day == date.max:
-        raise invalid("started_at이 날짜 범위를 벗어났습니다")
-    return day
-
-
-def _existing(conn, rid: str, user_ref) -> tuple[int, dict]:
+def _existing(conn, rid: str, user_ref, now: datetime) -> tuple[int, dict]:
     row = conn.execute("SELECT user_id, date FROM usage_conversations WHERE request_id = %s", (rid,)).fetchone()
     user = load_user(conn, user_ref)
     if row["user_id"] != user.id:
         raise invalid("다른 사용자의 기록에 쓴 request_id입니다")
-    return 200, _summary(conn, user, row["date"])
+    return 200, _summary(conn, user, row["date"], now)
 
 
-def record(conn, body: dict) -> tuple[int, dict]:
+def record(conn, body: dict, now: datetime) -> tuple[int, dict]:
     rid = _request_id(body.get("request_id"))
     if conn.execute("SELECT 1 FROM usage_conversations WHERE request_id = %s", (rid,)).fetchone():
-        return _existing(conn, rid, body.get("user_id"))
+        return _existing(conn, rid, body.get("user_id"), now)
     user = load_user(conn, body.get("user_id"))
     conv = body.get("conversation_id")
     if not isinstance(conv, str) or not conv.strip():
         raise invalid("conversation_id가 필요합니다")
-    started_at = _started_at(body.get("started_at"))
-    day = _local_day(started_at, user)
+    started_at = _started_at(body.get("started_at"), now)
+    day = started_at.astimezone(user.tz).date()  # 위 범위라 날짜가 넘치지 않음
     inserted = conn.execute(
         """
         INSERT INTO usage_conversations (request_id, user_id, conversation_id, started_at, date)
@@ -107,5 +99,5 @@ def record(conn, body: dict) -> tuple[int, dict]:
         (rid, user.id, conv.strip(), started_at, day),
     ).fetchone()
     if inserted is None:  # 같은 request_id가 동시에 들어옴
-        return _existing(conn, rid, body.get("user_id"))
-    return 201, _summary(conn, user, day)
+        return _existing(conn, rid, body.get("user_id"), now)
+    return 201, _summary(conn, user, day, now)
