@@ -88,12 +88,21 @@ def ask_time_question(draft: TodoDraft) -> str:
     return f"{topic(draft.title)} 몇 시로 알려 드릴까요?"
 
 
-def registered(draft: TodoDraft, today: dt.date, next_at: str | None) -> str:
-    """B 응답(명세 1)을 받은 뒤 확인 멘트."""
+ALERT_NOT_READY = "알림은 아직 준비 중이라 소리로 알려 드리지 못해요."
+
+
+def registered(draft: TodoDraft, today: dt.date, next_at: str | None, reminder: bool = False) -> str:
+    """B 응답(명세 1)을 받은 뒤 확인 멘트.
+
+    reminder: B가 next_at에 폰으로 실제 알림을 보내는지 (명세 1). false면 "알려 드릴게요"라고 하지 않는다
+    (폰이 안 울리면 어르신이 약을 놓칠 수 있음). 앱 T3 "다 된 뒤"(app/src/lib/todoText.ts savedSpoken)와 같은 문장.
+    """
     text = f"{describe(draft, today)}, 등록해 두었어요."
     if next_at is None:
         # 명세 1에 수정 API가 없어서 "시간이 정해지면 말씀해 주세요"라고 하면 할 일이 두 개가 됨 (#68 안건)
         return f"{text} 시간을 몰라서 알림은 따로 드리지 않을게요."
+    if not reminder:
+        return f"{text} {ALERT_NOT_READY}"
     if draft.time is None:
         # time_hint는 B가 사용자별 기본 시각으로 바꿈 → 실제로 알릴 시각을 알려 드림
         at = dt.datetime.fromisoformat(next_at)

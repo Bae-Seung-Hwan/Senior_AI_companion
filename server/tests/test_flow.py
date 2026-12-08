@@ -103,6 +103,14 @@ class FlowTest(unittest.TestCase):
         c.handle("응")
         self.assertEqual((api.bodies[0]["time"], api.bodies[0]["time_hint"]), ("10:00", None))
 
+    def test_B가_알림을_못_보내면_알려_드린다고_하지_않음(self):
+        api = FakeApi(RegisterResult(CREATED, todo={"todo_id": "t_2", "title": "혈압약",
+                                                    "next_at": "2026-11-25T08:00:00+09:00", "reminder": False}))
+        c = conversation(FakeExtractor([PILL]), api)
+        c.handle("…")
+        self.assertEqual(c.handle("네"),
+                         "매일 아침 혈압약, 등록해 두었어요. 알림은 아직 준비 중이라 소리로 알려 드리지 못해요.")
+
     def test_시각을_몰라도_시각_없이_등록(self):
         api = FakeApi(RegisterResult(CREATED, todo={"todo_id": "t_1", "title": "은행 가기",
                                                     "next_at": None, "reminder": False}))
