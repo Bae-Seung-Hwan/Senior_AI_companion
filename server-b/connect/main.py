@@ -10,13 +10,19 @@
     PATCH  /senior/todos/{todo_id}                         고치기 (T3, 앱)
     DELETE /senior/todos/{todo_id}?user_id=…               지우기 (T4, 앱)
     POST   /senior/todos/{todo_id}/completions             오늘 회차 끝냄 (T1, 앱)
+    POST   /senior/reminders/{reminder_id}/snooze          10분 뒤에 다시 알려 줘요 (T6, 앱)
+    POST   /senior/reminders/{reminder_id}/ack             알겠어요 (T6 일정, 앱)
     DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
     GET    /health                                         살아 있는지
+
+할 일 알림은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
 """
 
 import hmac
 import json
+import logging
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -26,9 +32,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from . import errors, todos
+from . import errors, reminders, todos
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
+from .notifier import LogSender, Notifier
 from .users import User, load_user, require_senior
 
 
@@ -103,9 +110,33 @@ def _has_nul(value) -> bool:
 Body = Annotated[Any, Depends(json_body)]
 
 
+def setup_logging() -> None:
+    """connect.* 로그(알림 스레드 등)를 INFO부터 찍음. uvicorn은 자기 로거만 설정해서 그대로 두면 WARNING 아래는 안 보임."""
+    logger = logging.getLogger("connect")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
-    app = FastAPI(title="시니어 AI 동반자 B 서버", version="0.1.0")
-    app.state.settings = settings or load_settings()
+    settings = settings or load_settings()
+    setup_logging()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        notifier = Notifier(settings.database_url, LogSender()) if settings.notifier == "log" else None
+        if notifier:
+            notifier.start()
+        try:
+            yield
+        finally:
+            if notifier:
+                notifier.stop()
+
+    app = FastAPI(title="시니어 AI 동반자 B 서버", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
     errors.install(app)
     app.add_middleware(
         CORSMiddleware,
@@ -119,9 +150,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.post("/todos", dependencies=[Depends(require_server_key)])
-    def create_todo(body: Body, conn: Db, now: Now):
+    def create_todo(body: Body, conn: Db, now: Now, settings: Conf):
         user = require_senior(load_user(conn, body.get("user_id")))
-        status, resp = todos.create(conn, user, body, now)
+        status, resp = todos.create(conn, user, body, now, delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
     def senior(conn, ref, settings) -> User:
@@ -136,18 +167,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/senior/todos")
     def add_todo(body: Body, conn: Db, now: Now, settings: Conf):
         # 검사·중복·request_id는 명세 1과 같고, 근거 발화·대화 출처만 없음 (source_type "manual")
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
-        status, resp = todos.create(conn, user, body, now, source_type="manual")
+        user = senior(conn, body.get("user_id"), settings)
+        status, resp = todos.create(conn, user, body, now, source_type="manual", delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
     @app.get("/senior/todos/{todo_id}")
     def todo_detail(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
-        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now)
+        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now, settings.delivers)
 
     @app.patch("/senior/todos/{todo_id}")
     def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        user = senior(conn, body.get("user_id") if isinstance(body, dict) else None, settings)
-        return todos.update(conn, user, todo_id, body, now)
+        user = senior(conn, body.get("user_id"), settings)
+        return todos.update(conn, user, todo_id, body, now, settings.delivers)
 
     @app.delete("/senior/todos/{todo_id}")
     def delete_todo(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
@@ -165,6 +196,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = senior(conn, user_id, settings)
         status, resp = todos.uncomplete(conn, user, todo_id, occurrence_date, now)
         return JSONResponse(resp, status_code=status)
+
+    @app.post("/senior/reminders/{reminder_id}/snooze")
+    def snooze_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), settings)
+        return reminders.snooze(conn, user, reminder_id, now)
+
+    @app.post("/senior/reminders/{reminder_id}/ack")
+    def ack_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), settings)
+        return reminders.acknowledge(conn, user, reminder_id, now)
 
     return app
 

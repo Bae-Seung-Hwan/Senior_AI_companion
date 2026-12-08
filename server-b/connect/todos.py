@@ -10,13 +10,14 @@ from datetime import date, datetime, time, timedelta
 
 from psycopg import errors as pg_errors
 
+from . import reminders
 from .errors import ApiError, bad, invalid
 from .ids import from_ref, to_ref
+from .occurrences import WEEKDAYS, clock_of, occurs_on
 from .users import User
 
 KINDS = {"appointment", "medication", "task"}
 TIME_HINTS = {"morning", "noon", "evening", "bedtime"}
-WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 # 앱에서 끝내는 것만 받음. voice(말로 끝내기)는 명세 1에 완료 API가 생기면 (#77 정할 것 2)
 COMPLETION_SOURCES = {"tap", "reminder_button"}
 
@@ -155,24 +156,6 @@ def validate_new(body, user: User, now: datetime, *, manual: bool = False) -> di
 # ─── 회차 계산 ───────────────────────────────────
 
 
-def clock_of(todo: dict, user: User) -> time | None:
-    """그 할 일의 시각. time_hint는 그 사용자의 기본 시각. 시각 미정이면 None."""
-    if todo["time"] is not None:
-        return todo["time"]
-    if todo["time_hint"] is not None:
-        return user.hint_times[todo["time_hint"]]
-    return None
-
-
-def occurs_on(todo: dict, the_date: date) -> bool:
-    """그날 회차가 있는지. 한 번짜리는 그날만, 반복은 시작일부터 (매주는 그 요일만)."""
-    if todo["repeat_freq"] is None:
-        return the_date == todo["date"]
-    if the_date < todo["date"] or (todo["repeat_until"] is not None and the_date > todo["repeat_until"]):
-        return False
-    return todo["repeat_freq"] == "daily" or WEEKDAYS[the_date.weekday()] in (todo["repeat_weekdays"] or [])
-
-
 def next_at(todo: dict, user: User, now: datetime) -> datetime | None:
     """다음 알림 시각 (명세 1 응답). 시각을 모르면 None."""
     clock = clock_of(todo, user)
@@ -197,14 +180,31 @@ def iso(at: datetime | None, user: User) -> str | None:
 # ─── 명세 1: 등록 ────────────────────────────────
 
 
-def _created_response(todo: dict, user: User) -> dict:
+def _reminder_set(conn, todo: dict, at: datetime | None, user: User) -> bool:
+    """응답의 `reminder`: 다음 알림(`next_at`)이 실제로 예약됐는지.
+
+    오늘·내일 회차면 그 회차의 정한 시각(due) 줄이 있는지 봄 (보냈거나 취소된 줄도 셈: 재요청에도 처음 결과 그대로).
+    모레 이후 회차는 줄을 아직 만들지 않고 보내는 스레드가 날마다 채우므로 true. 시각을 모르면 false.
+    """
+    if at is None:
+        return False
+    created_day = todo["created_at"].astimezone(user.tz).date()
+    if at.astimezone(user.tz).date() >= created_day + timedelta(days=reminders.HORIZON_DAYS):
+        return True
+    return conn.execute(
+        "SELECT 1 FROM reminders WHERE todo_id = %s AND occurrence_date = %s AND kind = 'due' LIMIT 1",
+        (todo["id"], at.astimezone(user.tz).date()),
+    ).fetchone() is not None
+
+
+def _created_response(conn, todo: dict, user: User, delivers: bool) -> dict:
     # 재요청에도 "처음 결과 그대로"가 되게 만든 시각을 기준으로 다음 알림을 셈.
     # 단 time_hint의 시각(아침 08:00 등)은 지금 설정을 씀: 그 사이 어르신이 아침 시각을 바꿨으면
     # 재요청의 next_at도 바뀐 시각 (알림도 바뀐 시각에 울리므로 그게 맞음, README에 적음)
     at = next_at(todo, user, todo["created_at"])
-    # reminder: 아직 알림 줄(reminders)을 만들지 않아서 항상 false. #47에서 알림 줄을 만들면 실제 값
-    # (A가 "알림 맞춰 드렸어요"라고 잘못 말하지 않게)
-    return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user), "reminder": False}
+    return {"todo_id": to_ref("t", todo["id"]), "title": todo["title"], "next_at": iso(at, user),
+            # 폰에 실제로 보내는 발송기가 없으면 false: A가 "알려 드릴게요"라고 하지 않게 (#90 A 재리뷰)
+            "reminder": delivers and _reminder_set(conn, todo, at, user)}
 
 
 def _by_request_id(conn, request_id: str) -> dict | None:
@@ -213,11 +213,11 @@ def _by_request_id(conn, request_id: str) -> dict | None:
     return conn.execute(f"SELECT {_TODO_COLUMNS} FROM todos WHERE request_id = %s", (request_id,)).fetchone()
 
 
-def _same_request(existing: dict, user: User) -> tuple[int, dict]:
+def _same_request(conn, existing: dict, user: User, delivers: bool) -> tuple[int, dict]:
     if existing["user_id"] != user.id:
         # 다른 사람에게 쓴 request_id면 그 사람의 할 일을 돌려주지 않음
         raise invalid("request_id가 이미 다른 요청에 쓰였습니다")
-    return 200, _created_response(existing, user)
+    return 200, _created_response(conn, existing, user, delivers)
 
 
 def _dup_id(conn, user: User, v: dict) -> int | None:
@@ -238,12 +238,13 @@ def _duplicate(dup_id: int) -> ApiError:
     return ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다", existing_todo_id=to_ref("t", dup_id))
 
 
-def create(conn, user: User, body, now: datetime, source_type: str = "voice") -> tuple[int, dict]:
+def create(conn, user: User, body, now: datetime, source_type: str = "voice", *,
+           delivers: bool = False) -> tuple[int, dict]:
     """(HTTP 상태, 응답). 같은 request_id면 (200, 처음 결과), 같은 할 일이 있으면 409 DUPLICATE_TODO."""
     rid = require_uuid(body.get("request_id") if isinstance(body, dict) else None)
     existing = _by_request_id(conn, rid)
     if existing:
-        return _same_request(existing, user)
+        return _same_request(conn, existing, user, delivers)
 
     v = validate_new(body, user, now, manual=source_type == "manual")
     # 같은 할 일과 부딪쳤는데 그 사이 원래 할 일이 지워졌으면(그래서 찾지 못하면) 한 번 더 넣어 봄.
@@ -263,11 +264,14 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
                     """,
                     {**v, "user_id": user.id, "source_type": source_type, "request_id": rid, "now": now},
                 ).fetchone()
+                # 오늘·내일 회차의 정한 시각 알림 (#47). 할 일과 같이 커밋해서, 같은 request_id 재요청이 할 일만 보고
+                # 알림 줄은 못 본 채 reminder: false를 돌려주는 일이 없게
+                reminders.plan(conn, row, user, now)
             break
         except pg_errors.UniqueViolation as e:
             constraint = e.diag.constraint_name
             if constraint == "todos_request_id_key":  # 같은 request_id가 동시에 두 번 온 경우
-                return _same_request(_by_request_id(conn, rid), user)
+                return _same_request(conn, _by_request_id(conn, rid), user, delivers)
             if constraint != "todos_no_dup":
                 raise
             dup = _dup_id(conn, user, v)
@@ -275,8 +279,7 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice") ->
                 raise _duplicate(dup) from None
             if attempt == 2:
                 raise
-    # TODO(#47): 알림 줄(reminders) 예약은 알림 작업을 만들 때
-    return 201, _created_response(row, user)
+    return 201, _created_response(conn, row, user, delivers)
 
 
 # ─── 어르신 앱: 회차 목록·끝냄·되돌리기 ─────────────
@@ -373,10 +376,7 @@ def complete(conn, user: User, todo_ref: str, body, now: datetime) -> tuple[int,
         ).fetchone()
         status = 201 if row["inserted"] else 200  # xmax = 0: 이 문장이 새로 넣은 줄
         # 끝낸 회차의 안 보낸 알림(미리·정각·다시)은 모두 취소 (#77 "B 서버에 필요한 것")
-        conn.execute(
-            "UPDATE reminders SET status = 'canceled' WHERE todo_id = %s AND occurrence_date = %s AND status = 'scheduled'",
-            (todo["id"], the_date),
-        )
+        reminders.cancel_unsent(conn, todo["id"], the_date)
     return status, {
         "todo_id": to_ref("t", todo["id"]),
         "occurrence_date": the_date.isoformat(),
@@ -387,21 +387,21 @@ def complete(conn, user: User, todo_ref: str, body, now: datetime) -> tuple[int,
 
 
 def uncomplete(conn, user: User, todo_ref: str, occurrence_date, now: datetime) -> tuple[int, dict]:
-    """끝냄 되돌리기 (T2, 오늘 회차만). 기록이 없어도 200 (여러 번 눌러도 같음). 취소한 알림은 되살리지 않음."""
+    """끝냄 되돌리기 (T2, 오늘 회차만). 기록이 없어도 200 (여러 번 눌러도 같음).
+
+    끝낼 때 취소한 정한 시각 알림은 아직 그 시각 전이면 다시 예약 (잘못 눌러 저녁 약 알림을 잃지 않게).
+    이미 울린 회차와 다시 알림(repeat)은 되살리지 않음.
+    """
     todo = _todo_for(conn, user, todo_ref)
     the_date = _today_occurrence(todo, occurrence_date, user, now)
     with conn.transaction():
         conn.execute("DELETE FROM todo_completions WHERE todo_id = %s AND occurrence_date = %s", (todo["id"], the_date))
+        reminders.plan(conn, todo, user, now)
     return 200, {"todo_id": to_ref("t", todo["id"]), "occurrence_date": the_date.isoformat(),
                  "completed": False, "completed_at": None}
 
 
 # ─── 어르신 앱: 상세·고치기·지우기 (T2~T4) ────────────
-
-
-def _cancel_unsent_reminders(conn, todo_id: int) -> None:
-    """안 보낸 알림(미리·정각·다시)을 모두 취소. TODO(#47): 고치기면 새 규칙으로 다시 예약."""
-    conn.execute("UPDATE reminders SET status = 'canceled' WHERE todo_id = %s AND status = 'scheduled'", (todo_id,))
 
 
 def _upcoming_at(todo: dict, user: User, now: datetime, done: set[date]) -> datetime | None:
@@ -418,14 +418,16 @@ def _upcoming_at(todo: dict, user: User, now: datetime, done: set[date]) -> date
     return None
 
 
-def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
+def detail(conn, user: User, todo_ref: str, now: datetime, delivers: bool = False) -> dict:
     """할 일 상세 (T2). 칸 이름은 명세 1·회차 목록과 같게.
 
     - clock: 그 할 일의 시각 (time_hint는 그 사람의 기본 시각으로 바꾼 값). null이면 시각 미정 → 알림 없음
-    - next_at: 다음에 알릴 시각 (끝낸 회차·지난 시각은 건너뜀). TODO(#47): reminders 줄이 생기면 그 줄로
+    - next_at: 다음에 알릴 시각 (끝낸 회차·지난 시각은 건너뜀). reminders 줄은 오늘·내일 것만 있어서 회차로 셈
     - today: 오늘 회차가 있으면 끝냈는지 (되돌리기 버튼)
     - week: 반복 할 일만. 이번 주 월~일 날마다 회차가 있는지(occurs)와 끝냈는지 (✔ · 빈칸은 앱이 그림)
     - spoken: 말로 등록한 것만. 근거 발화와 등록한 날 (본인에게만, 로그에 남기지 않음)
+    - reminder: next_at에 폰으로 실제 알림이 가는지. 폰에 보내는 발송기가 없으면(`log`·`off`) 늘 false.
+      앱이 "소리로 알려 드려요"라고 해도 되는지를 이걸로 정함 (#96 A 리뷰, 등록 응답의 reminder와 같은 뜻)
     """
     todo = _todo_for(conn, user, todo_ref, _DETAIL_COLUMNS)
     today = now.astimezone(user.tz).date()
@@ -460,6 +462,7 @@ def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
         spoken = {"original_text": todo["original_text"],
                   "said_on": todo["created_at"].astimezone(user.tz).date().isoformat()}
 
+    next_at = _upcoming_at(todo, user, now, set(done))
     return {
         "todo_id": to_ref("t", todo["id"]),
         "kind": todo["kind"],
@@ -470,14 +473,15 @@ def detail(conn, user: User, todo_ref: str, now: datetime) -> dict:
         "repeat": {"freq": todo["repeat_freq"], "weekdays": todo["repeat_weekdays"]} if todo["repeat_freq"] else None,
         "source_type": todo["source_type"],
         "clock": clock.strftime("%H:%M") if clock else None,
-        "next_at": iso(_upcoming_at(todo, user, now, set(done)), user),
+        "next_at": iso(next_at, user),
+        "reminder": delivers and next_at is not None,
         "today": today_block,
         "week": week,
         "spoken": spoken,
     }
 
 
-def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
+def update(conn, user: User, todo_ref: str, body, now: datetime, delivers: bool = False) -> dict:
     """고치기 (T3). 보낸 칸만 바꾸고 상세(T2)와 같은 모양을 돌려줌.
 
     - time·time_hint는 한 묶음: 둘 중 하나라도 보내면 둘 다 그 값으로 (안 보낸 쪽은 null). 둘 다 null이면 시각 미정
@@ -485,7 +489,7 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
       반복을 안 바꾸고 시각만 고치면 시작일은 그대로 (지난 회차·완료 기록을 그대로 두려고).
       한 번짜리를 반복으로 바꾸면 날짜를 안 바꿔도 오늘 이후부터
     - "바뀜"은 보낸 칸이 아니라 저장된 값과 다른지로 봄
-    - 날짜·시각·반복이 바뀌면 한 번짜리는 지난 시각이 아니어야 하고(INVALID_DATE), 안 보낸 알림은 모두 취소
+    - 날짜·시각·반복이 바뀌면 한 번짜리는 지난 시각이 아니어야 하고(INVALID_DATE), 안 보낸 알림은 모두 취소한 뒤 다시 예약
     - 반복 종료일(repeat_until)은 반복을 끌 때만 지움 (PATCH로는 다시 넣을 수 없어서 시각·요일만 고칠 때는 그대로)
     - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준)
     - 이미 끝난 반복(repeat_until < 오늘)의 일정을 바꾸면 409 REPEAT_ENDED. 제목·종류는 고칠 수 있음
@@ -557,8 +561,10 @@ def update(conn, user: User, todo_ref: str, body, now: datetime) -> dict:
                 if attempt == 2:
                     raise
         if rescheduled:
-            _cancel_unsent_reminders(conn, old["id"])
-    return detail(conn, user, todo_ref, now)
+            # 안 보낸 알림은 모두 취소하고 새 날짜·시각으로 다시 예약 (그 회차가 이미 울렸으면 그날은 다시 안 울림)
+            reminders.cancel_unsent(conn, old["id"])
+            reminders.plan(conn, _todo_for(conn, user, todo_ref), user, now)
+    return detail(conn, user, todo_ref, now, delivers)
 
 
 def delete(conn, user: User, todo_ref: str, now: datetime) -> dict:
@@ -578,5 +584,5 @@ def delete(conn, user: User, todo_ref: str, now: datetime) -> dict:
             raise ApiError(404, "TODO_NOT_FOUND", "할 일을 찾을 수 없습니다")
         if row["deleted_at"] is None:
             conn.execute("UPDATE todos SET deleted_at = %s, updated_at = %s WHERE id = %s", (now, now, row["id"]))
-            _cancel_unsent_reminders(conn, row["id"])
+            reminders.cancel_unsent(conn, row["id"])
     return {"todo_id": to_ref("t", row["id"]), "deleted": True}

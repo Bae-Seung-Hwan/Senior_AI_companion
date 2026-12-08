@@ -67,6 +67,14 @@ def reminder_statuses(db, todo_id):
     return [r[0] for r in rows]
 
 
+def reminder_rows(db, todo_id):
+    """(예정 시각 HH:MM, 종류, 상태). 시각은 서울 시각으로."""
+    rows = db.execute(
+        "SELECT to_char(scheduled_at AT TIME ZONE 'Asia/Seoul', 'MM-DD HH24:MI'), kind, status FROM reminders"
+        " WHERE todo_id = %s ORDER BY id", (num(todo_id),)).fetchall()
+    return [tuple(r) for r in rows]
+
+
 def other_senior(db):
     db.execute("INSERT INTO users (id, role, name, timezone) OVERRIDING SYSTEM VALUE VALUES "
                "(124, 'senior', '이순자', 'Asia/Seoul')")
@@ -81,6 +89,7 @@ def test_말로_등록한_한_번짜리_상세(client):
         "todo_id": tid, "kind": "appointment", "title": "치과 예약", "date": "2026-12-04",
         "time": "15:30", "time_hint": None, "repeat": None, "source_type": "voice",
         "clock": "15:30", "next_at": "2026-12-04T15:30:00+09:00",
+        "reminder": False,  # 폰에 보내는 발송기가 아직 없음
         "today": None,  # 내일 일이라 오늘 회차 없음
         "week": None,  # 반복만
         "spoken": {"original_text": "내일 오후 세 시 반에 치과 예약 있어요", "said_on": "2026-12-03"},
@@ -147,7 +156,7 @@ def test_상세_없는_할_일(client, db):
 def test_손으로_추가(client, db):
     res = manual(client, kind="appointment", title=" 은행 ", time="10:30")
     assert ok(res, 201) == {"todo_id": res.json()["todo_id"], "title": "은행",
-                            "next_at": "2026-12-05T10:30:00+09:00", "reminder": False}  # 알림 줄은 #47에서
+                            "next_at": "2026-12-05T10:30:00+09:00", "reminder": False}  # 폰에 보내는 발송기가 아직 없음
     row = db.execute("SELECT source_type, original_text, conversation_id FROM todos").fetchone()
     assert row == ("manual", None, None)
     assert [t["title"] for t in ok(client.get("/senior/todos", params={"user_id": "u_123",
@@ -190,19 +199,18 @@ def test_손으로_추가_검사는_명세_1과_같음(client):
 
 
 def test_시각_고치기_뒤_안_보낸_알림_취소(client, db):
-    tid = voice(client)
-    add_reminder(db, tid, "2026-12-04", "2026-12-04T15:30:00+09:00")
-    add_reminder(db, tid, "2026-12-04", "2026-12-04T05:00:00+09:00", status="sent")
+    tid = voice(client)  # 내일 15:30 정한 시각 줄이 생김
+    add_reminder(db, tid, "2026-12-03", "2026-12-03T09:00:00+09:00", status="sent")
     d = ok(patch(client, tid, time="16:00"))
     assert (d["time"], d["clock"], d["next_at"]) == ("16:00", "16:00", "2026-12-04T16:00:00+09:00")
     assert d["spoken"]["original_text"] == "내일 오후 세 시 반에 치과 예약 있어요"  # 말한 것은 그대로
-    assert reminder_statuses(db, tid) == ["canceled", "sent"]  # 보낸 줄은 그대로
+    assert reminder_rows(db, tid) == [("12-04 15:30", "due", "canceled"), ("12-03 09:00", "due", "sent"),  # 보낸 줄은 그대로
+                                      ("12-04 16:00", "due", "scheduled")]  # 새 시각으로 다시 예약
     assert db.execute("SELECT updated_at = '2026-12-03T10:00:00+09:00' FROM todos").fetchone()[0]
 
 
 def test_제목만_고치면_알림은_그대로이고_지난_시각이어도_됨(client, db, clock):
-    tid = voice(client, date="2026-12-03", time="11:00")
-    add_reminder(db, tid, "2026-12-03", "2026-12-03T11:00:00+09:00")
+    tid = voice(client, date="2026-12-03", time="11:00")  # 오늘 11:00 줄이 생김
     clock.set(2026, 12, 3, 12, 0)
     d = ok(patch(client, tid, title="치과 (임플란트)", kind="task"))
     assert (d["title"], d["kind"]) == ("치과 (임플란트)", "task")
@@ -365,7 +373,7 @@ def test_지우기(client, db):
     db.execute("UPDATE todos SET date = '2026-12-01' WHERE id = %s", (num(tid),))
     db.execute("INSERT INTO todo_completions (todo_id, occurrence_date, source) VALUES (%s, '2026-12-01', 'tap')",
                (num(tid),))
-    add_reminder(db, tid, "2026-12-04", "2026-12-04T08:00:00+09:00")
+    assert reminder_statuses(db, tid) == ["scheduled"]  # 내일 08:00 (오늘 08:00은 이미 지나서 없음)
 
     assert ok(delete(client, tid)) == {"todo_id": tid, "deleted": True}
     assert ok(client.get("/senior/todos", params={"user_id": "u_123"}))["todos"] == []

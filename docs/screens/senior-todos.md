@@ -204,7 +204,7 @@ A 대화 화면 ──(할 일을 말함)──► T5 확인 카드 ──(네)�
 - **다 된 뒤**: 화면에는 "✔ 등록해 두었어요"와 알림 줄을 **항상** 보여 주고 → T1. 알림 줄은 T2와 같습니다: 시각이 있으면 "알림: 오후 3시 반에 소리로 알려 드려요", **시각 미정이면 "시간을 정하지 않아서 알림이 없어요"**
   - 소리는 A의 `registered`와 같은 문장입니다: "내일 오후 3시 반 치과 예약, 등록해 두었어요." 알림 시각("오전 8시에 알려 드릴게요.")은 **아침·점심 같은 때(`time_hint`)로 등록했을 때만** 붙입니다 (B가 바꾼 실제 시각을 알려 드리려고). 시각을 직접 고른 경우는 방금 고른 시각이라 소리로 되풀이하지 않습니다
   - 시각 미정이면 "…, 등록해 두었어요. 시간을 몰라서 알림은 따로 드리지 않을게요." (A와 같음)
-- 고친 뒤에는 **알림을 다시 예약**합니다 (#47 "수정·삭제 시 알림 갱신". 알림 작업 전까지 B는 안 보낸 알림을 취소만 함). 반복 할 일의 주기·요일을 고치면 오늘 이후 회차에만 적용되고(B가 시작일을 오늘로 옮김), 지난 완료 기록은 그대로 둡니다
+- 고친 뒤에는 **알림을 다시 예약**합니다 (#47 "수정·삭제 시 알림 갱신"). 반복 할 일의 주기·요일을 고치면 오늘 이후 회차에만 적용되고(B가 시작일을 오늘로 옮김), 지난 완료 기록은 그대로 둡니다
 - 이미 같은 할 일이 있으면(`DUPLICATE_TODO`와 같은 기준) "치과 예약은 이미 등록돼 있어요" + **그 할 일 보기 >** (A의 `already_registered` 문구와 같음)
 - 지난 날짜·시각이면 "이미 지난 날짜나 시각이에요. 다시 골라 주세요" (A의 `invalid_date`와 같은 뜻)
 - 고치기는 **B 앱 API**로 합니다 (아래 "B 서버에 필요한 것"). 명세 1(A ↔ B)에는 수정 API가 없어서, **말로 고치는 것**은 아직 안 됩니다 → "정할 것" 1번
@@ -435,14 +435,14 @@ A와 B가 같은 규칙을 따로 만들면 언젠가 어긋나므로, **표 하
 | `GET /senior/todos?date=YYYY-MM-DD` | T1 | 그날의 **회차 목록**: 반복 할 일을 그날 회차로 펼치고, `time_hint`를 그 사용자의 기본 시각으로 바꾼 값, 끝냈는지(`todo_completions`), 시각 미정 여부. 할 일 칸 이름은 명세 1과 같게 (`time`, `time_hint`, `repeat: { freq, weekdays }`). DB 칸 이름(`repeat_freq`, `repeat_weekdays`)은 응답에 쓰지 않음 |
 | `GET /senior/todos/{id}` | T2 | 상세 + `original_text`(본인에게만) + 다음 알림 + 이번 주 완료 기록 |
 | `POST /senior/todos` | T3 | 손으로 추가 (`source_type: "manual"`). 검사는 명세 1과 같음 (`MISSING_TITLE`, `INVALID_DATE`, `409 DUPLICATE_TODO` + `existing_todo_id`) |
-| `PATCH /senior/todos/{id}` | T3 | 고치기. 날짜·시각·반복이 바뀌면 안 보낸 알림을 취소 (다시 예약은 #47 알림 작업). 반복의 주기·요일을 바꾸면 오늘 이후 회차만 (시작일을 오늘로). 이미 끝난 반복의 일정을 바꾸면 `409 REPEAT_ENDED` |
+| `PATCH /senior/todos/{id}` | T3 | 고치기. 날짜·시각·반복이 바뀌면 안 보낸 알림을 취소하고 다시 예약. 반복의 주기·요일을 바꾸면 오늘 이후 회차만 (시작일을 오늘로). 이미 끝난 반복의 일정을 바꾸면 `409 REPEAT_ENDED` |
 | `DELETE /senior/todos/{id}` | T4 | `deleted_at` 채움, 안 보낸 알림 취소 |
 | `POST /senior/todos/{id}/completions` | T1, T6 | `{ occurrence_date, source: "tap" \| "reminder_button" }`. 같은 회차를 두 번 눌러도 한 줄 (DB UNIQUE) |
 | `DELETE /senior/todos/{id}/completions/{occurrence_date}` | T2 | 되돌리기 (오늘 회차만) |
 | `POST /senior/reminders/{id}/snooze` | T6 | 10분 뒤 다시 알림. 그 회차의 `kind = 'repeat'` 줄을 누른 때부터 10분 뒤로 옮김 (새 줄을 만들지 않음) |
 | `POST /senior/reminders/{id}/ack` | T6 | 일정의 "알겠어요". 그 회차의 `repeat` 줄을 취소 (`todo_completions`에는 적지 않음) |
 
-> 위 표에서 알림(`snooze`·`ack`) 말고는 B 서버(`server-b/`)에 있습니다. 상세 응답 모양과 고치기 규칙은 [`server-b/README.md`](../../server-b/README.md). 반복을 고치면 같은 할 일 줄을 고칩니다 (지난 완료 기록은 그대로, 지난 회차를 따로 남기지는 않음). 주기·요일을 바꾸면 시작일을 오늘로 옮겨서 새 요일은 오늘부터 적용되고, T2 "이번 주"의 지난 날은 빈칸입니다 (원래 할 날이 아니던 날에 점이 찍히지 않게). 시각만 고치면 시작일은 그대로
+> 위 표는 모두 B 서버(`server-b/`)에 있습니다 (알림 보내기 포함, #47). 상세 응답 모양, 고치기 규칙, 알림 규칙은 [`server-b/README.md`](../../server-b/README.md). 반복을 고치면 같은 할 일 줄을 고칩니다 (지난 완료 기록은 그대로, 지난 회차를 따로 남기지는 않음). 주기·요일을 바꾸면 시작일을 오늘로 옮겨서 새 요일은 오늘부터 적용되고, T2 "이번 주"의 지난 날은 빈칸입니다 (원래 할 날이 아니던 날에 점이 찍히지 않게). 시각만 고치면 시작일은 그대로
 
 - DB는 지금 스키마(#65)에 **`reminders.kind` 한 칸**을 더하면 됩니다 (이 PR에서 `docs/db/schema.sql`·`README.md`에 더함): `todos`, `todo_completions`(`source`에 `tap`·`reminder_button` 있음), `reminders`, `user_preferences`(`time_hints` 4개, `font_scale`, `tts_speed`, `quiet_start/end`)
 - **다시 알림은 `reminders.kind`로 셉니다**. 줄 수로 세면 "정할 것" 5번(일정은 1시간 전 + 정각)을 채택했을 때 한 회차에 기본 줄이 이미 두 개라 틀립니다
@@ -451,7 +451,8 @@ A와 B가 같은 규칙을 따로 만들면 언젠가 어긋나므로, **표 하
   - **회차를 끝내면(T1·T6·알림 버튼 어디서든) 그 회차의 안 보낸 줄을 모두 취소**합니다. 일정의 "알겠어요"는 끝냄이 아니라 그 회차의 `repeat`만 취소합니다
   - 회차마다 `repeat`는 하나만 둡니다 (DB 부분 UNIQUE `reminders_one_repeat`, 취소한 줄은 빼고). 같은 할 일·같은 시각도 하나만 (`reminders_one_time`, 취소한 줄은 빼고)
   - 미리 알림을 만드는 곳은 `kind = 'before'`를 넣습니다 (기본값이 `due`라서)
-  - 미루기(`snooze`)는 `repeat` 줄이 `scheduled`일 때만 됩니다. 이미 보냈으면 `409`이고 화면에는 버튼이 없습니다
+  - 미루기(`snooze`)는 `repeat` 줄이 `scheduled`일 때만 됩니다. 이미 보냈으면 `409 REPEAT_NOT_AVAILABLE`이고 화면에는 버튼이 없습니다
+  - 누른 때부터 10분 뒤가 방해 금지 시간이면 `409 QUIET_HOURS`입니다 (방해 금지 시간의 다시 알림은 버려서, 받아 주면 안 울림). T6은 "지금은 방해 금지 시간이라 다시 알려 드릴 수 없어요"를 보여 줍니다. 원래 다시 알림은 그대로 남아 그 시각에 울립니다
 - 완료 되돌리기는 `todo_completions` 줄을 지웁니다 (따로 취소 기록을 남기지 않음). 하루 요약을 이미 보낸 뒤 되돌리면 요약은 그대로입니다
 - 화면 시안은 할 일 mock(`tools/mocks/todo_mock.py`)의 `GET /todos?user_id=…`로 말로 등록한 할 일을 바로 그려 볼 수 있습니다. 회차 펼치기·완료는 mock에 없어서, 화면 작업을 시작할 때 mock에 더합니다
 
