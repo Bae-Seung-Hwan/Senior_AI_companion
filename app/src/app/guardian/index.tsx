@@ -16,11 +16,11 @@ import { useLoad } from '@/lib/useLoad';
  * 요약·알림은 꼭 있어야 하고, 어르신 정보(호칭)는 없어도 "어르신"으로 대신 씀.
  * 호칭만 못 받았다고 긴급 배너까지 안 보이면 안 되어서 따로 받습니다 (#83 A 리뷰)
  */
-export async function loadHome(seniorId: string) {
+export async function loadHome(guardianId: string, seniorId: string) {
   const [senior, reports, alerts] = await Promise.allSettled([
     fetchSenior(seniorId),
     fetchGuardianReports(seniorId),
-    fetchAlerts(seniorId),
+    fetchAlerts(guardianId, seniorId),
   ]);
   if (reports.status === 'rejected') throw reports.reason;
   if (alerts.status === 'rejected') throw alerts.reason;
@@ -36,7 +36,7 @@ export async function loadHome(seniorId: string) {
  * 진행 중 긴급 알림 배너(누르면 G5) + 요약 목록(누르면 G3). 어르신께 전화 버튼은 번호 API(`GET /guardian/seniors`)가 생기면.
  */
 export default function GuardianHome() {
-  const load = useCallback(() => loadHome(Api.demoSeniorId), []);
+  const load = useCallback(() => loadHome(Api.demoGuardianId, Api.demoSeniorId), []);
   const [state, reload] = useLoad(load);
 
   if (state.status === 'loading') return <Screen><Loading /></Screen>;

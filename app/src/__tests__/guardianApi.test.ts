@@ -1,4 +1,4 @@
-import { fetchGuardianAlert, fetchGuardianReport, fetchGuardianReports, markAlertOpened } from '@/api/b';
+import { fetchAlerts, fetchGuardianAlert, fetchGuardianReport, fetchGuardianReports, markAlertOpened } from '@/api/b';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -13,7 +13,8 @@ function respond(status: number, body: unknown) {
 
 const mockAlert = {
   alert_id: 'al_001',
-  user_id: 'u_123',
+  senior_id: 'u_123',
+  senior_name: '김영자 님',
   type: 'emergency',
   category: null,
   stage: null,
@@ -26,25 +27,42 @@ const mockAlert = {
   deliveries: [],
   received_at: '2026-11-27T14:05:13+09:00',
   responded_at: '2026-11-27T14:05:43+09:00',
-  phone: null,
+  opened_at: null,
+  emergency_alert_consent: true,
+  phone: '+821011112222',
 };
 
-describe('markAlertOpened (mock POST /alerts/{id}/opened)', () => {
-  it('본문 없이 POST, 오류는 그대로', async () => {
-    const fetchMock = respond(200, { alert_id: 'al_001', deliveries: [], opened_at: '2026-11-27T14:10:00+09:00' });
-    await expect(markAlertOpened('al_001')).resolves.toBeUndefined();
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://127.0.0.1:8049/alerts/al_001/opened');
-    expect(init).toMatchObject({ method: 'POST', body: undefined });
-    respond(404, { error: { code: 'NOT_FOUND', message: '없는 alert_id입니다' } });
-    await expect(markAlertOpened('al_999')).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+describe('fetchAlerts (B GET /guardian/seniors/{id}/alerts)', () => {
+  it('보호자 user_id로 그 어르신의 알림을, 화면에 쓰는 모양으로', async () => {
+    const fetchMock = respond(200, {
+      alerts: [{ alert_id: 'al_002', senior_id: 'u_123', type: 'fraud', severity: 'medium', user_response: 'pending',
+        detected_at: '2026-11-27T15:00:00+09:00', received_at: '2026-11-27T15:00:01+09:00', opened_at: null }],
+    });
+    await expect(fetchAlerts('u_789', 'u_123')).resolves.toEqual([
+      { alertId: 'al_002', type: 'fraud', severity: 'medium', userResponse: 'pending',
+        receivedAt: '2026-11-27T15:00:01+09:00', openedAt: null },
+    ]);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8049/guardian/seniors/u_123/alerts?user_id=u_789');
   });
 });
 
-describe('fetchGuardianAlert (mock GET /alerts/{id})', () => {
-  it('화면에 쓰는 모양으로. 긴급 알림 동의는 아직 모름(null) → 근거 발화 숨김', async () => {
+describe('markAlertOpened (B POST /guardian/alerts/{id}/opened)', () => {
+  it('보호자 user_id를 본문에 담아 POST, 오류는 그대로', async () => {
+    const fetchMock = respond(200, { alert_id: 'al_001', opened_at: '2026-11-27T14:10:00+09:00' });
+    await expect(markAlertOpened('u_789', 'al_001')).resolves.toBeUndefined();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8049/guardian/alerts/al_001/opened');
+    expect(init).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(init.body)).toEqual({ user_id: 'u_789' });
+    respond(404, { error: { code: 'NOT_FOUND', message: '없는 alert_id입니다' } });
+    await expect(markAlertOpened('u_789', 'al_999')).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+  });
+});
+
+describe('fetchGuardianAlert (B GET /guardian/alerts/{id})', () => {
+  it('화면에 쓰는 모양으로. 긴급 알림 동의·어르신 번호도', async () => {
     const fetchMock = respond(200, mockAlert);
-    await expect(fetchGuardianAlert('al_001')).resolves.toEqual({
+    await expect(fetchGuardianAlert('u_789', 'al_001')).resolves.toEqual({
       alertId: 'al_001',
       type: 'emergency',
       severity: 'high',
@@ -55,19 +73,26 @@ describe('fetchGuardianAlert (mock GET /alerts/{id})', () => {
       stage: null,
       detectedAt: '2026-11-27T14:05:12+09:00',
       evidenceText: '아까 넘어졌어',
-      emergencyAlertConsent: null,
-      phone: null,
+      emergencyAlertConsent: true,
+      phone: '+821011112222',
+      openedAt: null,
     });
-    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8049/alerts/al_001');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8049/guardian/alerts/al_001?user_id=u_789');
+  });
+
+  it('동의 칸이 없는 옛 응답이면 null (근거 발화를 보이지 않음)', async () => {
+    const { emergency_alert_consent: _, ...old } = mockAlert;
+    respond(200, old);
+    await expect(fetchGuardianAlert('u_789', 'al_001')).resolves.toMatchObject({ emergencyAlertConsent: null });
   });
 
   it('없는 알림(404)은 null, 다른 오류는 그대로', async () => {
     respond(404, { error: { code: 'NOT_FOUND', message: '없는 alert_id입니다' } });
-    await expect(fetchGuardianAlert('al_999')).resolves.toBeNull();
+    await expect(fetchGuardianAlert('u_789', 'al_999')).resolves.toBeNull();
     respond(404, { error: { code: 'HTTP_ERROR', message: '없는 경로' } }); // 경로가 없는 예전 mock
-    await expect(fetchGuardianAlert('al_001')).rejects.toMatchObject({ status: 404 });
+    await expect(fetchGuardianAlert('u_789', 'al_001')).rejects.toMatchObject({ status: 404 });
     respond(500, { error: { code: 'MOCK_FAILURE', message: 'x' } });
-    await expect(fetchGuardianAlert('al_001')).rejects.toMatchObject({ status: 500 });
+    await expect(fetchGuardianAlert('u_789', 'al_001')).rejects.toMatchObject({ status: 500 });
   });
 });
 

@@ -319,6 +319,60 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(len(self.store.list()), 1)
 
 
+class GuardianApiTest(unittest.TestCase):
+    """보호자 앱 API. 실제 B(server-b) GET /guardian/... 와 같은 경로·모양."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    @staticmethod
+    def code(fn, *args):
+        try:
+            fn(*args)
+        except ApiError as e:
+            return e.status, e.code
+        return None
+
+    def make(self, **over):
+        _, resp = self.store.create(req(**over))
+        return resp["alert_id"]
+
+    def test_목록은_최근_것부터_어르신별로(self):
+        first = self.make()
+        other = self.make(user_id="u_456")
+        self.make(user_id="u_no_guardian")  # 연결된 보호자가 없음 → 안 보임
+        _, body = self.store.guardian_list("u_789")
+        self.assertEqual([a["alert_id"] for a in body["alerts"]], [other, first])
+        self.assertEqual(set(body["alerts"][0]), {"alert_id", "senior_id", "type", "severity", "user_response",
+                                                  "detected_at", "received_at", "opened_at"})
+        _, body = self.store.guardian_list("u_789", "u_123")
+        self.assertEqual([a["alert_id"] for a in body["alerts"]], [first])
+
+    def test_상세는_바꾸지_않고_동의_없으면_근거_발화를_주지_않음(self):
+        aid = self.make()
+        _, a = self.store.guardian_detail("u_789", aid)
+        self.assertEqual((a["senior_id"], a["evidence"], a["emergency_alert_consent"], a["phone"], a["opened_at"]),
+                         ("u_123", None, False, None, None))
+        self.assertTrue(a["deliveries"])
+        self.assertEqual(self.store.get(aid)[1]["opened_at"], None)  # 열어 본 기록은 남기지 않음
+
+    def test_열어_봄(self):
+        aid = self.make(severity="high")
+        _, resp = self.store.guardian_opened("u_789", aid)
+        self.assertEqual(resp, {"alert_id": aid, "opened_at": NOW.isoformat()})
+        kinds = {d["kind"]: d["status"] for d in self.store.get(aid)[1]["deliveries"]}
+        self.assertEqual(kinds["re_alert"], "canceled")
+
+    def test_오류_코드(self):
+        aid = self.make()
+        hidden = self.make(user_id="u_no_guardian")
+        self.assertEqual(self.code(self.store.guardian_list, "u_123"), (403, "NOT_GUARDIAN"))
+        self.assertEqual(self.code(self.store.guardian_list, None), (400, "INVALID_REQUEST"))
+        self.assertEqual(self.code(self.store.guardian_detail, "u_789", "al_999"), (404, "NOT_FOUND"))
+        self.assertEqual(self.code(self.store.guardian_detail, "u_789", hidden), (404, "NOT_FOUND"))
+        self.assertEqual(self.code(self.store.guardian_opened, "u_123", aid), (403, "NOT_GUARDIAN"))
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -339,6 +393,18 @@ class HttpTest(unittest.TestCase):
                 return resp.status, json.loads(resp.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_보호자_앱_경로(self):
+        _, created = self.call("POST", "/alerts", req(user_id="u_gpath"))
+        aid = created["alert_id"]
+        status, body = self.call("GET", "/guardian/seniors/u_gpath/alerts?user_id=u_789")
+        self.assertEqual((status, [a["alert_id"] for a in body["alerts"]]), (200, [aid]))
+        status, body = self.call("GET", f"/guardian/alerts/{aid}?user_id=u_789")
+        self.assertEqual((status, body["alert_id"]), (200, aid))
+        status, body = self.call("POST", f"/guardian/alerts/{aid}/opened", {"user_id": "u_789"})
+        self.assertEqual((status, body["opened_at"]), (200, NOW.isoformat()))
+        status, body = self.call("GET", "/guardian/alerts?user_id=u_123")
+        self.assertEqual((status, body["error"]["code"]), (403, "NOT_GUARDIAN"))
 
     def test_알림_후_목록에_보임(self):
         status, resp = self.call("POST", "/alerts", req(user_id="u_http"))

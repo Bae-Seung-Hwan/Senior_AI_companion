@@ -8,10 +8,16 @@ const local = (port: number) => `http://127.0.0.1:${port}`;
 export const Api = {
   todo: process.env.EXPO_PUBLIC_TODO_URL ?? local(8045),
   report: process.env.EXPO_PUBLIC_REPORT_URL ?? local(8048),
+  /**
+   * 보호자 알림 (G1·G4·G5). 실제 B 서버(`server-b`, 기본 8100)와 alert mock(8049) 모두 같은 보호자 경로
+   * `/guardian/...`를 줌. B에 붙일 때는 EXPO_PUBLIC_ALERT_URL=http://127.0.0.1:8100
+   */
   alert: process.env.EXPO_PUBLIC_ALERT_URL ?? local(8049),
   user: process.env.EXPO_PUBLIC_USER_URL ?? local(8042),
   /** 로그인(#40) 전까지 쓰는 시연용 사용자. mock의 기본 사용자와 같음 */
   demoSeniorId: process.env.EXPO_PUBLIC_DEMO_SENIOR_ID ?? 'u_123',
+  /** 보호자 화면의 시연용 보호자 (u_123의 딸). B 시드·mock과 같음 */
+  demoGuardianId: process.env.EXPO_PUBLIC_DEMO_GUARDIAN_ID ?? 'u_789',
   /** 서버가 느릴 때 화면이 멈춘 것처럼 보이지 않게 이 시간 뒤에는 실패로 봄 */
   timeoutMs: 8000,
 };
