@@ -220,7 +220,10 @@ def test_7_지역_이름(db):
     from connect.profile import area_name
     assert area_name("서울 강남구 역삼1동") == "서울 강남구"
     assert area_name("경기 성남시 분당구 정자1동") == "경기 성남시 분당구"
-    assert area_name("세종 조치원읍") == "세종 조치원읍"
+    assert area_name("세종 조치원읍") == "세종"  # 두 마디여도 마지막은 행정동 (#100 리뷰)
+    assert area_name("세종 한솔동") == "세종"
+    assert area_name("세종") == "세종"
+    assert area_name("  ") is None
     assert area_name(None) is None
 
 

@@ -143,7 +143,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 ## 사용자 조회 (명세 7)
 
 - **꼭 필요한 것만**: 실명·전화번호·생년·행정동·주소는 넣지 않음
-- `area_name`: `users.region_code` → `regions.name`("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지** ("서울 강남구", "경기 성남시 분당구"). 지역이 없으면 `null`
+- `area_name`: `users.region_code` → `regions.name`("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지** ("서울 강남구", "경기 성남시 분당구"). 두 마디짜리도 마지막은 행정동이라 뗌 ("세종 한솔동" → "세종"). 지역이 없으면 `null`
 - `plan`: 살아 있는 구독(`trial`·`active`·`grace`)의 등급, 없거나 끝났으면 `free`
 - `guardians`: `active` 연결만, 탈퇴한 보호자는 뺌. `sharing`: `consent_events`의 `share_*` 최신 값, 정한 적 없으면 `granted: false`·`decided_at: null`
 - `preferences`: `user_preferences` (행이 없으면 schema.sql 기본값). 방해 금지를 끈 사용자(둘 다 null)는 `quiet_hours: null`. 보호자는 `{quiet_hours}`만

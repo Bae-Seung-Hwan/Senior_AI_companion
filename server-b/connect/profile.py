@@ -2,7 +2,8 @@
 
 mock(tools/mocks/user_mock.py)과 같은 모양. 꼭 필요한 필드만 (실명·전화번호·생년·행정동·주소는 넣지 않음).
 
-- area_name: users.region_code → regions.name ("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지**
+- area_name: users.region_code → regions.name ("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지**.
+  regions.code는 늘 행정동 코드라 마지막 마디는 늘 행정동 ("세종 한솔동" → "세종")
 - plan: 살아 있는 구독(trial·active·grace)의 등급, 없으면 free
 - sharing: consent_events의 share_* 최신 값. 한 번도 정하지 않았으면 granted: false, decided_at: null
 - preferences: user_preferences (행이 없으면 schema.sql 기본값)
@@ -31,11 +32,15 @@ def _hm(t) -> str:
 
 
 def area_name(region_name: str | None) -> str | None:
-    """날씨용 시·구. "서울 강남구 역삼1동" → "서울 강남구", "경기 성남시 분당구 정자1동" → "경기 성남시 분당구"."""
-    if not region_name:
+    """날씨용 시·구. 두 마디 이상이면 마지막(행정동)을 뗌.
+
+    "서울 강남구 역삼1동" → "서울 강남구", "경기 성남시 분당구 정자1동" → "경기 성남시 분당구",
+    "세종 한솔동" → "세종". 한 마디면 그대로.
+    """
+    parts = (region_name or "").split()
+    if not parts:
         return None
-    parts = region_name.split()
-    return " ".join(parts[:-1]) if len(parts) >= 3 else region_name
+    return " ".join(parts[:-1] if len(parts) >= 2 else parts)
 
 
 def current_plan(conn, user_id: int) -> str:
