@@ -208,6 +208,15 @@ describe('T3 손으로 추가', () => {
     await fireEvent.press(screen.getByLabelText('매일'));
   }
 
+  it('"새로 추가하기"로 오면 이름·종류가 채워져 있음', async () => {
+    mockParams = { title: '치과 예약', kind: 'appointment' };
+    await render(<NewTodoScreen />);
+    expect(screen.getByDisplayValue('치과 예약')).toBeTruthy();
+    expect(screen.getByLabelText('일정')).toBeSelected();
+    await fireEvent.press(screen.getByText('다음'));
+    expect(screen.getByText('언제 하세요?')).toBeTruthy();
+  });
+
   it('한 화면에 하나씩 묻고, 확인 문장 → 등록 → 다 된 화면', async () => {
     mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: '2026-11-29T08:00:00+09:00', reminder: true });
     await fillUntilConfirm();
@@ -364,7 +373,10 @@ describe('T3 고치기', () => {
     expect(await screen.findByText('이미 끝난 되풀이라 날짜·시각·되풀이는 바꿀 수 없어요. 새로 추가해 주세요')).toBeTruthy();
     expect(screen.queryByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeNull();
     await fireEvent.press(screen.getByLabelText('새로 추가하기'));
-    expect(mockRouter.replace).toHaveBeenCalledWith('/senior/todos/new');
+    expect(mockRouter.replace).toHaveBeenCalledWith({
+      pathname: '/senior/todos/new',
+      params: { title: '치과 예약', kind: 'appointment' },
+    });
   });
 
   it('409 REPEAT_ENDED 뒤에 이름을 고치면 거절된 일정은 빼고 이름만 보냄', async () => {

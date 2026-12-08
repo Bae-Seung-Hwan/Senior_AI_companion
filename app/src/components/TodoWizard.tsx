@@ -193,8 +193,14 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
               <Txt variant="large">{REPEAT_ENDED}</Txt>
               <LinkButton
                 label="새로 추가하기"
-                hint="할 일을 하나씩 골라서 새로 넣습니다"
-                onPress={() => router.replace('/senior/todos/new')}
+                hint="이름·종류는 그대로 두고 날짜부터 새로 넣습니다"
+                // 이름·종류는 넘겨서 다시 적지 않게 (#105 A 리뷰). 일정은 새로 고름
+                onPress={() =>
+                  router.replace({
+                    pathname: '/senior/todos/new',
+                    params: { title: draft.title.trim(), kind: draft.kind ?? '' },
+                  })
+                }
               />
             </>
           )}
