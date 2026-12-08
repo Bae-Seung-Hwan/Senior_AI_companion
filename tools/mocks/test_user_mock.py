@@ -299,7 +299,7 @@ class HttpTest(unittest.TestCase):
         status, resp = self.call("GET", "/users/u_unknown")
         self.assertEqual((status, resp["error"]["code"]), (404, "USER_NOT_FOUND"))
         status, resp = self.call("GET", "/usage/u_123")
-        self.assertEqual((status, resp["error"]["code"]), (404, "NOT_FOUND"))
+        self.assertEqual((status, resp["error"]["code"]), (404, "ROUTE_NOT_FOUND"))
 
     def test_가짜_장애_헤더(self):
         status, resp = self.call("POST", "/usage/conversations", conv(), headers={"X-Mock-Fail": "503"})

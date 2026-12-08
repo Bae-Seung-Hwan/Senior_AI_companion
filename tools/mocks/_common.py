@@ -32,7 +32,7 @@ def invalid(message):
     return ApiError(400, "INVALID_REQUEST", message)
 
 
-def not_found(message="없는 경로입니다"):
+def not_found(message):
     return ApiError(404, "NOT_FOUND", message)
 
 
@@ -76,7 +76,8 @@ class MockHandler(BaseHTTPRequestHandler):
     allowed_methods = ("GET", "POST")
 
     def route(self, method, path, query, body):
-        raise not_found()
+        # 없는 대상(NOT_FOUND)과 나눔. 앱이 "없는 알림"과 주소·포트 설정 문제를 구별하게 (#106 A 리뷰)
+        raise ApiError(404, "ROUTE_NOT_FOUND", "없는 경로입니다")
 
     # --- 응답 ---
 

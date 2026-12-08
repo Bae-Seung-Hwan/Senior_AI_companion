@@ -89,7 +89,7 @@ describe('fetchGuardianAlert (B GET /guardian/alerts/{id})', () => {
   it('없는 알림(404)은 null, 다른 오류는 그대로', async () => {
     respond(404, { error: { code: 'NOT_FOUND', message: '없는 alert_id입니다' } });
     await expect(fetchGuardianAlert('u_789', 'al_999')).resolves.toBeNull();
-    respond(404, { error: { code: 'HTTP_ERROR', message: '없는 경로' } }); // 경로가 없는 예전 mock
+    respond(404, { error: { code: 'ROUTE_NOT_FOUND', message: '없는 경로입니다' } }); // 경로가 없는 서버 (mock·B 같음)
     await expect(fetchGuardianAlert('u_789', 'al_001')).rejects.toMatchObject({ status: 404 });
     respond(500, { error: { code: 'MOCK_FAILURE', message: 'x' } });
     await expect(fetchGuardianAlert('u_789', 'al_001')).rejects.toMatchObject({ status: 500 });

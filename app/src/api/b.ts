@@ -361,7 +361,7 @@ export async function fetchGuardianAlert(guardianId: string, alertId: string): P
   try {
     a = await getJson(`${Api.alert}/guardian/alerts/${encodeURIComponent(alertId)}?${guardianQuery(guardianId)}`);
   } catch (e) {
-    // 없는 알림만 null. 경로가 없을 때의 404(설정 문제, 예전 mock)는 오류로 보여서 가리지 않음
+    // 없는 알림(NOT_FOUND)만 null. 경로가 없을 때의 404(ROUTE_NOT_FOUND, 주소·포트 설정 문제)는 오류로 보여서 가리지 않음
     const err = e as { status?: number; code?: string };
     if (err.status === 404 && err.code === 'NOT_FOUND') return null;
     throw e;

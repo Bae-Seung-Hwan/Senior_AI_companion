@@ -275,10 +275,14 @@ class Store:
             alert = self.alerts.get(alert_id)
             if alert is None:
                 raise not_found("없는 alert_id입니다")
-            self._cancel_unsent(alert, {"alert", "re_alert", "follow_up"})
-            if alert["opened_at"] is None:
-                alert["opened_at"] = self.clock().isoformat()
+            self._mark_opened(alert)
             return 200, {**self._response(alert), "opened_at": alert["opened_at"]}
+
+    def _mark_opened(self, alert):
+        """open()·guardian_opened()가 같이 씀. self.lock을 잡은 채로 부름."""
+        self._cancel_unsent(alert, {"alert", "re_alert", "follow_up"})
+        if alert["opened_at"] is None:
+            alert["opened_at"] = self.clock().isoformat()
 
     def get(self, alert_id):
         """GET /alerts/{alert_id} (mock 전용). 보호자 앱 G5 화면이 그리는 알림 하나.
@@ -346,12 +350,13 @@ class Store:
             })
 
     def guardian_opened(self, guardian_id, alert_id):
-        """POST /guardian/alerts/{alert_id}/opened. open()과 같은 일을 하고 B와 같은 모양으로 답함."""
+        """POST /guardian/alerts/{alert_id}/opened. open()과 같은 일을 하고 B와 같은 모양으로 답함.
+        확인과 기록을 한 번의 잠금 안에서 함 (B는 한 트랜잭션 + FOR UPDATE, #106 A 리뷰)."""
         self._require_guardian(guardian_id)
         with self.lock:
-            self._linked_alert(alert_id)
-        _, resp = self.open(alert_id)
-        return 200, {"alert_id": resp["alert_id"], "opened_at": resp["opened_at"]}
+            alert = self._linked_alert(alert_id)
+            self._mark_opened(alert)
+            return 200, {"alert_id": alert["alert_id"], "opened_at": alert["opened_at"]}
 
 
 def make_handler(store):
