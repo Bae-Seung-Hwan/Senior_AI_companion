@@ -121,7 +121,10 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         setView(!fields.repeat && fields.date === today ? 'time' : 'when');
         AccessibilityInfo.announceForAccessibility(PAST_DATE);
       } else if (e instanceof ApiError && e.code === 'REPEAT_ENDED') {
-        // 다시 눌러도 같은 실패라 "다시 눌러 주세요"가 아니라 새로 추가하게 (이름·종류만 바꾸면 아니요 → 이름·종류)
+        // 다시 눌러도 같은 실패라 "다시 눌러 주세요"가 아니라 새로 추가하게 (이름·종류만 바꾸면 아니요 → 이름·종류).
+        // 거절된 날짜·시각·되풀이는 처음 값으로 되돌림. 남겨 두면 이름만 고쳐도 같이 보내져 또 409 (#105 A 리뷰)
+        const { date, time, timeHint, repeat } = initial;
+        update({ date, time, timeHint, repeat });
         setError({ kind: 'ended' });
         AccessibilityInfo.announceForAccessibility(REPEAT_ENDED);
       } else {

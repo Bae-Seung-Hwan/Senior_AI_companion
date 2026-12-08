@@ -367,6 +367,24 @@ describe('T3 고치기', () => {
     expect(mockRouter.replace).toHaveBeenCalledWith('/senior/todos/new');
   });
 
+  it('409 REPEAT_ENDED 뒤에 이름을 고치면 거절된 일정은 빼고 이름만 보냄', async () => {
+    mockParams = { id: 't_1', step: 'time' };
+    mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
+    mockApi.updateTodo
+      .mockRejectedValueOnce(new ApiError(409, 'REPEAT_ENDED', 'x'))
+      .mockResolvedValueOnce(detail({ title: '치과2', time: null, clock: null, nextAt: null }));
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('저녁'));
+    await fireEvent.press(screen.getByText('네'));
+    await screen.findByText('이미 끝난 되풀이라 날짜·시각·되풀이는 바꿀 수 없어요. 새로 추가해 주세요');
+    await fireEvent.press(screen.getByText('아니요'));
+    await fireEvent.press(screen.getByLabelText('이름·종류'));
+    await fireEvent.changeText(screen.getByLabelText('할 일 이름'), '치과2');
+    await fireEvent.press(screen.getByText('다음'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(mockApi.updateTodo).toHaveBeenLastCalledWith('u_123', 't_1', { title: '치과2' });
+  });
+
   it('바꿀 단계 고르기 → 이름만 바꿈', async () => {
     mockApi.fetchTodoDetail.mockResolvedValue(detail());
     mockApi.updateTodo.mockResolvedValue(detail({ title: '치과' }));
