@@ -87,6 +87,13 @@ class TodoConversation:
         finally:
             self.recent.append(text)
 
+    def overhear(self, text: str) -> None:
+        """다른 흐름(사기·응급 감지, 사용량)이 답한 말도 바로 앞 말로 기억한다 (#94).
+
+        빼먹으면 문지기가 몇 마디 전의 때("다음 주에")를 바로 앞 말로 보고 상관없는 말에서 Claude를 부른다.
+        """
+        self.recent.append(text)
+
     # --- 단계별 처리 ---
 
     def _on_utterance(self, text: str, message_id: str | None) -> str | None:

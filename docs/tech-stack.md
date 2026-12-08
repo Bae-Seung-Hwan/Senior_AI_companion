@@ -1,6 +1,6 @@
 # 기술 스택 (#1)
 
-> 상태: **앱은 확정** (React Native + Expo, 2026-12-02). **나머지는 B 제안**이고, A 의견을 받아 하나씩 정합니다. 정해진 줄은 "확정"으로 바꾸고 #68 "1. 기술 스택"에 결정을 남깁니다.
+> 상태: **앱은 확정** (React Native + Expo, 2026-12-02), **STT·TTS·LLM 확정** (2026-12-05, A 확인). **나머지는 B 제안**이고, A 의견을 받아 하나씩 정합니다. 정해진 줄은 "확정"으로 바꾸고 #68 "1. 기술 스택"에 결정을 남깁니다.
 > 조사 근거: [B 영역 기술 후보](research/b-stack.md), [STT·TTS·LLM 비교](research/voice-stack.md). 버전·리전은 2026-12-02에 확인했습니다.
 
 ## 고르는 기준: 2인 팀이 쉽게 쓸 수 있는 것
@@ -23,8 +23,8 @@
 | 로그인 | **Supabase Auth** (카카오, Apple) — 제안 | 소셜 로그인을 직접 만들지 않음. 서버는 토큰만 확인 |
 | 푸시 | **Expo Push** — 제안 | 서버에서 HTTP 요청 한 번. 긴급/일반 채널 구분 지원 |
 | 인앱결제 | **RevenueCat** — 제안 | 두 스토어를 한 API로. 월 매출 $2,500까지 무료 |
-| LLM | 대화·추출·감지 **Claude Haiku 5.5**, 하루 요약 **Claude Sonnet 5.5** | A 벤치 결론 그대로 (voice-stack.md 4장) |
-| STT·TTS | **기기 내장** (MVP) | 무료, 설치 없음. 어르신 녹음으로 비교한 뒤 바꿀지 정함 |
+| LLM | 대화·추출·감지 **Claude Haiku 5.5**, 하루 요약 **Claude Sonnet 5.5** — **확정** | A 벤치 결론 그대로 (voice-stack.md 4장) |
+| STT·TTS | **기기 내장** (MVP) — **확정** | 무료, 설치 없음. 클라우드를 붙이면 대화 원가가 4~16배 (voice-stack.md 6장). 어르신 녹음으로 비교한 뒤 바꿀지 정함 |
 | 알림톡 | MVP 이후 (솔라피) | 2026-11-24 합의 |
 
 ## 1. 앱: React Native + Expo (확정)
@@ -56,7 +56,7 @@ b-stack.md 0장 비교 그대로입니다.
 - **FastAPI를 쓰는 이유**: A의 지금 HTTP 서버(`api_server.py`, 표준 라이브러리)를 옮기기 쉽고, 요청 본문 검사(Pydantic)와 API 문서(`/docs`)가 저절로 생겨서 앱을 만들 때 그대로 봅니다
 - **A ↔ B 서버 사이 인증**: 서버끼리만 아는 키를 `Authorization: Bearer …`로 보냄 (Render 환경 변수). 명세 공통 규칙에 한 줄 더합니다
 - **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰을 보내고, A·B 서버는 그 토큰(JWT)만 확인합니다
-- **A의 대화 기록과 재전송 큐**: 지금은 둘 다 로컬 파일입니다 (대화 기록 `.conversations/`, B에 못 보낸 4-1·4-2·6-2를 다시 보내는 큐 `--queue-dir ../.queue`, #79). Render는 배포·재시작마다 디스크를 지워서, 그대로 두면 B 장애 중에 쌓인 기록이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **둘 다 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰)
+- **A의 대화 기록과 재전송할 것들(4-1·4-2·6-2)**: 지금은 로컬 파일과 메모리에 있습니다. 대화 기록은 `.conversations/`, B에 못 보낸 6-2는 파일 큐(`RecordQueue`, `--queue-dir ../.queue`), 못 보낸 4-1·4-2(긴급 알림)는 `SafetyFlow.flush()`가 **메모리**에 들고 다시 보냅니다 (#79). Render는 배포·재시작마다 디스크를 지우고, 메모리에 든 것은 A가 다시 켜지기만 해도 사라져서, 그대로 두면 B 장애 중에 쌓인 기록과 긴급 알림이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰, #82 A 재리뷰)
 - 검사: `ruff` + `pytest` (A가 이미 씀). CI `server` 검사 자리를 이걸로 채웁니다
 - **CI가 `server-b/`를 보게 하기**: 지금 `.github/workflows/ci.yml`의 경로 필터는 `server/**`만이라, `server-b/`만 바꾼 PR은 검사를 건너뛰고 `ci-ok`는 건너뛴 것을 통과로 봅니다. 그대로 `main`에 머지되면 Render가 자동 배포합니다. `server-b/`를 만드는 첫 PR에서 필터에 `server-b/**`와 `server-b` 검사를 같이 넣습니다 (7장 1주차)
 
@@ -99,8 +99,8 @@ b-stack.md 0장 비교 그대로입니다.
 
 - **푸시: Expo Push**. 앱은 처음 켤 때 Android 채널 둘(긴급/일반)을 만들고 iOS time-sensitive를 켭니다 (b-stack.md 2장)
 - **결제: RevenueCat**. 웹훅을 B 서버가 받아 `subscriptions`를 고칩니다 (#60). 보호자가 대신 결제하는 흐름에도 맞음
-- **LLM: Claude API 직접**. Haiku 5.5(대화·할 일 추출·사기 감지·관심사·추천), Sonnet 5.5(하루 요약). A가 정한 그대로
-- **STT·TTS: 기기 내장**. TTS는 `expo-speech`(말하기 속도 조절 가능), STT는 기기 음성 인식을 쓰는 Expo 모듈. 앱이 글자로 바꿔서 A의 `POST /conversation/turns`(#79)에 보내므로 **A 서버는 소리를 다루지 않습니다**. 어르신 녹음 10개로 CLOVA·리턴제로와 비교한 뒤(voice-stack.md 5장) 바꿀지 정합니다
+- **LLM: Claude API 직접 (확정 2026-12-05)**. Haiku 5.5(대화·할 일 추출·사기 감지·관심사·추천), Sonnet 5.5(하루 요약). 실제 앱으로 잰 원가는 어르신 1명 한 달 약 $1 (voice-stack.md 6장)
+- **STT·TTS: 기기 내장 (확정 2026-12-05)**. TTS는 `expo-speech`(말하기 속도 조절 가능), STT는 기기 음성 인식을 쓰는 Expo 모듈. 앱이 글자로 바꿔서 A의 `POST /conversation/turns`(#79)에 보내므로 **A 서버는 소리를 다루지 않습니다**. 어르신 녹음 10개로 CLOVA·리턴제로와 비교한 뒤(voice-stack.md 5장) 바꿀지 정합니다
 
 ## 7. 첫 주에 할 일
 
@@ -108,7 +108,7 @@ b-stack.md 0장 비교 그대로입니다.
 | --- | --- | --- |
 | 1 | B | Supabase 프로젝트(서울) 만들고 `schema.sql` 넣기, 두 사람 초대 |
 | 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. **같은 PR에서 CI 경로 필터에 `server-b/**`와 검사 더하기** (2장) |
-| 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송 큐를 `companion` 스키마로** (2장) |
+| 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 `companion` 스키마로** (2장) |
 | 4 | A·B | Render에 두 서버 올리기 (`render.yaml`, 시연용은 Starter), 서버 사이 키 |
 | 5 | A | 3번 뒤에 하루 요약 Cron Job 켜기 (스키마 → cron 순서, 3장) |
 | 6 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험. 카카오 비즈 앱 여부·"Allow users without an email"·OpenID Connect 확인 (5장 위험) |

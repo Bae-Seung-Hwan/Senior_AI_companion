@@ -3,6 +3,8 @@
 - 5xx·시간 초과·연결 실패는 **같은 본문(같은 request_id)** 으로 재시도한다 (기본 1초, 3초, 10초 간격)
 - 4xx는 재시도하지 않고 에러 코드를 돌려준다
 - 대화 원문 같은 민감정보가 섞일 수 있어서 요청·응답 본문은 로그에 남기지 않는다
+- 서버끼리만 아는 키(환경 변수 B_SERVER_KEY)가 있으면 `Authorization: Bearer …`로 보낸다 (docs/tech-stack.md 2장).
+  B는 배포 환경에서 이 키가 없거나 틀리면 401로 거절한다. mock은 키를 보지 않는다
 
 표준 라이브러리만 쓴다.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import urllib.error
 import urllib.request
@@ -19,8 +22,12 @@ from dataclasses import dataclass
 log = logging.getLogger(__name__)
 
 RETRY_DELAYS = (1, 3, 10)  # 공통 규칙
-# 4xx지만 잠깐의 거절 (시간 초과, 요청이 너무 많음). 버리지 않고 나중에 같은 request_id로 다시 보낸다
-RETRY_LATER = (408, 429)
+# 서버 키가 없거나 틀림. 설정을 고치면 받으므로 요청이 틀린 것으로 보지 않는다.
+# 403은 넣지 않는다: B는 403을 NOT_SENIOR(보호자 user_id 등)에 쓰고, 이건 다시 보내도 영영 안 되는 거절이다
+AUTH_REJECTED = (401,)
+# 4xx지만 잠깐의 거절 (시간 초과, 요청이 너무 많음, 서버 키 설정 문제). 버리지 않고 나중에 같은 request_id로
+# 다시 보낸다. 특히 긴급 알림이 키 설정 실수 하나로 영영 안 가는 일이 없게 한다
+RETRY_LATER = (*AUTH_REJECTED, 408, 429)
 # 대화 턴 안에서 부를 때 (할 일 등록, 긴급 알림): 어르신이 기다리므로 3초 × 2번 + 1초 ≈ 최대 7초
 VOICE_TIMEOUT = 3.0
 VOICE_RETRY_DELAYS = (1,)
@@ -54,8 +61,11 @@ class _Retryable(Exception):
 
 
 class BClient:
-    def __init__(self, base_url: str, *, timeout: float = 5.0, retry_delays=RETRY_DELAYS, sleep=time.sleep):
+    def __init__(self, base_url: str, *, timeout: float = 5.0, retry_delays=RETRY_DELAYS, sleep=time.sleep,
+                 server_key: str | None = None):
+        """server_key: None이면 환경 변수 B_SERVER_KEY (없으면 보내지 않음)."""
         self.base_url = base_url.rstrip("/")
+        self.server_key = server_key if server_key is not None else os.environ.get("B_SERVER_KEY") or None
         self.timeout = timeout
         self.retry_delays = tuple(retry_delays)
         self.sleep = sleep
@@ -83,11 +93,14 @@ class BClient:
         raise Unavailable(path)
 
     def _send_once(self, method: str, path: str, body: dict | None) -> Response:
+        headers = {} if body is None else {"Content-Type": "application/json; charset=utf-8"}
+        if self.server_key:
+            headers["Authorization"] = f"Bearer {self.server_key}"
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
             method=method,
-            headers={} if body is None else {"Content-Type": "application/json; charset=utf-8"},
+            headers=headers,
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -99,7 +112,11 @@ class BClient:
             if e.code >= 500:
                 raise _Retryable(f"HTTP {e.code}") from None
             response = Response(e.code, _read_error_body(e))
-            log.info("B %s 거절: HTTP %d %s", path, e.code, response.error_code)  # message·원문은 남기지 않음
+            if e.code in AUTH_REJECTED:  # 설정 문제라 사람이 봐야 함. 키 값은 남기지 않음
+                log.error("B %s 인증 거절: HTTP %d %s (B_SERVER_KEY %s)", path, e.code, response.error_code,
+                          "있음, 값 확인 필요" if self.server_key else "없음")
+            else:
+                log.info("B %s 거절: HTTP %d %s", path, e.code, response.error_code)  # message·원문은 남기지 않음
             return response
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             raise _Retryable(type(e).__name__) from None

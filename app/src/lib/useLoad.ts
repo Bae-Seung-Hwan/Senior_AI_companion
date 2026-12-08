@@ -20,22 +20,30 @@ export function nextLoadState<T>(prev: LoadState<T>, result: { ok: true; data: T
  *
  * **마지막에 시작한 요청의 결과만** 반영합니다. 다시 불러오기를 연달아 부르면 응답이 시작한 순서와
  * 다르게 올 수 있어서, 먼저 시작한 요청이 늦게 와서 새 목록을 덮지 않게 합니다 (#85 A 리뷰 1번).
+ *
+ * `onLoaded`는 그렇게 **받아들인 결과**에만 불립니다 (버린 결과·실패에는 안 불림). 받아 온 뒤에 할 일
+ * (G5 "열어 본 기록")을 `load` 안에서 하면 버려질 예전 요청에서도 돌아서 여기로 둡니다 (#86 A 재리뷰).
+ * 바뀔 때마다 다시 불러오므로 `useCallback`으로 감싸서 넘깁니다.
  */
-export function useLoad<T>(load: () => Promise<T>): [LoadState<T>, () => void] {
+export function useLoad<T>(load: () => Promise<T>, onLoaded?: (data: T) => void): [LoadState<T>, () => () => void] {
   const [state, setState] = useState<LoadState<T>>({ status: 'loading' });
   const latest = useRef(0);
   const run = useCallback(() => {
     const id = ++latest.current;
     setState((s) => (s.status === 'ok' ? s : { status: 'loading' }));
     load().then(
-      (data) => id === latest.current && setState((s) => nextLoadState(s, { ok: true, data })),
+      (data) => {
+        if (id !== latest.current) return;
+        setState((s) => nextLoadState(s, { ok: true, data }));
+        onLoaded?.(data);
+      },
       () => id === latest.current && setState((s) => nextLoadState(s, { ok: false })),
     );
     return () => {
       // 화면을 떠나면 아직 오지 않은 결과는 버림
       if (id === latest.current) latest.current++;
     };
-  }, [load]);
+  }, [load, onLoaded]);
   useFocusEffect(run);
   return [state, run];
 }

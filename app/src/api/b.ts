@@ -5,7 +5,7 @@
  * 이 파일만 바꾸고 화면은 그대로 둡니다.
  */
 import { Api } from '@/api/config';
-import { getJson, sendJson } from '@/api/http';
+import { ApiError, getJson, sendJson } from '@/api/http';
 
 export type TimeHint = 'morning' | 'noon' | 'evening' | 'bedtime';
 export type TodoKind = 'medication' | 'appointment' | 'task';
@@ -71,11 +71,146 @@ export async function completeTodo(
   return data.completed_at;
 }
 
-/** 끝냄 되돌리기 (T2 "아직 안 먹었어요", 오늘 회차만). T2 화면을 만들 때 씀 */
+/** 끝냄 되돌리기 (T2 "아직 안 먹었어요", 오늘 회차만) */
 export async function undoTodoDone(userId: string, todo: Pick<Todo, 'todoId' | 'occurrenceDate'>): Promise<void> {
   await sendJson(
     'DELETE',
     `${Api.todo}/senior/todos/${encodeURIComponent(todo.todoId)}/completions/${encodeURIComponent(todo.occurrenceDate)}?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+// ─── T2~T4: 상세·손으로 추가·고치기·지우기 ─────────────
+// B 서버(`server-b/`, #89)에만 있는 API입니다 (mock에는 없음). 앱은 `EXPO_PUBLIC_TODO_URL`로 B 서버에 붙입니다.
+
+export type Repeat = NonNullable<Todo['repeat']>;
+
+/** 할 일 하나의 모양 (등록·고치기에 보내는 값). 칸 이름은 명세 1과 같은 뜻 */
+export type TodoFields = {
+  kind: TodoKind;
+  title: string;
+  /** 한 번짜리는 그날, 반복은 시작일 ("YYYY-MM-DD") */
+  date: string;
+  /** "HH:MM". timeHint와 둘 중 하나만. 둘 다 null이면 시각 미정 (알림 없음) */
+  time: string | null;
+  timeHint: TimeHint | null;
+  repeat: Repeat | null;
+};
+
+/** T2 상세 (B `GET /senior/todos/{id}`, server-b/README.md "상세 응답") */
+export type TodoDetail = TodoFields & {
+  todoId: string;
+  sourceType: 'voice' | 'manual' | string;
+  /** 그 할 일의 시각 "HH:MM" (`time_hint`는 기본 시각으로 바꾼 값). null이면 시각 미정 */
+  clock: string | null;
+  /** 다음에 알릴 시각 (ISO). 끝낸 회차·지난 시각은 건너뜀. 지난 한 번짜리면 null */
+  nextAt: string | null;
+  /** nextAt에 폰으로 실제 알림이 가는지. B에 폰으로 보내는 발송기가 없으면 늘 false (없는 칸도 false로 봄) */
+  reminder: boolean;
+  /** 오늘 회차 (없으면 null) */
+  today: { occurrenceDate: string; at: string | null; completedAt: string | null } | null;
+  /** 반복만: 이번 주 월~일 */
+  week: { date: string; occurs: boolean; completed: boolean }[] | null;
+  /** 말로 등록한 것만: 그때 하신 말 (어르신 본인에게만) */
+  spoken: { originalText: string; saidOn: string } | null;
+};
+
+type DetailRow = {
+  todo_id: string;
+  kind: TodoKind;
+  title: string;
+  date: string;
+  time: string | null;
+  time_hint: TimeHint | null;
+  repeat: Repeat | null;
+  source_type: string;
+  clock: string | null;
+  next_at: string | null;
+  reminder?: boolean;
+  today: { occurrence_date: string; at: string | null; completed: boolean; completed_at: string | null } | null;
+  week: { date: string; occurs: boolean; completed: boolean }[] | null;
+  spoken: { original_text: string; said_on: string } | null;
+};
+
+function toDetail(d: DetailRow): TodoDetail {
+  return {
+    todoId: d.todo_id,
+    kind: d.kind,
+    title: d.title,
+    date: d.date,
+    time: d.time,
+    timeHint: d.time_hint,
+    repeat: d.repeat,
+    sourceType: d.source_type,
+    clock: d.clock,
+    nextAt: d.next_at,
+    reminder: d.reminder === true,
+    today: d.today && {
+      occurrenceDate: d.today.occurrence_date,
+      at: d.today.at,
+      completedAt: d.today.completed ? d.today.completed_at : null,
+    },
+    week: d.week,
+    spoken: d.spoken && { originalText: d.spoken.original_text, saidOn: d.spoken.said_on },
+  };
+}
+
+/** 없는 할 일(지운 것, 남의 것 포함)이면 null */
+export async function fetchTodoDetail(userId: string, todoId: string): Promise<TodoDetail | null> {
+  try {
+    const d = await getJson<DetailRow>(
+      `${Api.todo}/senior/todos/${encodeURIComponent(todoId)}?user_id=${encodeURIComponent(userId)}`,
+    );
+    return toDetail(d);
+  } catch (e) {
+    // 없는 할 일만 null. 경로가 없을 때의 404(mock에 붙은 경우 등 설정 문제)는 오류로 보여서 가리지 않음
+    if (e instanceof ApiError && e.status === 404 && e.code === 'TODO_NOT_FOUND') return null;
+    throw e;
+  }
+}
+
+function fieldsBody(f: Partial<TodoFields>) {
+  return {
+    ...(f.kind !== undefined && { kind: f.kind }),
+    ...(f.title !== undefined && { title: f.title }),
+    ...(f.date !== undefined && { date: f.date }),
+    // time·time_hint는 B에서 한 묶음이라 하나라도 바꾸면 둘 다 보냄
+    ...((f.time !== undefined || f.timeHint !== undefined) && { time: f.time ?? null, time_hint: f.timeHint ?? null }),
+    ...(f.repeat !== undefined && { repeat: f.repeat }),
+  };
+}
+
+/** 손으로 추가 (T3, `source_type: "manual"`). requestId는 누를 때마다 새로, 다시 보낼 때만 같은 값 */
+export async function createTodo(
+  userId: string,
+  fields: TodoFields,
+  requestId: string,
+): Promise<{ todoId: string; nextAt: string | null; reminder: boolean }> {
+  const data = await sendJson<{ todo_id: string; next_at: string | null; reminder?: boolean }>(
+    'POST',
+    `${Api.todo}/senior/todos`,
+    {
+      request_id: requestId,
+      user_id: userId,
+      ...fieldsBody(fields),
+    },
+  );
+  return { todoId: data.todo_id, nextAt: data.next_at, reminder: data.reminder === true };
+}
+
+/** 고치기 (T3). 바꾼 칸만 보냄. 돌려주는 값은 상세와 같은 모양 */
+export async function updateTodo(userId: string, todoId: string, changes: Partial<TodoFields>): Promise<TodoDetail> {
+  const d = await sendJson<DetailRow>('PATCH', `${Api.todo}/senior/todos/${encodeURIComponent(todoId)}`, {
+    user_id: userId,
+    ...fieldsBody(changes),
+  });
+  return toDetail(d);
+}
+
+/** 지우기 (T4). 이미 지운 할 일이어도 성공 (응답을 못 받고 다시 누른 경우) */
+export async function deleteTodo(userId: string, todoId: string): Promise<void> {
+  await sendJson(
+    'DELETE',
+    `${Api.todo}/senior/todos/${encodeURIComponent(todoId)}?user_id=${encodeURIComponent(userId)}`,
   );
 }
 
@@ -153,7 +288,7 @@ export type GuardianAlert = {
   receivedAt: string;
   /**
    * 보호자가 앱에서 처음 연 시각. null이면 아직 안 열어 봄.
-   * undefined면 서버가 알려 주지 않음 (지금 mock은 #76이 들어가야 `opened_at`을 줌)
+   * undefined면 서버가 알려 주지 않음 (#76 전의 mock)
    */
   openedAt?: string | null;
 };
@@ -200,6 +335,7 @@ export type GuardianAlertDetail = GuardianAlert & {
 /**
  * 알림 하나. mock 전용 `GET /alerts/{alert_id}`. 없는 알림이면 null.
  * 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76): phone을 함께 주고, 열면 "열어 본 기록"을 남김.
+ * mock의 GET은 아무것도 바꾸지 않아서, 열어 본 기록은 따로 `markAlertOpened`로 남깁니다.
  */
 export async function fetchGuardianAlert(alertId: string): Promise<GuardianAlertDetail | null> {
   let a: {
@@ -238,4 +374,14 @@ export async function fetchGuardianAlert(alertId: string): Promise<GuardianAlert
     emergencyAlertConsent: null,
     phone: a.phone ?? null,
   };
+}
+
+/**
+ * 보호자가 G5에서 알림을 봤다고 남김 (#76 "열어 본 기록"). mock 전용 `POST /alerts/{alert_id}/opened`:
+ * 아직 안 보낸 줄(5분 뒤 재알림, 방해 금지로 미룬 알림·후속 푸시)을 모두 취소하고 처음 연 시각을 `opened_at`에 남김.
+ * 다시 불러도 취소만 다시 하고 처음 시각은 그대로라 여러 번 불러도 됩니다.
+ * TODO: 실제 B 앱 API에서는 `GET /guardian/alerts/{id}`가 이걸 같이 하므로 이 호출을 지움
+ */
+export async function markAlertOpened(alertId: string): Promise<void> {
+  await sendJson('POST', `${Api.alert}/alerts/${encodeURIComponent(alertId)}/opened`);
 }

@@ -94,9 +94,12 @@ class TurnRouter:
         action, self.safety.action = self.safety.action, None
         if said is not None:
             # 사기·응급 경고와 그 대답은 횟수에 세지 않는다 (명세 6 "세지 않는 것")
+            self._overheard(text)
             return Turn(said, SAFETY, conv.conversation_id, action)
 
         admission = self.usage.admit(conv)
+        if admission in (NO_ACCOUNT, CLOSED):
+            self._overheard(text)
         if admission == NO_ACCOUNT:
             return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action)
         if admission == CLOSED:
@@ -111,6 +114,11 @@ class TurnRouter:
             if said is not None:
                 return Turn(said, TODOS, conv.conversation_id, action)
         return Turn(None, None, conv.conversation_id, action)
+
+    def _overheard(self, text: str) -> None:
+        """할 일 흐름이 받지 않은 말도 '바로 앞 말'로 알려 준다 (할 일 문지기, #94)."""
+        if self.todos is not None:
+            self.todos.overhear(text)
 
     def flush(self) -> int:
         """B에 못 보낸 것을 모두 다시 보낸다. 아직 못 보낸 수 (긴급 알림 + 앞 대화 흐름 + 사용량 기록).

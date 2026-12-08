@@ -1,11 +1,15 @@
 import { Api } from '@/api/config';
 
-/** 명세 공통 에러 형식 {"error": {"code", "message"}}를 받은 오류. 네트워크 실패는 code "NETWORK" */
+/**
+ * 명세 공통 에러 형식 {"error": {"code", "message"}}를 받은 오류. 네트워크 실패는 code "NETWORK".
+ * detail: error 안의 나머지 칸 (예: `409 DUPLICATE_TODO`의 `existing_todo_id`)
+ */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly detail: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = 'ApiError';
@@ -56,8 +60,9 @@ async function requestJson<T>(method: string, url: string, body: unknown, timeou
     clearTimeout(timer);
   }
   if (!res.ok) {
-    const err = (data as { error?: { code?: string; message?: string } } | null)?.error;
-    throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `HTTP ${res.status}`);
+    const err = (data as { error?: { code?: string; message?: string } & Record<string, unknown> } | null)?.error;
+    const { code, message, ...detail } = err ?? {};
+    throw new ApiError(res.status, code ?? 'HTTP_ERROR', message ?? `HTTP ${res.status}`, detail);
   }
   return data as T;
 }

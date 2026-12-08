@@ -1,14 +1,10 @@
 import datetime as dt
-import json
 import tempfile
-import threading
 import unittest
-import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from companion.api_server import Sessions, make_handler
+from companion.api_server import Sessions, create_app
 from companion.chat.store import AI, SENIOR, ConversationLog
 from companion.clock import KST
 from companion.recommend import speech
@@ -29,6 +25,7 @@ from companion.recommend.ideas import (
     build_user_message,
     to_ideas,
 )
+from fastapi.testclient import TestClient
 
 from tests.test_b_client import StubB, error
 from tests.test_safety import FakeMessages, reply
@@ -321,25 +318,16 @@ class ApiTest(unittest.TestCase):
     def test_홈_카드용_추천(self):
         recs = recommender(FakeIdeas([IDEA_POOL, IDEA_WALK]), FakeMeetups({"수중 걷기": [POOL]}))
         session = SimpleNamespace(recommend=recs.recommend)
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Sessions(lambda uid: session)))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{server.server_address[1]}"
-        try:
-            with urllib.request.urlopen(f"{url}/recommendations?user_id=u_123") as r:
-                body = json.loads(r.read())
-            first = body["recommendations"][0]
-            self.assertEqual((first["activity"], first["meetup"]["meetup_id"], first["notice"]),
-                             ("수중 걷기", "mt_16", speech.MONEY_NOTICE))
-            self.assertEqual(len(body["recommendations"]), 2)
-            for bad in ("/recommendations", "/recommendations?user_id=123", "/recommendations?user_id=u_1%0A"):
-                with self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(url + bad)
-                self.assertEqual(caught.exception.code, 400, bad)
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(url + "/x")
-            self.assertEqual(caught.exception.code, 404)
-        finally:
-            server.shutdown()
+        client = TestClient(create_app(Sessions(lambda uid: session), flush_every=None))
+        body = client.get("/recommendations?user_id=u_123").json()
+        first = body["recommendations"][0]
+        self.assertEqual((first["activity"], first["meetup"]["meetup_id"], first["notice"]),
+                         ("수중 걷기", "mt_16", speech.MONEY_NOTICE))
+        self.assertEqual(len(body["recommendations"]), 2)
+        for bad in ("/recommendations", "/recommendations?user_id=123", "/recommendations?user_id=u_1%0A"):
+            r = client.get(bad)
+            self.assertEqual((r.status_code, r.json()["error"]["code"]), (400, "INVALID_REQUEST"), bad)
+        self.assertEqual(client.get("/x").status_code, 404)
 
 
 if __name__ == "__main__":

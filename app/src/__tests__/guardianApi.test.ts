@@ -1,4 +1,4 @@
-import { fetchGuardianAlert, fetchGuardianReport, fetchGuardianReports } from '@/api/b';
+import { fetchGuardianAlert, fetchGuardianReport, fetchGuardianReports, markAlertOpened } from '@/api/b';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -28,6 +28,18 @@ const mockAlert = {
   responded_at: '2026-11-27T14:05:43+09:00',
   phone: null,
 };
+
+describe('markAlertOpened (mock POST /alerts/{id}/opened)', () => {
+  it('본문 없이 POST, 오류는 그대로', async () => {
+    const fetchMock = respond(200, { alert_id: 'al_001', deliveries: [], opened_at: '2026-11-27T14:10:00+09:00' });
+    await expect(markAlertOpened('al_001')).resolves.toBeUndefined();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8049/alerts/al_001/opened');
+    expect(init).toMatchObject({ method: 'POST', body: undefined });
+    respond(404, { error: { code: 'NOT_FOUND', message: '없는 alert_id입니다' } });
+    await expect(markAlertOpened('al_999')).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' });
+  });
+});
 
 describe('fetchGuardianAlert (mock GET /alerts/{id})', () => {
   it('화면에 쓰는 모양으로. 긴급 알림 동의는 아직 모름(null) → 근거 발화 숨김', async () => {

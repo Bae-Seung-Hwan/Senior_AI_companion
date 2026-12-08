@@ -16,6 +16,9 @@ def raw(**over):
     return item
 
 
+TODO_TEXT = "내일 세 시 반 치과"  # 문지기(gate.py)를 지나는 말
+
+
 class FakeMessages:
     def __init__(self, text="", stop_reason="end_turn", error=None):
         self.text, self.stop_reason, self.error = text, stop_reason, error
@@ -85,26 +88,42 @@ class ExtractorTest(unittest.TestCase):
 
     def test_할_일_없음(self):
         ex, _ = extractor(text='{"todos": []}')
+        self.assertEqual(ex.extract(TODO_TEXT, TODAY), [])
+
+    def test_할_일일_수_없는_말은_Claude를_부르지_않음(self):
+        ex, messages = extractor(text='{"todos": []}')
         self.assertEqual(ex.extract("날씨 좋네요", TODAY), [])
+        self.assertEqual(messages.calls, [])
+
+    def test_바로_앞_말에_때가_있으면_부름(self):
+        ex, messages = extractor(text='{"todos": []}')
+        ex.extract("치과 가야 하거든", TODAY, recent=("안녕하세요", "내일은 좀 바빠"))
+        self.assertEqual(len(messages.calls), 1)
+
+    def test_문지기를_끄면_늘_부름(self):
+        messages = FakeMessages(text='{"todos": []}')
+        ex = ClaudeTodoExtractor(client=SimpleNamespace(messages=messages), api_errors=(ConnectionError,), gate=None)
+        ex.extract("날씨 좋네요", TODAY)
+        self.assertEqual(len(messages.calls), 1)
 
     def test_거절이나_잘림은_빈_결과(self):
         for stop in ("refusal", "max_tokens"):
             ex, _ = extractor(text='{"todos": [', stop_reason=stop)
-            self.assertEqual(ex.extract("…", TODAY), [])
+            self.assertEqual(ex.extract(TODO_TEXT, TODAY), [])
 
     def test_JSON_아님(self):
         ex, _ = extractor(text="죄송해요")
-        self.assertEqual(ex.extract("…", TODAY), [])
+        self.assertEqual(ex.extract(TODO_TEXT, TODAY), [])
 
     def test_API_오류는_ExtractionError(self):
         ex, _ = extractor(error=ConnectionError("down"))
         with self.assertRaises(ExtractionError):
-            ex.extract("…", TODAY)
+            ex.extract(TODO_TEXT, TODAY)
 
     def test_프로그래밍_오류는_그대로_터짐(self):
         ex, _ = extractor(error=TypeError("unexpected keyword"))
         with self.assertRaises(TypeError):
-            ex.extract("…", TODAY)
+            ex.extract(TODO_TEXT, TODAY)
 
 
 if __name__ == "__main__":
