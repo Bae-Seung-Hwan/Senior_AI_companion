@@ -66,8 +66,9 @@ def load_user(conn, ref: object) -> User:
     return User(id=row["id"], role=row["role"], tz=tz, hint_times=hints, quiet_start=quiet[0], quiet_end=quiet[1])
 
 
-def require_senior(user: User) -> User:
-    """할 일 API는 어르신 계정만. 보호자는 어르신의 할 일을 추가·고치기·끝내기 할 수 없음 (senior-todos.md, MVP)."""
+def require_senior(user: User, message: str = "어르신 계정만 할 일을 쓸 수 있습니다") -> User:
+    """어르신 계정만 쓰는 API (할 일, 보호자 번호). 보호자는 어르신의 할 일을 추가·고치기·끝내기 할 수 없음
+    (senior-todos.md, MVP). 기본 문구는 할 일 API용이라, 다른 API는 message를 넘김."""
     if user.role != "senior":
-        raise ApiError(403, "NOT_SENIOR", "어르신 계정만 할 일을 쓸 수 있습니다")
+        raise ApiError(403, "NOT_SENIOR", message)
     return user
