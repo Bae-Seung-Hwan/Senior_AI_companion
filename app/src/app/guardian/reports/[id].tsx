@@ -2,7 +2,7 @@ import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useRef } from 'react';
 import { View } from 'react-native';
 
-import { fetchGuardianReport, markReportOpened, type GuardianReport } from '@/api/b';
+import { fetchGuardianReport, fetchGuardianSenior, markReportOpened, type GuardianReport } from '@/api/b';
 import { Api } from '@/api/config';
 import { CallButton } from '@/components/CallButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
@@ -17,6 +17,7 @@ import { useLoad } from '@/lib/useLoad';
  * B `GET /guardian/reports/{id}`가 공유 범위를 적용해서 줌. 공유하지 않은 항목은 칸 자체가 없음.
  * 화면이 보이는 동안 받아 오면 열어 본 기록을 남김 (`POST …/opened`, 방해 금지로 미룬 푸시 취소).
  * 받아 오는 사이에 화면을 떠났으면 남기지 않음. 기록이 실패해도 화면은 그대로
+ * 전화 번호는 `GET /guardian/seniors`에서 따로 받음 (푸시로 바로 열었을 때도). 못 받아도 요약은 보이고, 버튼은 안내
  */
 export default function GuardianReportScreen() {
   const { id: raw } = useLocalSearchParams<{ id: string | string[] }>();
@@ -31,6 +32,9 @@ export default function GuardianReportScreen() {
     [id],
   );
   const [state, reload] = useLoad(load, onLoaded);
+  const loadSenior = useCallback(() => fetchGuardianSenior(Api.demoGuardianId, Api.demoSeniorId), []);
+  const [senior] = useLoad(loadSenior);
+  const phone = senior.status === 'ok' ? (senior.data?.phone ?? null) : null;
   useFocusEffect(
     useCallback(() => {
       focused.current = true;
@@ -60,8 +64,7 @@ export default function GuardianReportScreen() {
                 ))}
               </View>
             ))}
-            {/* TODO: 어르신 번호는 B 앱 API `GET /guardian/seniors`의 phone (#76). mock엔 없어서 누르면 안내 */}
-            <CallButton label="어르신께 전화" number={null} hint="휴대폰 전화 앱을 엽니다" />
+            <CallButton label="어르신께 전화" number={phone} hint="휴대폰 전화 앱을 엽니다" />
           </>
         )}
       </Screen>

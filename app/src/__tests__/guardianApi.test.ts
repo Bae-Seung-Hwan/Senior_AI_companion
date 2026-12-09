@@ -3,6 +3,8 @@ import {
   fetchGuardianAlert,
   fetchGuardianReport,
   fetchGuardianReports,
+  fetchGuardianSenior,
+  fetchGuardianSeniors,
   markAlertOpened,
   markReportOpened,
 } from '@/api/b';
@@ -38,6 +40,30 @@ const mockAlert = {
   emergency_alert_consent: true,
   phone: '+821011112222',
 };
+
+describe('fetchGuardianSeniors (B GET /guardian/seniors)', () => {
+  const body = {
+    seniors: [
+      { senior_id: 'u_123', senior_name: '김영자 님', phone: '+821098765432' },
+      { senior_id: 'u_456', senior_name: '박정호 님', phone: null },
+    ],
+  };
+
+  it('보호자 user_id로 연결된 어르신 호칭·번호를, 화면에 쓰는 모양으로', async () => {
+    const fetch = respond(200, body);
+    expect(await fetchGuardianSeniors('u_789')).toEqual([
+      { seniorId: 'u_123', seniorName: '김영자 님', phone: '+821098765432' },
+      { seniorId: 'u_456', seniorName: '박정호 님', phone: null },
+    ]);
+    expect(fetch.mock.calls[0][0]).toBe('http://127.0.0.1:8042/guardian/seniors?user_id=u_789');
+  });
+
+  it('fetchGuardianSenior: 그 어르신만, 연결이 없으면 null', async () => {
+    respond(200, body);
+    expect((await fetchGuardianSenior('u_789', 'u_456'))?.seniorName).toBe('박정호 님');
+    expect(await fetchGuardianSenior('u_789', 'u_999')).toBeNull();
+  });
+});
 
 describe('fetchAlerts (B GET /guardian/seniors/{id}/alerts)', () => {
   it('보호자 user_id로 그 어르신의 알림을, 화면에 쓰는 모양으로', async () => {

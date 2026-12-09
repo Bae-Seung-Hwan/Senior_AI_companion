@@ -16,6 +16,7 @@
     POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
     PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
     POST   /guardian-reports/daily                         명세 3 하루 요약 (A → B, 서버 키). 저장만, 발송은 #52
+    GET    /guardian/seniors?user_id=…                     연결된 어르신의 호칭·번호 (G1, 앱)
     GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
     GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
     GET    /guardian/alerts/{alert_id}?user_id=…           알림 상세 (G5, 앱). 아무것도 바꾸지 않음
@@ -279,6 +280,10 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
 
     def guardian(conn, ref, settings) -> User:
         return alerts.require_guardian(load_user(conn, app_user_ref(ref, settings)))
+
+    @app.get("/guardian/seniors")
+    def guardian_seniors(conn: Db, settings: Conf, user_id: str | None = None):
+        return guardians.for_guardian(conn, guardian(conn, user_id, settings))
 
     @app.get("/guardian/alerts")
     def guardian_alerts(conn: Db, settings: Conf, user_id: str | None = None):

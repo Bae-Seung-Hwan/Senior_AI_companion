@@ -617,9 +617,27 @@ curl "http://127.0.0.1:8042/senior/guardians?user_id=u_123"
 - 사람·순서는 `GET /users/{user_id}`의 `guardians`와 같음. 보호자 계정이면 `403 NOT_SENIOR`
 - 보호자 번호는 처음엔 없음(`null`). 전화 앱 열기를 확인할 때 `PATCH /mock/users/u_789` `{"phone": "+821012345678"}`로 넣음 (E.164만). 명세 7 응답에는 나오지 않음
 
+### 보호자 앱 어르신 호칭·번호: `GET /guardian/seniors?user_id=` (#51)
+
+**B 보호자 앱 API**입니다. 실제 B 서버와 같은 모양이라 보호자 홈(G1)이 호칭을, 요약 상세(G3)가 전화 버튼 번호를 여기서 가져갑니다.
+
+```bash
+curl "http://127.0.0.1:8042/guardian/seniors?user_id=u_789"
+```
+
+```json
+{ "seniors": [{ "senior_id": "u_123", "senior_name": "김영자 님", "phone": null },
+              { "senior_id": "u_456", "senior_name": "박정호 님", "phone": null }] }
+```
+
+- 그 보호자와 연결된 어르신, 연결한 순서대로. 어르신 계정이면 `403 NOT_GUARDIAN`
+- 호칭이 없으면 `"어르신"` (mock에는 실명이 없음. B는 실명 + " 님")
+- 어르신 번호는 처음엔 없음. `PATCH /mock/users/u_123` `{"phone": "+821098765432"}`로 넣음
+- mock은 보지 않은 사용자도 부르면 u_789와 연결된 어르신으로 만들어서, 그 뒤로 목록에 같이 나옴
+
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
-- `PATCH /mock/users/{user_id}`: `plan`, `display_name`, `area_name`, `sharing`만 바꿈 (보호자 계정은 `phone`도, #103). 예) `{"plan": "premium"}`, `{"sharing": {"health": true}}`, `{"area_name": null}`(지역 미설정 흐름 확인). 등급을 바꾸면 6번 한도에 바로 반영
+- `PATCH /mock/users/{user_id}`: `plan`, `display_name`, `area_name`, `sharing`, `phone`만 바꿈 (`phone`은 #103·#51 앱 API에만 나옴). 예) `{"plan": "premium"}`, `{"sharing": {"health": true}}`, `{"area_name": null}`(지역 미설정 흐름 확인). 등급을 바꾸면 6번 한도에 바로 반영
 - `POST /mock/usage/{user_id}/reset`: 오늘 횟수 비우기 (어제 기록은 남김)
 - `X-Mock-Fail` / `X-Mock-Delay`: **GET에도 됩니다.** 6-1이 실패하거나 2초 넘게 걸릴 때 A가 대화를 허용하는지 확인할 때 씀
 

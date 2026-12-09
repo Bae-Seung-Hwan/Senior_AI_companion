@@ -214,18 +214,25 @@ export async function deleteTodo(userId: string, todoId: string): Promise<void> 
   );
 }
 
-export type SeniorProfile = { userId: string; displayName: string | null };
-
-export async function fetchSenior(userId: string): Promise<SeniorProfile> {
-  const u = await getJson<{ user_id: string; display_name: string | null }>(
-    `${Api.user}/users/${encodeURIComponent(userId)}`,
-  );
-  return { userId: u.user_id, displayName: u.display_name };
-}
-
 export type MoodLevel = 'good' | 'normal' | 'low';
 
 const guardianQuery = (guardianId: string) => `user_id=${encodeURIComponent(guardianId)}`;
+
+/** 보호자와 연결된 어르신 하나. 호칭(없으면 B가 실명 + " 님")과 번호(없으면 null) */
+export type GuardianSenior = { seniorId: string; seniorName: string; phone: string | null };
+
+/** G1: 연결된 어르신 목록, 연결한 순서대로 (B `GET /guardian/seniors`). G3 전화 버튼도 이 번호를 씀 */
+export async function fetchGuardianSeniors(guardianId: string): Promise<GuardianSenior[]> {
+  const data = await getJson<{ seniors: { senior_id: string; senior_name: string; phone: string | null }[] }>(
+    `${Api.user}/guardian/seniors?${guardianQuery(guardianId)}`,
+  );
+  return data.seniors.map((s) => ({ seniorId: s.senior_id, seniorName: s.senior_name, phone: s.phone }));
+}
+
+/** 목록에서 그 어르신. 연결이 끊겼거나 못 받았으면 null (화면은 "어르신", 전화 버튼은 안내) */
+export async function fetchGuardianSenior(guardianId: string, seniorId: string): Promise<GuardianSenior | null> {
+  return (await fetchGuardianSeniors(guardianId)).find((s) => s.seniorId === seniorId) ?? null;
+}
 
 /** G2 목록·G1 홈 카드의 요약 한 줄. 날짜 + brief만 (기분·일정 미리보기 없음) */
 export type GuardianReportSummary = {

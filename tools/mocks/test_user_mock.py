@@ -233,12 +233,40 @@ class SeniorGuardiansTest(unittest.TestCase):
         self.assertEqual(error_code(self.store.senior_guardians, "u_789"), (403, "NOT_SENIOR"))
         self.assertEqual(error_code(self.store.senior_guardians, "u_unknown"), (404, "USER_NOT_FOUND"))
         self.assertEqual(error_code(self.store.senior_guardians, None), (400, "INVALID_REQUEST"))
-        # 어르신 번호는 이 mock에서 바꾸지 않음, 보호자 번호는 E.164만
-        self.assertEqual(error_code(self.store.patch_user, "u_123", {"phone": "+821012345678"}),
-                         (400, "INVALID_REQUEST"))
+        # 번호는 E.164만
         for phone in ("010-1234-5678", "+٠١٠١٢٣٤٥٦٧٨", "+0101234567", "+8210123"):  # 아랍 숫자, 0으로 시작, 7자리
             with self.subTest(phone=phone):
                 self.assertEqual(error_code(self.store.patch_user, "u_789", {"phone": phone}), (400, "INVALID_REQUEST"))
+
+
+class GuardianSeniorsTest(unittest.TestCase):
+    """보호자 앱 G1 어르신 호칭·번호 (#51). 실제 B GET /guardian/seniors와 같은 모양."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    def test_연결된_어르신_호칭과_번호(self):
+        self.store.patch_user("u_123", {"phone": "+821098765432"})
+        self.assertNotIn("phone", self.store.get_user("u_123")[1])  # 명세 7 응답에는 넣지 않음
+        self.assertEqual(self.store.guardian_seniors("u_789"), (200, {"seniors": [
+            {"senior_id": "u_123", "senior_name": "김영자 님", "phone": "+821098765432"},
+            {"senior_id": "u_456", "senior_name": "박정호 님", "phone": None},
+        ]}))
+
+    def test_연결한_순서_호칭이_없으면_어르신(self):
+        self.store.users["u_456"]["guardians"][0]["linked_at"] = "2026-11-19T09:00:00+09:00"
+        self.store.users["u_456"]["display_name"] = None
+        self.assertEqual([(s["senior_id"], s["senior_name"]) for s in self.store.guardian_seniors("u_789")[1]["seniors"]],
+                         [("u_456", "어르신"), ("u_123", "김영자 님")])
+
+    def test_연결을_끊은_어르신은_안_보임(self):
+        self.store.users["u_456"]["guardians"] = []
+        self.assertEqual([s["senior_id"] for s in self.store.guardian_seniors("u_789")[1]["seniors"]], ["u_123"])
+
+    def test_오류_코드(self):
+        self.assertEqual(error_code(self.store.guardian_seniors, "u_123"), (403, "NOT_GUARDIAN"))
+        self.assertEqual(error_code(self.store.guardian_seniors, "u_unknown"), (404, "USER_NOT_FOUND"))
+        self.assertEqual(error_code(self.store.guardian_seniors, None), (400, "INVALID_REQUEST"))
 
 
 class TimezoneTest(unittest.TestCase):
@@ -352,6 +380,10 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((status, body["guardians"][0]["guardian_id"]), (200, "u_789"))
         status, body = self.call("GET", "/senior/guardians")
         self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"))
+
+    def test_보호자_앱_어르신_목록(self):
+        status, body = self.call("GET", "/guardian/seniors?user_id=u_789")
+        self.assertEqual((status, body["seniors"][0]["senior_id"]), (200, "u_123"))
 
     def test_없는_경로와_사용자(self):
         status, resp = self.call("GET", "/users/u_unknown")
