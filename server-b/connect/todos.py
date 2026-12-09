@@ -277,6 +277,11 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice", *,
                 if v["repeat_freq"] is not None:
                     dup = _repeat_dup_id(conn, user, v, now.astimezone(user.tz).date())
                     if dup is not None:
+                        # 잠금을 기다리는 사이 같은 request_id의 첫 요청이 커밋됐으면 찾은 것은 그 할 일.
+                        # 409가 아니라 처음 결과 200 (#107 A 재리뷰)
+                        again = _by_request_id(conn, rid)
+                        if again:
+                            return _same_request(conn, again, user, delivers)
                         raise _duplicate(dup)
                 row = conn.execute(
                     f"""
