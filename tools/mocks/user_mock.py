@@ -14,8 +14,9 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     GET   /usage/{user_id}/today         6-1. 대화 시작 전 확인
     POST  /usage/conversations           6-2. 대화 1회 기록
     GET   /senior/guardians?user_id=     어르신 앱: 보호자 목록 + 번호 (#103, 명세 7이 아닌 B 앱 API. 실제 B와 같은 모양)
-    PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing.
-                                         보호자 계정은 phone도: {"phone": "+821012345678"} 또는 null)
+    GET   /guardian/seniors?user_id=     보호자 앱 G1: 어르신 목록 + 호칭·번호 (#51, 실제 B와 같은 모양)
+    PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing,
+                                         phone: {"phone": "+821012345678"} 또는 null)
     POST  /mock/usage/{user_id}/reset    오늘 횟수 비우기 (mock 전용)
     GET   /health                        살아 있는지 확인
 
@@ -28,7 +29,7 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     u_456           어르신, premium (무제한), 지역 "부산 해운대구"
     u_no_guardian   어르신, 무료, 보호자 없음
     u_789           보호자 계정 (sharing은 null, preferences는 보호자 자신의 방해 금지 시간). 호칭 "지은 님",
-                    번호는 처음엔 없음 (PATCH /mock/users/u_789 {"phone": …}로 넣음)
+                    번호는 처음엔 없음 (PATCH /mock/users/u_789 {"phone": …}로 넣음. 어르신 번호도 같음)
     u_unknown       404 USER_NOT_FOUND
     그 밖의 사용자    어르신, 무료, 호칭·지역 없음, 보호자 u_789, 공유 안 함
 
@@ -55,8 +56,8 @@ from _common import (
 
 PLANS = {"free", "basic", "premium"}
 SECTIONS = ("schedule", "health", "mood")
-PATCHABLE = {"plan", "display_name", "area_name", "sharing"}
-GUARDIAN_PATCHABLE = PATCHABLE | {"phone"}  # 보호자 번호는 #103 앱 API에만 나옴 (명세 7 응답에는 넣지 않음)
+# 번호는 앱 API(#103 보호자 번호, #51 어르신 번호)에만 나옴 (명세 7 응답에는 넣지 않음)
+PATCHABLE = {"plan", "display_name", "area_name", "sharing", "phone"}
 DEFAULT_FREE_LIMIT = 10  # 임시값 (#67 회의에서 정할 것)
 GUARDIAN_ID = "u_789"
 DEFAULT_TIMEZONE = "Asia/Seoul"
@@ -130,7 +131,7 @@ class Store:
         self.lock = threading.Lock()
         self.users = seed_users()
         self.conversations = {}  # request_id → {"user_id", "date", "response"}
-        self.phones = {}  # 보호자 user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians에만
+        self.phones = {}  # user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians·/guardian/seniors에만
 
     # --- 7. 사용자 ---
 
@@ -145,12 +146,11 @@ class Store:
             return 200, copy.deepcopy(self._user(user_id))
 
     def patch_user(self, user_id, body):
-        """mock 전용: plan, display_name, area_name, sharing({schedule: true, …})만 바꾼다. 보호자는 phone도."""
+        """mock 전용: plan, display_name, area_name, sharing({schedule: true, …}), phone만 바꾼다."""
         with self.lock:
             user = self._user(user_id)
-            allowed = GUARDIAN_PATCHABLE if user["role"] == "guardian" else PATCHABLE
-            if not isinstance(body, dict) or not body or set(body) - allowed:
-                raise invalid("plan / display_name / area_name / sharing 만 바꿀 수 있습니다 (보호자는 phone도)")
+            if not isinstance(body, dict) or not body or set(body) - PATCHABLE:
+                raise invalid("plan / display_name / area_name / sharing / phone 만 바꿀 수 있습니다")
             phone = body.get("phone")
             # E.164: + 뒤 0이 아닌 숫자로 시작하는 ASCII 숫자 8~15자리 (isdigit은 아랍 숫자 등도 통과시킴)
             if phone is not None and (not isinstance(phone, str) or not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone)):
@@ -196,6 +196,27 @@ class Store:
                             "display_name": guardian.get("display_name") or None,
                             "phone": self.phones.get(g["guardian_id"])})
             return 200, {"guardians": out}
+
+    # --- 보호자 앱 G1: 어르신 호칭·번호 (#51) ---
+
+    def guardian_seniors(self, user_id):
+        """실제 B GET /guardian/seniors와 같은 모양. 그 보호자와 연결된 어르신, 연결한 순서대로.
+
+        mock에는 실명이 없어서 호칭이 없으면 "어르신" (B는 실명 + " 님"). 알림 mock의 senior_name과 같음.
+        """
+        with self.lock:
+            user = self._user(user_id)
+            if user["role"] != "guardian":
+                raise ApiError(403, "NOT_GUARDIAN", "보호자 계정만 어르신 목록을 볼 수 있습니다")
+            linked = sorted(
+                ((g["linked_at"], u["user_id"]) for u in self.users.values() if u["role"] == "senior"
+                 for g in u["guardians"] if g["guardian_id"] == user_id),
+            )
+            return 200, {"seniors": [
+                {"senior_id": sid, "senior_name": self.users[sid]["display_name"] or "어르신",
+                 "phone": self.phones.get(sid)}
+                for _, sid in linked
+            ]}
 
     # --- 6. 사용량 ---
 
@@ -274,6 +295,8 @@ def make_handler(store):
                 return store.record(body)
             if method == "GET" and path == "/senior/guardians":
                 return store.senior_guardians(query.get("user_id", [None])[0])
+            if method == "GET" and path == "/guardian/seniors":
+                return store.guardian_seniors(query.get("user_id", [None])[0])
             if method == "PATCH" and len(parts) == 3 and parts[:2] == ["mock", "users"]:
                 return store.patch_user(parts[2], body)
             if method == "POST" and len(parts) == 4 and parts[:2] == ["mock", "usage"] and parts[3] == "reset":

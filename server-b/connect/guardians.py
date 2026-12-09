@@ -1,4 +1,5 @@
-"""어르신 앱이 보는 보호자 목록 + 번호 (#103, GET /senior/guardians).
+"""연결된 사람 목록 + 번호. 어르신 앱의 보호자 목록(#103, GET /senior/guardians)과 보호자 앱의 어르신 목록
+(#51 G1, GET /guardian/seniors, 아래 `for_guardian`).
 
 A가 응급·위기 경고 뒤 `action: "call_guardian"`을 주면 앱이 첫 번째 보호자 번호로 전화 앱을 엽니다.
 번호는 명세 7(A가 보는 사용자 정보)에 넣지 않고 앱 API로만 줍니다. 보호자 앱이 어르신 번호를
@@ -46,3 +47,26 @@ def _honorific(name: str | None) -> str | None:
 def _text(value: str | None) -> str | None:
     """빈 글자는 null로 (앱이 빈 이름·번호로 버튼을 만들지 않게)."""
     return (value.strip() or None) if value else None
+
+
+def for_guardian(conn, guardian: User) -> dict:
+    """보호자 앱 G1: 연결된 어르신의 호칭·번호 (guardian.md "번호를 주는 API"). G2·G3·G4 전화 버튼도 이 번호를 씀.
+
+    사람·순서·빈 글자는 for_senior와 같은 규칙 (활성 연결, 탈퇴한 어르신은 뺌, 연결한 순서).
+    senior_name은 alerts._senior_name과 같게 호칭, 없으면 실명 + " 님".
+    """
+    rows = conn.execute(
+        """
+        SELECT l.senior_id, s.name, s.display_name, s.phone
+          FROM guardian_links l
+          JOIN users s ON s.id = l.senior_id AND s.deleted_at IS NULL
+         WHERE l.guardian_id = %s AND l.status = 'active'
+         ORDER BY l.linked_at, l.id
+        """,
+        (guardian.id,),
+    ).fetchall()
+    return {"seniors": [
+        {"senior_id": to_ref("u", r["senior_id"]), "senior_name": _text(r["display_name"]) or _honorific(r["name"]),
+         "phone": _text(r["phone"])}
+        for r in rows
+    ]}

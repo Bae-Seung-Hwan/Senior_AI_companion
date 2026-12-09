@@ -26,6 +26,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `POST /usage/conversations` | A (서버 키) | 명세 6-2 대화 1회 기록. 처음이면 `201`, 같은 `request_id`면 `200` (횟수를 늘리지 않음). 한도를 넘어도 거절하지 않음 |
 | `GET /users/{user_id}` | A (서버 키) | 명세 7 사용자·공유 범위 (아래 "사용자 조회") |
 | `GET /guardian/alerts?user_id=` | 앱 (G1) | 연결된 어르신들의 알림, 최근 것부터 (진행 중 알림 배너) |
+| `GET /guardian/seniors?user_id=` | 앱 (G1) | 연결된 어르신의 호칭·번호, 연결한 순서대로 (아래 "보호자 번호") |
 | `GET /guardian/seniors/{senior_id}/alerts?user_id=` | 앱 (G4) | 한 어르신의 알림 기록 |
 | `GET /guardian/alerts/{alert_id}?user_id=` | 앱 (G5) | 알림 상세 + 어르신 번호 `phone`. **아무것도 바꾸지 않음** |
 | `POST /guardian/alerts/{alert_id}/opened` | 앱 (G5) | 보호자가 G5를 봄 → 그 보호자의 안 보낸 줄 취소(재알림 등), 처음 연 시각 `opened_at` |
@@ -128,6 +129,12 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - `display_name`은 보호자 호칭, 없으면 실명 + " 님" (어르신 호칭과 같은 규칙)
 - 같은 보호자는 한 번만 (활성 연결은 두 사람 사이에 하나, `guardian_links_active_pair`). 이용 정지된 보호자도 나옴: 정지는 모임 신고 때문이라 응급 연락까지 막지 않음 (긴급 알림 보호자도 같음)
 - 보호자가 번호 공개를 끄는 설정은 두지 않음: 보호자로 연결하는 것이 "응급 때 어르신이 연락할 수 있음"에 동의하는 것. 초대·연결 안내(#43)에 적기로 함
+
+반대 방향(보호자 앱 G1, #51)은 `GET /guardian/seniors?user_id=u_789` → `{"seniors": [{"senior_id": "u_123", "senior_name": "김영자 님", "phone": null}]}`
+
+- 같은 규칙: 활성 연결만, 탈퇴한 어르신은 뺌, 연결한 순서, 빈 글자는 `null`. `senior_name`은 호칭, 없으면 실명 + " 님" (G5 `senior_name`과 같음)
+- 앱은 G1 호칭·전화 버튼과 G3 전화 버튼에 씀. G5는 요청 하나로 그리려고 알림 상세의 `phone`을 그대로 씀
+- 어르신 계정이면 `403 NOT_GUARDIAN`
 - 어르신 계정만 (보호자면 `403 NOT_SENIOR`), 로그인 전이라 다른 앱 API처럼 `CONNECT_ENV=dev`에서만 열림
 
 ## 긴급 알림 (#49, 명세 4)
@@ -226,6 +233,7 @@ server-b/
     reminders.py 알림 줄 예약·취소, T6 버튼 (미루기·알겠어요)
     alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
     guardian_reports.py  보호자 하루 요약 G2 목록·G3 상세·열어 본 기록
+    guardians.py 연결된 사람 + 번호: 어르신 앱 보호자 목록(#103), 보호자 앱 어르신 목록(G1)
     push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
     notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
     usage.py     대화 사용량 (명세 6): 하루 횟수, 기록

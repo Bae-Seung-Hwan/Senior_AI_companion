@@ -37,12 +37,13 @@ EXPO_PUBLIC_USER_URL=http://192.168.0.10:8042
 EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API (A는 --host 0.0.0.0)
 ```
 
-**실제 B 서버에 붙일 때** (`server-b/README.md` "로컬에서 띄우기", 기본 8100): 할 일(T1~T4), 보호자 알림(G1 배너·G5), 하루 요약(G1·G3)은 B에 있습니다. 호칭(명세 7)은 아직 mock입니다. B는 보낸 요약만 보여 주는데 보내기(#52)가 아직 없어서, 시연하려면 DB에서 발송 줄을 `sent`로 바꿔 둡니다.
+**실제 B 서버에 붙일 때** (`server-b/README.md` "로컬에서 띄우기", 기본 8100): 할 일(T1~T4), 보호자 알림(G1 배너·G5), 하루 요약(G1·G3), 어르신 호칭·번호(G1)는 B에 있습니다. B는 보낸 요약만 보여 주는데 보내기(#52)가 아직 없어서, 시연하려면 DB에서 발송 줄을 `sent`로 바꿔 둡니다.
 
 ```bash
 EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_ALERT_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_REPORT_URL=http://127.0.0.1:8100
+EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 ```
 
 보호자 화면은 시연 보호자 `u_789`(`EXPO_PUBLIC_DEMO_GUARDIAN_ID`)로 어르신 `u_123`의 알림을 봅니다 (B 시드·mock과 같음). 웹 앱을 8081이 아닌 포트로 띄우면 B의 `CORS_ORIGINS`에 그 주소를 넣어야 브라우저가 막지 않습니다.
