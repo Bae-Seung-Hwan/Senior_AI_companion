@@ -265,10 +265,10 @@ def _priority(severity: str) -> str:
 
 
 def _guardians(conn, senior_id: int) -> list[User]:
-    """연결된(active) 보호자. 탈퇴한 보호자는 뺌."""
+    """연결된(active) 보호자. 탈퇴한 보호자는 뺌. 연결한 순서 (GET /senior/guardians, 명세 7 guardians와 같음)."""
     out = []
     for r in conn.execute(
-        "SELECT guardian_id FROM guardian_links WHERE senior_id = %s AND status = 'active' ORDER BY id",
+        "SELECT guardian_id FROM guardian_links WHERE senior_id = %s AND status = 'active' ORDER BY linked_at, id",
         (senior_id,),
     ).fetchall():
         try:

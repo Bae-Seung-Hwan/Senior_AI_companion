@@ -45,7 +45,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from . import alerts, errors, guardian_reports, profile, reminders, todos, usage
+from . import (
+    alerts,
+    errors,
+    guardian_reports,
+    guardians,
+    profile,
+    reminders,
+    todos,
+    usage,
+)
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
 from .notifier import Notifier
@@ -223,6 +232,12 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     def ack_reminder(reminder_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         user = senior(conn, body.get("user_id"), settings)
         return reminders.acknowledge(conn, user, reminder_id, now)
+
+    @app.get("/senior/guardians")
+    def senior_guardians(conn: Db, settings: Conf, user_id: str | None = None):
+        # 응급 때 앱이 "보호자분께 전화하기"로 여는 번호 (#103). 명세 7이 아니라 앱 API로만 줌
+        user = require_senior(load_user(conn, app_user_ref(user_id, settings)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
+        return guardians.for_senior(conn, user)
 
     # ─── 긴급 알림 (명세 4, #49) ───
 

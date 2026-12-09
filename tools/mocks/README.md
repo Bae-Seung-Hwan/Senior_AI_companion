@@ -601,9 +601,24 @@ curl -X POST http://127.0.0.1:8042/usage/conversations -H "Content-Type: applica
 > - "대화 1회"의 기준은 A가 정해서 기록하는 것으로 봄. mock은 받은 기록을 셀 뿐
 > - 보호자 계정의 사용량도 같은 규칙으로 셈 (명세에 없음)
 
+### 어르신 앱 보호자 번호: `GET /senior/guardians?user_id=` (#103)
+
+명세 7이 아니라 **B 어르신 앱 API**입니다. 실제 B 서버(`server-b/README.md` "보호자 번호")와 같은 모양이라 앱 대화 화면(#102)이 `call_guardian`을 받으면 여기서 번호를 가져갑니다.
+
+```bash
+curl "http://127.0.0.1:8042/senior/guardians?user_id=u_123"
+```
+
+```json
+{ "guardians": [{ "guardian_id": "u_789", "relation": "딸", "display_name": "지은 님", "phone": null }] }
+```
+
+- 사람·순서는 `GET /users/{user_id}`의 `guardians`와 같음. 보호자 계정이면 `403 NOT_SENIOR`
+- 보호자 번호는 처음엔 없음(`null`). 전화 앱 열기를 확인할 때 `PATCH /mock/users/u_789` `{"phone": "+821012345678"}`로 넣음 (E.164만). 명세 7 응답에는 나오지 않음
+
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
-- `PATCH /mock/users/{user_id}`: `plan`, `display_name`, `area_name`, `sharing`만 바꿈. 예) `{"plan": "premium"}`, `{"sharing": {"health": true}}`, `{"area_name": null}`(지역 미설정 흐름 확인). 등급을 바꾸면 6번 한도에 바로 반영
+- `PATCH /mock/users/{user_id}`: `plan`, `display_name`, `area_name`, `sharing`만 바꿈 (보호자 계정은 `phone`도, #103). 예) `{"plan": "premium"}`, `{"sharing": {"health": true}}`, `{"area_name": null}`(지역 미설정 흐름 확인). 등급을 바꾸면 6번 한도에 바로 반영
 - `POST /mock/usage/{user_id}/reset`: 오늘 횟수 비우기 (어제 기록은 남김)
 - `X-Mock-Fail` / `X-Mock-Delay`: **GET에도 됩니다.** 6-1이 실패하거나 2초 넘게 걸릴 때 A가 대화를 허용하는지 확인할 때 씀
 

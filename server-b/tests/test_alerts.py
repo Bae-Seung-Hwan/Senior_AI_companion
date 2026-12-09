@@ -155,6 +155,16 @@ def test_보호자가_여럿이면_모두에게(push_client, sender, db):
     assert sorted(p.user_id for p in sender.pushes) == [789, 790]
 
 
+def test_보호자는_연결한_순서로_GET_senior_guardians와_같음(push_client, sender, db):
+    # 나중에 들어온 줄(id가 큼)이라도 linked_at이 이르면 먼저 (#104 A 리뷰)
+    db.execute("INSERT INTO users (id, role, name) OVERRIDING SYSTEM VALUE VALUES (790, 'guardian', '박민수')")
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id, linked_at)"
+               " SELECT 123, 790, linked_at - interval '3 days' FROM guardian_links WHERE guardian_id = 789")
+    r = created(push_client)
+    assert [d["guardian_id"] for d in r["deliveries"] if d["kind"] == "alert"] == ["u_790", "u_789"]
+    assert [p.user_id for p in sender.pushes] == [790, 789]
+
+
 def test_푸시_토큰이_없으면_failed(db, db_url, clock, monkeypatch):
     monkeypatch.setattr(config_module, "DELIVERING", frozenset({"off"}))
     app = create_app(Settings(database_url=db_url, dev=True, server_key=SERVER_KEY),
