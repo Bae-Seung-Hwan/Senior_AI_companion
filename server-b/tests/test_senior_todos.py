@@ -207,7 +207,7 @@ def test_배포_모드에서는_앱_API를_막음(db, db_url, clock):
 
 
 def test_없는_경로는_명세_에러_형식(client):
-    assert error(client.get("/nope")) == (404, "NOT_FOUND")
+    assert error(client.get("/nope")) == (404, "ROUTE_NOT_FOUND")
 
 
 def test_허용하지_않는_메서드는_405와_Allow_헤더(client):

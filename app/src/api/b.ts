@@ -293,25 +293,37 @@ export type GuardianAlert = {
   openedAt?: string | null;
 };
 
-export async function fetchAlerts(seniorId: string): Promise<GuardianAlert[]> {
-  const data = await getJson<{
-    alerts: {
-      alert_id: string;
-      type: AlertType;
-      severity: 'high' | 'medium';
-      user_response: string;
-      received_at: string;
-      opened_at?: string | null;
-    }[];
-  }>(`${Api.alert}/alerts?user_id=${encodeURIComponent(seniorId)}`);
-  return data.alerts.map((a) => ({
+type AlertRow = {
+  alert_id: string;
+  type: AlertType;
+  severity: 'high' | 'medium';
+  user_response: string;
+  received_at: string;
+  opened_at?: string | null;
+};
+
+function alertFromRow(a: AlertRow): GuardianAlert {
+  return {
     alertId: a.alert_id,
     type: a.type,
     severity: a.severity,
     userResponse: a.user_response,
     receivedAt: a.received_at,
     ...(a.opened_at !== undefined && { openedAt: a.opened_at }),
-  }));
+  };
+}
+
+const guardianQuery = (guardianId: string) => `user_id=${encodeURIComponent(guardianId)}`;
+
+/**
+ * 한 어르신의 알림, 최근 것부터 (G1 진행 중 배너·G4 기록). B `GET /guardian/seniors/{senior_id}/alerts?user_id=보호자`.
+ * 연결된 어르신이 아니면 빈 목록. 보호자 계정이 아니면 403 NOT_GUARDIAN
+ */
+export async function fetchAlerts(guardianId: string, seniorId: string): Promise<GuardianAlert[]> {
+  const data = await getJson<{ alerts: AlertRow[] }>(
+    `${Api.alert}/guardian/seniors/${encodeURIComponent(seniorId)}/alerts?${guardianQuery(guardianId)}`,
+  );
+  return data.alerts.map(alertFromRow);
 }
 
 /** G5 긴급 알림 상세에 그리는 값 (명세 4-1 + 보호자 앱 전용 phone) */
@@ -333,55 +345,45 @@ export type GuardianAlertDetail = GuardianAlert & {
 };
 
 /**
- * 알림 하나. mock 전용 `GET /alerts/{alert_id}`. 없는 알림이면 null.
- * 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76): phone을 함께 주고, 열면 "열어 본 기록"을 남김.
- * mock의 GET은 아무것도 바꾸지 않아서, 열어 본 기록은 따로 `markAlertOpened`로 남깁니다.
+ * 알림 하나 (G5). B `GET /guardian/alerts/{alert_id}?user_id=보호자`. 없거나 연결되지 않은 어르신의 알림이면 null.
+ * 아무것도 바꾸지 않음: 열어 본 기록(재알림 취소)은 화면을 보여 준 뒤 `markAlertOpened`로 따로 (#86)
  */
-export async function fetchGuardianAlert(alertId: string): Promise<GuardianAlertDetail | null> {
-  let a: {
-    alert_id: string;
-    type: AlertType;
-    severity: 'high' | 'medium';
-    user_response: string;
-    received_at: string;
+export async function fetchGuardianAlert(guardianId: string, alertId: string): Promise<GuardianAlertDetail | null> {
+  let a: AlertRow & {
     reason: string;
     category: string | null;
     stage: string | null;
     detected_at: string | null;
     evidence: { text: string } | null;
+    emergency_alert_consent?: boolean | null;
     phone: string | null;
   };
   try {
-    a = await getJson(`${Api.alert}/alerts/${encodeURIComponent(alertId)}`);
+    a = await getJson(`${Api.alert}/guardian/alerts/${encodeURIComponent(alertId)}?${guardianQuery(guardianId)}`);
   } catch (e) {
-    // 없는 알림만 null. 경로가 없을 때의 404(설정 문제, 예전 mock)는 오류로 보여서 가리지 않음
+    // 없는 알림(NOT_FOUND)만 null. 경로가 없을 때의 404(ROUTE_NOT_FOUND, 주소·포트 설정 문제)는 오류로 보여서 가리지 않음
     const err = e as { status?: number; code?: string };
     if (err.status === 404 && err.code === 'NOT_FOUND') return null;
     throw e;
   }
   return {
-    alertId: a.alert_id,
-    type: a.type,
-    severity: a.severity,
-    userResponse: a.user_response,
-    receivedAt: a.received_at,
+    ...alertFromRow(a),
     reason: a.reason,
     category: a.category ?? null,
     stage: a.stage ?? null,
     detectedAt: a.detected_at ?? null,
     evidenceText: a.evidence?.text ?? null,
-    // TODO: 실제 API에서 긴급 알림 동의(emergency_alert) 값을 받으면 그걸로. mock엔 동의 값이 없어 일단 숨김
-    emergencyAlertConsent: null,
+    // B는 동의했을 때만 evidence를 줌. 칸이 없는 옛 응답이면 null → 근거 발화를 보이지 않음
+    emergencyAlertConsent: a.emergency_alert_consent ?? null,
     phone: a.phone ?? null,
   };
 }
 
 /**
- * 보호자가 G5에서 알림을 봤다고 남김 (#76 "열어 본 기록"). mock 전용 `POST /alerts/{alert_id}/opened`:
- * 아직 안 보낸 줄(5분 뒤 재알림, 방해 금지로 미룬 알림·후속 푸시)을 모두 취소하고 처음 연 시각을 `opened_at`에 남김.
+ * 보호자가 G5에서 알림을 봤다고 남김 (#76 "열어 본 기록"). B `POST /guardian/alerts/{alert_id}/opened` `{user_id}`:
+ * 그 보호자의 아직 안 보낸 줄(5분 뒤 재알림, 방해 금지로 미룬 알림·후속 푸시)을 취소하고 처음 연 시각을 남김.
  * 다시 불러도 취소만 다시 하고 처음 시각은 그대로라 여러 번 불러도 됩니다.
- * TODO: 실제 B 앱 API에서는 `GET /guardian/alerts/{id}`가 이걸 같이 하므로 이 호출을 지움
  */
-export async function markAlertOpened(alertId: string): Promise<void> {
-  await sendJson('POST', `${Api.alert}/alerts/${encodeURIComponent(alertId)}/opened`);
+export async function markAlertOpened(guardianId: string, alertId: string): Promise<void> {
+  await sendJson('POST', `${Api.alert}/guardian/alerts/${encodeURIComponent(alertId)}/opened`, { user_id: guardianId });
 }

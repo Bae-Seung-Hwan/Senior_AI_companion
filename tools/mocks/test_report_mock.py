@@ -282,7 +282,7 @@ class HttpTest(unittest.TestCase):
 
     def test_없는_경로(self):
         status, resp = self.call("POST", "/guardian-reports/weekly", req())
-        self.assertEqual((status, resp["error"]["code"]), (404, "NOT_FOUND"))
+        self.assertEqual((status, resp["error"]["code"]), (404, "ROUTE_NOT_FOUND"))
 
     def test_로그에_건강_문장을_남기지_않음(self):
         out = io.StringIO()

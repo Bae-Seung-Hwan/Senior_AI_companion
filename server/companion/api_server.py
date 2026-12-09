@@ -14,10 +14,19 @@ API 문서는 --docs(또는 COMPANION_DOCS=1)로 켠 뒤 /docs 에서 본다.
 
     POST /conversation/turns
     {"user_id": "u_123", "text": "오늘 손주가 다녀갔어요", "message_id": "m_1"}
-    → 200 {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null}
+    → 200 {"reply": "...", "handled_by": "chat", "conversation_id": "c_...", "action": null, "warning": null}
 
 - handled_by: safety(사기·응급 경고) / usage(오늘 대화 마무리) / todos(할 일 확인) / chat(말벗)
 - action: 앱이 걸어야 할 전화 (call_119 / call_guardian / call_109), 없으면 null
+- warning: 대답을 기다리는 사기·응급 경고 {"type": "fraud" | "emergency", "choices": [명세 4 user_response, ...]},
+  없으면 null. 앱은 이것이 있는 동안 경고 화면(#27)을 띄우고 choices를 버튼으로 보여 준다
+
+    POST /conversation/safety-choice
+    {"user_id": "u_123", "choice": "call_119_requested", "message_id": "m_2"}
+    → 200 (turns와 같은 모양) / 409 NO_WARNING (기다리는 경고가 없음: 이미 말로 골랐거나 대화가 끝남)
+      / 409 CHOICE_NOT_OFFERED (지금 경고의 choices에 없는 값. B에 보내지 않음)
+
+- 경고 화면 버튼. 말로 고른 것과 같이 B에 4-2를 보낸다. message_id 규칙은 turns와 같다 (다시 보내도 한 번만)
 - message_id: 앱이 말 한 마디마다 새로 만드는 값 (필수, 영문·숫자·_·- 64자까지). 응답을 못 받아 같은 요청을
   다시 보내면 처리하지 않고 같은 답을 돌려준다 (공통 규칙의 request_id와 같은 생각)
 
@@ -49,11 +58,13 @@ from pathlib import Path
 import anyio.to_thread
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .safety.flow import BUTTON_CHOICES, NOT_OFFERED
 from .service import BUrls, CompanionSession
 
 log = logging.getLogger(__name__)
@@ -72,7 +83,9 @@ _FIELD_ERRORS = {
     "user_id": "user_id가 없거나 형식이 다릅니다",
     "text": "text가 없거나 너무 깁니다",
     "message_id": "message_id가 없거나 형식이 다릅니다",
+    "choice": "choice가 없거나 고를 수 없는 값입니다",
 }
+_TURN_PATHS = ("/conversation/turns", "/conversation/safety-choice")
 
 
 class Sessions:
@@ -152,11 +165,46 @@ class TurnRequest(BaseModel):
         return v
 
 
+class SafetyWarning(BaseModel):
+    type: str           # fraud / emergency
+    choices: list[str]  # 경고 화면 버튼 (명세 4 user_response, 안전한 쪽이 앞)
+
+
 class TurnResponse(BaseModel):
     reply: str
     handled_by: str
     conversation_id: str
     action: str | None
+    warning: SafetyWarning | None
+
+
+class ChoiceRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    user_id: str
+    choice: str
+    message_id: str
+
+    @field_validator("user_id")
+    @classmethod
+    def _user_id(cls, v: str) -> str:
+        if not _USER_ID.fullmatch(v):
+            raise ValueError("format")
+        return v
+
+    @field_validator("choice")
+    @classmethod
+    def _choice(cls, v: str) -> str:
+        if v not in BUTTON_CHOICES:
+            raise ValueError("choice")
+        return v
+
+    @field_validator("message_id")
+    @classmethod
+    def _message_id(cls, v: str) -> str:
+        if not _MESSAGE_ID.fullmatch(v):
+            raise ValueError("format")
+        return v
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -172,7 +220,7 @@ def _log_failure(what: str, e: Exception):
     log.error("%s (%s)\n%s", what, type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
 
 
-def _turn_request(body: bytes) -> TurnRequest | JSONResponse:
+def _turn_request(body: bytes, model=TurnRequest):
     """본문을 Content-Type과 상관없이 JSON으로 읽는다. 예전 서버처럼 curl -d(form 형식 헤더)로 보내도 받는다."""
     try:
         data = json.loads(body.decode("utf-8"))
@@ -181,7 +229,7 @@ def _turn_request(body: bytes) -> TurnRequest | JSONResponse:
     if not isinstance(data, dict):
         return _invalid("JSON 객체가 아닙니다")
     try:
-        return TurnRequest.model_validate(data)
+        return model.model_validate(data)
     except ValidationError as e:
         return _validation_error(e.errors())
 
@@ -195,11 +243,19 @@ def _validation_error(errors) -> JSONResponse:
     return _invalid("요청 형식이 다릅니다")
 
 
-def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False) -> FastAPI:
+def _response(reply) -> TurnResponse:
+    return TurnResponse(reply=reply.text, handled_by=reply.handled_by, conversation_id=reply.conversation_id,
+                        action=reply.action, warning=reply.warning)
+
+
+def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False,
+               cors_origins: tuple[str, ...] = ()) -> FastAPI:
     """sessions로 답하는 앱.
 
     flush_every: None이면 다시 보내기 스레드를 켜지 않는다 (테스트).
     docs: /docs·/openapi.json을 켤지. 인증(#39) 전에는 배포한 서버에서 API 목록이 누구에게나 보여서 기본은 끔.
+    cors_origins: 브라우저에서 부를 수 있는 출처 (개발용. 앱을 `npm run web`으로 띄울 때 "http://localhost:8081").
+        폰 앱은 CORS를 보지 않아서 배포 서버에는 필요 없다. 기본은 없음
     """
 
     @asynccontextmanager
@@ -220,7 +276,7 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
     @app.middleware("http")
     async def limit_body(request: Request, call_next):
         # 말 받는 주소만: 본문을 읽기 전에 길이부터 본다. 없거나 이상하거나 너무 크면 읽지 않고 거절
-        if request.method == "POST" and request.url.path == "/conversation/turns":
+        if request.method == "POST" and request.url.path in _TURN_PATHS:
             try:
                 length = int(request.headers.get("content-length") or 0)
             except ValueError:
@@ -234,6 +290,12 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
             # uvicorn이 예외 메시지(원문이 섞일 수 있음)를 그대로 로그에 남긴다
             _log_failure("처리 실패", e)
             return _error(500, "INTERNAL", "요청을 처리하지 못했습니다")
+
+    if cors_origins:
+        # limit_body 다음에 넣어야 가장 바깥이 됨 (Starlette는 나중에 넣은 미들웨어가 바깥).
+        # 그래야 limit_body가 거절한 400·500에도 CORS 헤더가 붙어 브라우저가 연결 실패로 보지 않음
+        app.add_middleware(CORSMiddleware, allow_origins=list(cors_origins), allow_methods=["GET", "POST"],
+                           allow_headers=["Content-Type"])
 
     @app.exception_handler(RequestValidationError)
     async def on_invalid(_request: Request, exc: RequestValidationError):
@@ -255,8 +317,7 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
     def _handle(req: TurnRequest) -> JSONResponse:
         try:
             reply = sessions.get(req.user_id).handle(req.text, req.message_id)
-            body = TurnResponse(reply=reply.text, handled_by=reply.handled_by,
-                                conversation_id=reply.conversation_id, action=reply.action)
+            body = _response(reply)
         except Exception as e:  # noqa: BLE001 - 맨 바깥 처리. 앱이 "다시 말씀해 주세요"라도 들려 드릴 수 있게 JSON으로
             _log_failure("대화 처리 실패", e)
             return _error(500, "INTERNAL", "대화를 처리하지 못했습니다")
@@ -270,6 +331,28 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
             return parsed
         # 말 처리는 Claude·B를 부르며 막히므로 스레드에서 돌린다
         return await run_in_threadpool(_handle, parsed)
+
+    def _choose(req: ChoiceRequest) -> JSONResponse:
+        try:
+            result, reply = sessions.get(req.user_id).choose(req.choice, req.message_id)
+        except Exception as e:  # noqa: BLE001 - 맨 바깥 처리
+            _log_failure("경고 선택 처리 실패", e)
+            return _error(500, "INTERNAL", "선택을 처리하지 못했습니다")
+        if result == NOT_OFFERED:
+            # 앱 화면이 지난 경고일 때. B에는 아무것도 보내지 않았다
+            return _error(409, "CHOICE_NOT_OFFERED", "지금 경고에 없는 선택입니다")
+        if reply is None:
+            # 이미 말로 고르셨거나 대화가 끝나 마무리됨. 앱은 경고 화면을 닫는다
+            return _error(409, "NO_WARNING", "대답을 기다리는 경고가 없습니다")
+        return JSONResponse(_response(reply).model_dump())
+
+    @app.post("/conversation/safety-choice", response_model=TurnResponse, openapi_extra={"requestBody": {
+        "required": True, "content": {"application/json": {"schema": ChoiceRequest.model_json_schema()}}}})
+    async def safety_choice(request: Request):
+        parsed = _turn_request(await request.body(), ChoiceRequest)
+        if isinstance(parsed, JSONResponse):
+            return parsed
+        return await run_in_threadpool(_choose, parsed)
 
     @app.get("/recommendations")
     def recommendations(user_id: str | None = Query(default=None)):
@@ -313,7 +396,13 @@ def main():
     ap.add_argument("--docs", action=argparse.BooleanOptionalAction, default=_env("COMPANION_DOCS", "") == "1",
                     help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1, --no-docs로 끔). "
                          "인증(#39) 전에는 배포 서버에서 끔")
+    # default를 None으로: append에 목록 default를 주면 명령줄 값이 그 뒤에 붙어서, 명령줄이 환경 변수를 바꾸지 못함
+    ap.add_argument("--cors-origin", action="append", default=None,
+                    help="브라우저에서 부를 수 있는 출처. 앱을 웹으로 띄울 때 http://localhost:8081 (개발용, 여러 번 줄 수 있음. "
+                         "주면 환경 변수 COMPANION_CORS_ORIGINS(쉼표로)는 쓰지 않음)")
     args = ap.parse_args()
+    if args.cors_origin is None:
+        args.cors_origin = [o for o in _env("COMPANION_CORS_ORIGINS", "").split(",") if o]
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
     import uvicorn
@@ -349,7 +438,8 @@ def main():
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns{docs} (끝내려면 Ctrl+C)")
     # access_log: 경로만 남김 (본문은 남기지 않음)
     try:
-        uvicorn.run(create_app(sessions, docs=args.docs), host=args.host, port=args.port, log_level="info")
+        uvicorn.run(create_app(sessions, docs=args.docs, cors_origins=tuple(args.cors_origin)), host=args.host,
+                    port=args.port, log_level="info")
     finally:
         if db is not None:
             db.close()

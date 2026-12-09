@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import { fetchGuardianAlert, markAlertOpened, type GuardianAlertDetail } from '@/api/b';
+import { Api } from '@/api/config';
 import { BigButton } from '@/components/BigButton';
 import { CallButton } from '@/components/CallButton';
 import { Card } from '@/components/Card';
@@ -39,11 +40,11 @@ export default function GuardianAlertScreen() {
   // 같은 이름 파라미터가 겹치면 배열로 올 수 있음
   const id = Array.isArray(raw) ? raw[0] : raw;
   const focused = useRef(false);
-  const load = useCallback(() => fetchGuardianAlert(id ?? ''), [id]);
+  const load = useCallback(() => fetchGuardianAlert(Api.demoGuardianId, id ?? ''), [id]);
   const onLoaded = useCallback(
     (alert: GuardianAlertDetail | null) => {
       if (alert && alert.alertId === id && focused.current && inForeground(AppState.currentState)) {
-        markAlertOpened(alert.alertId).catch(() => {});
+        markAlertOpened(Api.demoGuardianId, alert.alertId).catch(() => {});
       }
     },
     [id],

@@ -43,7 +43,8 @@
   | `INVALID_REQUEST` | 400 | 형식 오류 (UUID 아님, 없는 enum 값, 필수 필드 없음, 시간대 없는 시각 등). 항목별 코드가 따로 없을 때 씀 |
   | `UNAUTHORIZED` | 401 | 서버 키(`Authorization: Bearer …`)가 없거나 틀림 |
   | `USER_NOT_FOUND` | 404 | `user_id`에 해당하는 사용자가 없음 |
-  | `NOT_FOUND` | 404 | 경로나 대상(`alert_id` 등)이 없음 |
+  | `NOT_FOUND` | 404 | 대상(`alert_id` 등)이 없음 |
+  | `ROUTE_NOT_FOUND` | 404 | 경로가 없음 (주소·포트를 잘못 잡은 설정 문제). 대상이 없는 것과 나눠서 앱이 설정 문제를 "없음"으로 숨기지 않게 |
 
 - **보호자 발송 기록 (`deliveries`)**: 3번·4번 응답에 공통으로 들어갑니다. 보호자 한 명에게 보내는 푸시 하나가 한 줄입니다
 

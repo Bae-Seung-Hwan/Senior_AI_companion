@@ -48,9 +48,12 @@ jest.mock('react-native-safe-area-context', () => {
 
 const mockFetchAlert = jest.fn<Promise<GuardianAlertDetail | null>, [string]>();
 const mockMarkOpened = jest.fn<Promise<void>, [string]>();
+// 시연 보호자(u_789)로 부르는지도 봄: 다른 보호자면 실패시킴
+const asDemoGuardian = <T,>(g: string, run: () => Promise<T>) =>
+  g === 'u_789' ? run() : Promise.reject(new Error(`보호자가 다름: ${g}`));
 jest.mock('@/api/b', () => ({
-  fetchGuardianAlert: (id: string) => mockFetchAlert(id),
-  markAlertOpened: (id: string) => mockMarkOpened(id),
+  fetchGuardianAlert: (g: string, id: string) => asDemoGuardian(g, () => mockFetchAlert(id)),
+  markAlertOpened: (g: string, id: string) => asDemoGuardian(g, () => mockMarkOpened(id)),
 }));
 
 jest.mock('@/lib/speech', () => ({

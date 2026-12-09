@@ -290,6 +290,9 @@ class FakeSafety:
     def expire(self):
         self.expired += 1
 
+    def warning(self):
+        return None
+
     unsent = 0  # flush()가 돌려줄 "아직 못 보낸 알림 수"
 
     def flush(self):
