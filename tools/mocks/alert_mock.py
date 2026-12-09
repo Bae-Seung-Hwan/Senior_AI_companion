@@ -17,8 +17,17 @@ MVP는 앱 푸시만 쓴다. 실제로 푸시를 보내지는 않고, 보냈다�
     POST  /alerts/{alert_id}/opened
                                 보호자가 알림을 열어 봄 (mock 전용) → 아직 안 보낸 줄 모두 취소, 처음 연 시각 기록
     GET   /alerts?user_id=…     받은 알림 보기 (mock 전용, 확인용)
-    GET   /alerts/{alert_id}    알림 하나 (mock 전용). 보호자 앱 G5 화면용, 실제 B 앱 API는 GET /guardian/alerts/{id} (가칭)
+    GET   /alerts/{alert_id}    알림 하나 (mock 전용, 확인용)
     GET   /health               살아 있는지 확인
+
+보호자 앱 API (실제 B 서버 server-b와 같은 경로·모양. 앱 G1·G4·G5는 이것만 씀):
+    GET   /guardian/alerts?user_id=보호자                      연결된 어르신들의 알림, 최근 것부터 (G1)
+    GET   /guardian/seniors/{senior_id}/alerts?user_id=보호자  한 어르신의 알림 (G1 배너·G4)
+    GET   /guardian/alerts/{alert_id}?user_id=보호자           알림 상세 (G5). 아무것도 바꾸지 않음
+    POST  /guardian/alerts/{alert_id}/opened  {"user_id"}     보호자가 G5를 봄 → 안 보낸 줄 취소, 처음 연 시각
+    mock의 보호자는 u_789 하나 (그 밖의 user_id는 403 NOT_GUARDIAN). u_no_guardian 말고 모든 어르신과 연결돼 있음.
+    긴급 알림 동의(emergency_alert)를 모르므로 B의 기본값처럼 emergency_alert_consent: false, evidence: null,
+    어르신 번호도 모르므로 phone: null
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
     X-Mock-Fail: 500        5xx 응답을 강제로 돌려줌 → A의 재시도 정책 확인
@@ -64,6 +73,8 @@ STAGES = {
     "emergency": {"acute", "mild", "recent"},
 }
 
+# 보호자 상세의 senior_name (user_mock·B 시연 시드와 같은 호칭)
+SENIOR_NAMES = {"u_123": "김영자 님"}
 # 이 user_id로 보내면 보호자가 없는 것으로 보고 deliveries: [] 응답
 NO_GUARDIAN_USER_ID = "u_no_guardian"
 # 이 user_id로 보내면 푸시 발송이 모두 실패한 것으로 본다
@@ -266,10 +277,14 @@ class Store:
             alert = self.alerts.get(alert_id)
             if alert is None:
                 raise not_found("없는 alert_id입니다")
-            self._cancel_unsent(alert, {"alert", "re_alert", "follow_up"})
-            if alert["opened_at"] is None:
-                alert["opened_at"] = self.clock().isoformat()
+            self._mark_opened(alert)
             return 200, {**self._response(alert), "opened_at": alert["opened_at"]}
+
+    def _mark_opened(self, alert):
+        """open()·guardian_opened()가 같이 씀. self.lock을 잡은 채로 부름."""
+        self._cancel_unsent(alert, {"alert", "re_alert", "follow_up"})
+        if alert["opened_at"] is None:
+            alert["opened_at"] = self.clock().isoformat()
 
     def get(self, alert_id):
         """GET /alerts/{alert_id} (mock 전용). 보호자 앱 G5 화면이 그리는 알림 하나.
@@ -288,6 +303,65 @@ class Store:
         with self.lock:
             return [copy.deepcopy(a) for a in self.alerts.values() if user_id in (None, a["user_id"])]
 
+    # --- 보호자 앱 API (실제 B server-b/connect/alerts.py guardian_*와 같은 모양) ---
+
+    @staticmethod
+    def _require_guardian(user_id):
+        require_user(user_id)
+        if user_id != DEFAULT_GUARDIAN_ID:
+            raise ApiError(403, "NOT_GUARDIAN", "보호자 계정만 쓸 수 있습니다")
+
+    def _linked_alert(self, alert_id):
+        """연결된 어르신의 알림만 (B와 같이, 남의 알림이 있는지도 알려 주지 않음)."""
+        alert = self.alerts.get(alert_id)
+        if alert is None or alert["user_id"] == NO_GUARDIAN_USER_ID:
+            raise not_found("없는 alert_id입니다")
+        return alert
+
+    @staticmethod
+    def _guardian_row(a):
+        return {"alert_id": a["alert_id"], "senior_id": a["user_id"], "type": a["type"], "severity": a["severity"],
+                "user_response": a["user_response"], "detected_at": a["detected_at"],
+                "received_at": a["received_at"], "opened_at": a["opened_at"]}
+
+    def guardian_list(self, guardian_id, senior_id=None):
+        """GET /guardian/alerts, /guardian/seniors/{senior_id}/alerts. 최근 것부터."""
+        with self.lock:
+            self._require_guardian(guardian_id)
+            rows = [self._guardian_row(a) for a in reversed(list(self.alerts.values()))
+                    if a["user_id"] != NO_GUARDIAN_USER_ID and senior_id in (None, a["user_id"])]
+            return 200, {"alerts": rows}
+
+    def guardian_detail(self, guardian_id, alert_id):
+        """GET /guardian/alerts/{alert_id}. 아무것도 바꾸지 않음 (열어 본 기록은 guardian_opened)."""
+        with self.lock:
+            self._require_guardian(guardian_id)
+            a = self._linked_alert(alert_id)
+            return 200, copy.deepcopy({
+                **self._guardian_row(a),
+                # B와 같게: 호칭은 채우고(user_mock과 같은 시연 호칭, 모르는 사람은 B의 기본값),
+                # category·stage는 명세에 아직 없어서 B가 늘 null로 줌 (#106 A 리뷰)
+                "senior_name": SENIOR_NAMES.get(a["user_id"], "어르신"),
+                "requested_severity": a["requested_severity"],
+                "reason": a["reason"],
+                "category": None,
+                "stage": None,
+                "evidence": None,  # B는 긴급 알림 동의가 있을 때만 줌. mock은 동의를 몰라서 B 기본값(동의 안 함)처럼
+                "emergency_alert_consent": False,
+                "responded_at": a["responded_at"],
+                "phone": None,
+                "deliveries": [d for d in a["deliveries"] if d["guardian_id"] == guardian_id],
+            })
+
+    def guardian_opened(self, guardian_id, alert_id):
+        """POST /guardian/alerts/{alert_id}/opened. open()과 같은 일을 하고 B와 같은 모양으로 답함.
+        확인과 기록을 한 번의 잠금 안에서 함 (B는 한 트랜잭션 + FOR UPDATE, #106 A 리뷰)."""
+        with self.lock:
+            self._require_guardian(guardian_id)
+            alert = self._linked_alert(alert_id)
+            self._mark_opened(alert)
+            return 200, {"alert_id": alert["alert_id"], "opened_at": alert["opened_at"]}
+
 
 def make_handler(store):
     class Handler(MockHandler):
@@ -301,6 +375,16 @@ def make_handler(store):
                 user_id = query.get("user_id", [None])[0]
                 return 200, {"alerts": store.list(user_id)}
             parts = path.strip("/").split("/")
+            guardian = query.get("user_id", [None])[0]
+            if parts[0] == "guardian":
+                if method == "GET" and parts[1:] == ["alerts"]:
+                    return store.guardian_list(guardian)
+                if method == "GET" and len(parts) == 4 and parts[1] == "seniors" and parts[3] == "alerts":
+                    return store.guardian_list(guardian, parts[2])
+                if method == "GET" and len(parts) == 3 and parts[1] == "alerts":
+                    return store.guardian_detail(guardian, parts[2])
+                if method == "POST" and len(parts) == 4 and parts[1] == "alerts" and parts[3] == "opened":
+                    return store.guardian_opened(body.get("user_id") if isinstance(body, dict) else None, parts[2])
             if method == "GET" and len(parts) == 2 and parts[0] == "alerts":
                 return store.get(parts[1])
             if method == "PATCH" and len(parts) == 2 and parts[0] == "alerts":

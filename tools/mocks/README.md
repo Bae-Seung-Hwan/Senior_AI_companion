@@ -476,14 +476,26 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 > - 선택 필드 `category`·`stage`를 받음 (#68에서 명세에 넣기로 하면 그대로, 빼기로 하면 지움)
 > - "같은 사용자·같은 `type` 10분 안 알림 합치기", 방해 금지 시간(`medium`은 아침까지 미룸)은 회의 확정 전이라 넣지 않음. 매번 바로 `sent`
 
+### 보호자 앱 API (실제 B 서버와 같은 경로·모양)
+
+앱의 보호자 화면(G1 배너·G5 상세)은 **이 경로만** 씁니다. 실제 B 서버(`server-b`, README "긴급 알림")와 같아서 앱은 `EXPO_PUBLIC_ALERT_URL`만 바꾸면 B에 붙습니다.
+
+```bash
+curl "http://127.0.0.1:8049/guardian/seniors/u_123/alerts?user_id=u_789"     # 한 어르신의 알림 (G1·G4)
+curl "http://127.0.0.1:8049/guardian/alerts/al_001?user_id=u_789"            # 상세 (G5). 아무것도 바꾸지 않음
+curl -X POST http://127.0.0.1:8049/guardian/alerts/al_001/opened -d '{"user_id": "u_789"}'   # G5를 봄
+```
+
+- `GET /guardian/alerts?user_id=u_789`: 연결된 어르신들의 알림 모두, 최근 것부터
+- mock의 보호자는 `u_789` 하나이고 `u_no_guardian` 말고 모든 어르신과 연결돼 있다고 봅니다. 다른 `user_id`면 `403 NOT_GUARDIAN`, 연결되지 않은 어르신의 알림은 `404 NOT_FOUND`
+- 상세: 긴급 알림 동의를 몰라서 B 기본값처럼 `emergency_alert_consent: false`, `evidence: null`. 어르신 번호도 몰라서 `phone: null` (전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요"). `deliveries`는 그 보호자 것만. B처럼 `senior_name`은 호칭(`u_123`은 "김영자 님", 그 밖은 "어르신"), `category`·`stage`는 명세에 없어서 늘 `null` (보내도 `GET /alerts/{alert_id}`에만 보임)
+- 열어 봄: 아래 `POST /alerts/{alert_id}/opened`와 같은 일을 하고 `{alert_id, opened_at}`으로 답함
+
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
 - `POST /alerts/{alert_id}/opened`: 보호자가 앱에서 알림을 열어 본 것으로 보고 아직 안 보낸 줄(`alert`·`re_alert`·`follow_up`)을 모두 `canceled`로, 처음 연 시각을 `opened_at`에 남김 (다시 열면 취소만 다시 하고 시각은 그대로). 본문 없음, 응답은 PATCH와 같은 모양에 `opened_at`을 더함. `GET /alerts`의 알림에도 `opened_at`이 보임
 - `GET /alerts?user_id=u_123`: 받은 알림 목록. 지금 `severity`와 원래 요청값 `requested_severity`, `user_response`, `responded_at`, 받은 `reason`·`evidence`·`category`·`stage`·`detected_at`도 함께 보임
-- `GET /alerts/{alert_id}`: 알림 하나. 목록 한 줄과 같은 모양에 어르신 번호 `phone`을 더함. 앱의 보호자 G5 화면(긴급 알림 상세)이 씁니다. 실제 B 앱 API는 `GET /guardian/alerts/{id}`(가칭, #76 구성안)
-  - `phone`은 mock이 번호를 몰라서 **늘 `null`** → 앱에서 전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요" 안내가 뜹니다
-  - 근거 발화(`evidence.text`)는 실제 API에서는 어르신이 긴급 알림 동의(`emergency_alert`)를 켰을 때만 줍니다. mock에는 동의 값이 없어서 그대로 주고, **앱이 일단 숨깁니다**
-  - 열어 본 기록(재알림 취소)은 남기지 않습니다. 그건 위 `POST /alerts/{alert_id}/opened`이고, 앱은 G5에 알림이 보이면 이걸 부릅니다
+- `GET /alerts/{alert_id}`: 알림 하나 (근거 발화까지 그대로, `phone: null`). 확인용이고 앱은 위 `GET /guardian/alerts/{id}`를 씀
 - `GET /health`, `X-Mock-Fail`, `X-Mock-Delay`: 1번 mock과 같음
 
 ## 6·7. 사용자·공유 범위 + 대화 사용량 mock

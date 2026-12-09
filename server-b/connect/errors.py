@@ -46,7 +46,7 @@ def install(app: FastAPI) -> None:
     async def _http(_: Request, e: StarletteHTTPException):
         headers = getattr(e, "headers", None)  # 405의 Allow 등 Starlette가 붙인 헤더는 그대로
         if e.status_code == 404:
-            return JSONResponse(error_body("NOT_FOUND", "없는 경로입니다"), status_code=404, headers=headers)
+            return JSONResponse(error_body("ROUTE_NOT_FOUND", "없는 경로입니다"), status_code=404, headers=headers)
         if e.status_code == 405:
             return JSONResponse(error_body("METHOD_NOT_ALLOWED", "허용하지 않는 메서드입니다"), status_code=405,
                                 headers=headers)
