@@ -38,7 +38,7 @@ class StubB:
                 stub.requests.append((self.command, self.path))
                 stub.auth.append(self.headers.get("Authorization"))
                 if not (self.path.startswith(path) if prefix else self.path == path):
-                    status, body = 404, {"error": {"code": "NOT_FOUND", "message": self.path}}
+                    status, body = 404, {"error": {"code": "ROUTE_NOT_FOUND", "message": self.path}}
                 else:
                     status, body = stub.responses.pop(0)
                 data = json.dumps(body).encode()

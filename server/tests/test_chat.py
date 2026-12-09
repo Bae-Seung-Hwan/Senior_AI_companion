@@ -659,11 +659,11 @@ class ApiServerTest(unittest.TestCase):
 
     def test_없는_방법은_예전처럼_없는_주소(self):
         r = self.client.get("/conversation/turns")
-        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, "NOT_FOUND"))
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, "ROUTE_NOT_FOUND"))
 
     def test_없는_주소는_본문이_없어도_404(self):
         r = self.client.post("/x", content=b"")
-        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, "NOT_FOUND"))
+        self.assertEqual((r.status_code, r.json()["error"]["code"]), (404, "ROUTE_NOT_FOUND"))
 
     def test_Content_Type이_JSON이_아니어도_받음(self):
         # curl -d 처럼 form 형식 헤더로 보내도 예전 서버처럼 본문을 JSON으로 읽는다
