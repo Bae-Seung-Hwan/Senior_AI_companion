@@ -43,13 +43,13 @@ GUARDIAN_CALL = "guardian_call_requested"
 CALL_119 = "call_119_requested"
 DISMISSED = "dismissed"
 NO_RESPONSE = "no_response"
-# 명세 4에 없는 선택: "죽고 싶다" 뒤 109(자살예방 상담전화) 연결. 맞는 값이 없어서(call_119_requested로 보내면
-# 보호자가 구급차를 부른 줄 안다) **4-2를 보내지 않는다.** B에는 high/pending으로 남아 보호자 재알림이 계속된다.
-# 회의(#68)에서 명세에 값을 정하면 _TO_SPEC에 넣는다
+# "죽고 싶다" 뒤 109(자살예방 상담전화) 연결. A 안에서는 helpline_109로 부르고(앱 버튼·action과 같은 이름),
+# 명세 4-2에는 helpline_requested로 보낸다 (#109. call_119_requested로 보내면 보호자가 구급차를 부른 줄 안다)
 HELPLINE_109 = "helpline_109"
+HELPLINE_REQUESTED = "helpline_requested"
 CHOICES = (GUARDIAN_CHECK, GUARDIAN_CALL, CALL_119, DISMISSED, NO_RESPONSE, HELPLINE_109)
-_TO_SPEC: dict[str, str] = {}
-_NOT_IN_SPEC = {HELPLINE_109}
+# A 안의 이름과 명세 4 user_response가 다른 것
+_TO_SPEC: dict[str, str] = {HELPLINE_109: HELPLINE_REQUESTED}
 
 # 앱이 걸 전화 (action)
 CALL_ACTIONS = {CALL_119: "call_119", GUARDIAN_CALL: "call_guardian", HELPLINE_109: "call_109"}
@@ -332,16 +332,13 @@ class SafetyConversation:
         if alert is None:
             return None
         alert.event["user_response"] = choice
-        if choice in _NOT_IN_SPEC and choice not in _TO_SPEC:
-            log.info("명세 4에 없는 선택이라 B에 보내지 않음: %s", choice)  # 알림은 high/pending으로 남음
-        else:
-            alert.response_body = {
-                "request_id": self.new_request_id(),
-                "user_response": _TO_SPEC.get(choice, choice),
-                "responded_at": self.clock().isoformat(timespec="seconds"),
-            }
-            with alert.lock:
-                self._patch(alert)
+        alert.response_body = {
+            "request_id": self.new_request_id(),
+            "user_response": _TO_SPEC.get(choice, choice),
+            "responded_at": self.clock().isoformat(timespec="seconds"),
+        }
+        with alert.lock:
+            self._patch(alert)
         self.action = CALL_ACTIONS.get(choice, self.action)
         if choice == NO_RESPONSE:
             return None
