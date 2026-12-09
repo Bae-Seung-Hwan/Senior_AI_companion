@@ -1,8 +1,8 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
-import { useCallback } from 'react';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useRef } from 'react';
 import { View } from 'react-native';
 
-import { fetchGuardianReport } from '@/api/b';
+import { fetchGuardianReport, markReportOpened, type GuardianReport } from '@/api/b';
 import { Api } from '@/api/config';
 import { CallButton } from '@/components/CallButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
@@ -14,14 +14,31 @@ import { useLoad } from '@/lib/useLoad';
 
 /**
  * G3 하루 요약 상세 (#51, 구성안 `docs/screens/guardian.md` G3).
- * 공유 범위를 적용한 모양(mock `guardian_view`)만 씁니다. 공유하지 않은 항목은 칸 자체가 없음.
+ * B `GET /guardian/reports/{id}`가 공유 범위를 적용해서 줌. 공유하지 않은 항목은 칸 자체가 없음.
+ * 화면이 보이는 동안 받아 오면 열어 본 기록을 남김 (`POST …/opened`, 방해 금지로 미룬 푸시 취소).
+ * 받아 오는 사이에 화면을 떠났으면 남기지 않음. 기록이 실패해도 화면은 그대로
  */
 export default function GuardianReportScreen() {
   const { id: raw } = useLocalSearchParams<{ id: string | string[] }>();
   // 같은 이름 파라미터가 겹치면 배열로 올 수 있음
   const id = Array.isArray(raw) ? raw[0] : raw;
-  const load = useCallback(() => fetchGuardianReport(Api.demoSeniorId, id ?? ''), [id]);
-  const [state, reload] = useLoad(load);
+  const focused = useRef(false);
+  const load = useCallback(() => fetchGuardianReport(Api.demoGuardianId, id ?? ''), [id]);
+  const onLoaded = useCallback(
+    (r: GuardianReport | null) => {
+      if (r && r.reportId === id && focused.current) markReportOpened(Api.demoGuardianId, r.reportId).catch(() => {});
+    },
+    [id],
+  );
+  const [state, reload] = useLoad(load, onLoaded);
+  useFocusEffect(
+    useCallback(() => {
+      focused.current = true;
+      return () => {
+        focused.current = false;
+      };
+    }, []),
+  );
   const report = state.status === 'ok' ? state.data : null;
 
   return (

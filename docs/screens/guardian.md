@@ -303,8 +303,9 @@
 | API (가칭) | 화면 | 데이터 |
 | --- | --- | --- |
 | `GET /guardian/seniors` | G1 | 연결된 어르신(호칭, 번호 `phone`), 최근 요약 `brief`, 진행 중 알림 |
-| `GET /guardian/seniors/{id}/reports` | G2 | 요약 목록 (공유 범위로 거른 모양, mock `guardian_view`와 같은 규칙) |
-| `GET /guardian/reports/{id}` | G3 | 요약 상세. 열면 "열어 본 기록" |
+| `GET /guardian/seniors/{id}/reports` | G2 | 받은 요약 목록 (날짜·`brief`·`opened_at`). **B에 있음 (#51)** |
+| `GET /guardian/reports/{id}` | G3 | 요약 상세 (공유 범위로 거른 모양, mock `guardian_view`와 같은 규칙). 아무것도 바꾸지 않음. **B에 있음 (#51)** |
+| `POST /guardian/reports/{id}/opened` | G3 | 화면을 보여 준 뒤 한 번 부름 → "열어 본 기록". G5처럼 GET과 나눔. **B에 있음 (#51)** |
 | `GET /guardian/alerts` | G1 | 연결된 어르신들의 알림 (진행 중 알림 배너). **B에 있음 (#49)** |
 | `GET /guardian/seniors/{id}/alerts` | G4 | 알림 목록. **B에 있음 (#49)** |
 | `GET /guardian/alerts/{id}` | G5 | 알림 상세 (+ 어르신 번호 `phone`). 아무것도 바꾸지 않음. **B에 있음 (#49)** |

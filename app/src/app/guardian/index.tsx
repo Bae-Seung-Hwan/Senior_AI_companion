@@ -19,7 +19,7 @@ import { useLoad } from '@/lib/useLoad';
 export async function loadHome(guardianId: string, seniorId: string) {
   const [senior, reports, alerts] = await Promise.allSettled([
     fetchSenior(seniorId),
-    fetchGuardianReports(seniorId),
+    fetchGuardianReports(guardianId, seniorId),
     fetchAlerts(guardianId, seniorId),
   ]);
   if (reports.status === 'rejected') throw reports.reason;

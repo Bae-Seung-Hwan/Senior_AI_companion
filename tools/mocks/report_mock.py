@@ -21,6 +21,9 @@ MVP 보호자 전송은 앱 푸시만 한다 (2026-11-24 A·B 합의). 그래서
     GET  /guardian-reports?user_id=…                받은 요약과 "보호자에게 보이는 모습" (mock 전용)
     PUT  /mock/share-scope/{user_id}                공유 범위 바꾸기 (mock 전용)
     POST /mock/guardian-reports/{report_id}/send    발송 시각이 된 것처럼 보냄 처리 (mock 전용)
+    GET  /guardian/seniors/{senior_id}/reports?user_id=u_789   보호자 앱 G2 (실제 B와 같은 모양)
+    GET  /guardian/reports/{report_id}?user_id=u_789          보호자 앱 G3 (실제 B와 같은 모양)
+    POST /guardian/reports/{report_id}/opened                 보호자가 G3을 봄 {"user_id": "u_789"}
     GET  /health                                    살아 있는지 확인
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
@@ -60,6 +63,8 @@ NO_GUARDIAN_USER_ID = "u_no_guardian"
 SHARE_ALL_USER_ID = "u_share_all"
 FREE_WEEKLY_USER_ID = "u_free_weekly"
 DEFAULT_GUARDIAN_ID = "u_789"
+# 보호자 상세의 senior_name (user_mock·B 시연 시드와 같은 호칭)
+SENIOR_NAMES = {"u_123": "김영자 님"}
 
 # 무료 등급 묶음 발송 시각 (mock 임시값). 명세 3번 예시(2026-11-22 요약 → 2026-11-29 21:00)에 맞춰
 # "요약 날짜 다음 날부터 첫 일요일 21:00"으로 정했다. 회의에서 발송 시각이 정해지면 맞춘다.
@@ -218,6 +223,7 @@ class Store:
                 "received_at": self.clock().isoformat(),
                 "sent_at": None,
                 "sent_scope": None,  # 보낼 때의 공유 범위. 보낸 뒤 보호자 화면은 이것 ∩ 지금 범위
+                "opened_at": old["opened_at"] if old else None,  # 보호자(u_789)가 G3에서 처음 본 시각
             }
             self.reports[key] = report
             self.by_id[report["report_id"]] = key
@@ -255,6 +261,53 @@ class Store:
             self._scope(user_id).update(body)
             return 200, {"user_id": user_id, "share_scope": dict(self.scopes[user_id])}
 
+    # --- 보호자 앱 API (실제 B server-b/connect/guardian_reports.py와 같은 모양) ---
+
+    @staticmethod
+    def _require_guardian(user_id):
+        require_user(user_id)
+        if user_id != DEFAULT_GUARDIAN_ID:
+            raise ApiError(403, "NOT_GUARDIAN", "보호자 계정만 쓸 수 있습니다")
+
+    def _received(self, report_id):
+        """보호자가 받은 요약만 (보낸 것, B와 같이 아직 안 보낸 요약은 없는 것으로 봄)."""
+        key = self.by_id.get(report_id)
+        report = self.reports.get(key) if key else None
+        if report is None or report["sent_at"] is None or report["user_id"] == NO_GUARDIAN_USER_ID:
+            raise not_found("없는 report_id입니다")
+        return report
+
+    def guardian_list(self, guardian_id, senior_id):
+        """GET /guardian/seniors/{senior_id}/reports. 받은 요약의 날짜 + brief, 최근 날짜부터."""
+        with self.lock:
+            self._require_guardian(guardian_id)
+            rows = sorted((r for r in self.reports.values()
+                           if r["user_id"] == senior_id != NO_GUARDIAN_USER_ID and r["sent_at"] is not None),
+                          key=lambda r: r["date"], reverse=True)
+            return 200, {"reports": [{"report_id": r["report_id"], "date": r["date"], "brief": r["brief"],
+                                      "opened_at": r["opened_at"]} for r in rows]}
+
+    def guardian_detail(self, guardian_id, report_id):
+        """GET /guardian/reports/{report_id}. guardian_view와 같은 규칙. 아무것도 바꾸지 않음."""
+        with self.lock:
+            self._require_guardian(guardian_id)
+            r = self._received(report_id)
+            view = guardian_view(r, self._scope(r["user_id"]))
+            return 200, copy.deepcopy({
+                "report_id": r["report_id"], "senior_id": r["user_id"],
+                "senior_name": SENIOR_NAMES.get(r["user_id"], "어르신"), "date": r["date"], "brief": r["brief"],
+                "sections": view["sections"], "stats": view["stats"], "mood_level": view.get("mood_level"),
+                "opened_at": r["opened_at"],
+            })
+
+    def guardian_opened(self, guardian_id, report_id):
+        """POST /guardian/reports/{report_id}/opened. 처음 연 시각만 남김 (다시 열어도 그대로)."""
+        with self.lock:
+            self._require_guardian(guardian_id)
+            r = self._received(report_id)
+            r["opened_at"] = r["opened_at"] or self.clock().isoformat()
+            return 200, {"report_id": r["report_id"], "opened_at": r["opened_at"]}
+
     def list(self, user_id=None):
         with self.lock:
             out = []
@@ -289,6 +342,13 @@ def make_handler(store):
                 return store.set_scope(parts[2], body)
             if method == "POST" and len(parts) == 4 and parts[:2] == ["mock", "guardian-reports"] and parts[3] == "send":
                 return store.send(parts[2])
+            user_id = query.get("user_id", [None])[0]
+            if method == "GET" and len(parts) == 4 and parts[:2] == ["guardian", "seniors"] and parts[3] == "reports":
+                return store.guardian_list(user_id, parts[2])
+            if method == "GET" and len(parts) == 3 and parts[:2] == ["guardian", "reports"]:
+                return store.guardian_detail(user_id, parts[2])
+            if method == "POST" and len(parts) == 4 and parts[:2] == ["guardian", "reports"] and parts[3] == "opened":
+                return store.guardian_opened((body or {}).get("user_id") if isinstance(body, dict) else None, parts[2])
             return super().route(method, path, query, body)
 
     return Handler

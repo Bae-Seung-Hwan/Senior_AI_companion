@@ -1,4 +1,11 @@
-import { fetchAlerts, fetchGuardianAlert, fetchGuardianReport, fetchGuardianReports, markAlertOpened } from '@/api/b';
+import {
+  fetchAlerts,
+  fetchGuardianAlert,
+  fetchGuardianReport,
+  fetchGuardianReports,
+  markAlertOpened,
+  markReportOpened,
+} from '@/api/b';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -96,40 +103,55 @@ describe('fetchGuardianAlert (B GET /guardian/alerts/{id})', () => {
   });
 });
 
-describe('fetchGuardianReport (mock guardian_view)', () => {
-  const view = (id: string, over = {}, sentAt: string | null = '2026-11-22T21:00:00+09:00') => ({
-    sent_at: sentAt,
-    guardian_view: { report_id: id, date: '2026-11-22', brief: 'AI와 여섯 번 이야기를 나누셨어요.', sections: {}, stats: {}, ...over },
+describe('fetchGuardianReports (B GET /guardian/seniors/{id}/reports)', () => {
+  it('보호자 user_id로 받은 요약을, 화면에 쓰는 모양으로', async () => {
+    const fetchMock = respond(200, {
+      reports: [{ report_id: 'r_2', date: '2026-11-22', brief: 'AI와 여섯 번 이야기를 나누셨어요.', opened_at: null }],
+    });
+    await expect(fetchGuardianReports('u_789', 'u_123')).resolves.toEqual([
+      { reportId: 'r_2', date: '2026-11-22', brief: 'AI와 여섯 번 이야기를 나누셨어요.', openedAt: null },
+    ]);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8048/guardian/seniors/u_123/reports?user_id=u_789');
+  });
+});
+
+describe('fetchGuardianReport (B GET /guardian/reports/{id})', () => {
+  const detail = (over = {}) => ({
+    report_id: 'r_1', senior_id: 'u_123', senior_name: '김영자 님', date: '2026-11-22',
+    brief: 'AI와 여섯 번 이야기를 나누셨어요.', sections: {}, stats: { conversation_count: 6 }, mood_level: null,
+    opened_at: null, ...over,
   });
 
   it('공유한 항목만: 일정을 안 켜면 끝낸 할 일 수도, 기분을 안 켜면 mood_level도 없음', async () => {
-    respond(200, {
-      reports: [
-        view('r_001', { sections: { schedule: '치과' }, stats: { conversation_count: 6, completed_todos: 2 }, mood_level: 'good' }),
-        view('r_002', { stats: { conversation_count: 1 } }),
-      ],
+    const fetchMock = respond(200, detail({ sections: { schedule: '치과' }, stats: { conversation_count: 6, completed_todos: 2 },
+      mood_level: 'good' }));
+    await expect(fetchGuardianReport('u_789', 'r_1')).resolves.toEqual({
+      reportId: 'r_1', date: '2026-11-22', brief: 'AI와 여섯 번 이야기를 나누셨어요.', openedAt: null,
+      sections: { schedule: '치과' }, completedTodos: 2, moodLevel: 'good',
     });
-    await expect(fetchGuardianReport('u_123', 'r_001')).resolves.toMatchObject({
-      sections: { schedule: '치과' },
-      completedTodos: 2,
-      moodLevel: 'good',
-    });
-    await expect(fetchGuardianReport('u_123', 'r_002')).resolves.toMatchObject({
-      sections: {},
-      completedTodos: null,
-      moodLevel: null,
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8048/guardian/reports/r_1?user_id=u_789');
+    respond(200, detail());
+    await expect(fetchGuardianReport('u_789', 'r_1')).resolves.toMatchObject({
+      sections: {}, completedTodos: null, moodLevel: null,
     });
   });
 
-  it('없는 요약은 null', async () => {
-    respond(200, { reports: [view('r_001')] });
-    await expect(fetchGuardianReport('u_123', 'r_404')).resolves.toBeNull();
+  it('없거나 아직 안 받은 요약(404 NOT_FOUND)은 null, 경로가 없는 404와 다른 오류는 그대로', async () => {
+    respond(404, { error: { code: 'NOT_FOUND', message: '없는 report_id입니다' } });
+    await expect(fetchGuardianReport('u_789', 'r_9')).resolves.toBeNull();
+    respond(404, { error: { code: 'ROUTE_NOT_FOUND', message: '없는 경로입니다' } });
+    await expect(fetchGuardianReport('u_789', 'r_1')).rejects.toMatchObject({ status: 404 });
+    respond(500, { error: { code: 'MOCK_FAILURE', message: 'x' } });
+    await expect(fetchGuardianReport('u_789', 'r_1')).rejects.toMatchObject({ status: 500 });
   });
+});
 
-  it('아직 안 보낸 요약(sent_at 없음)은 목록에도 상세에도 없음', async () => {
-    respond(200, { reports: [view('r_001'), view('r_002', {}, null)] });
-    await expect(fetchGuardianReport('u_123', 'r_002')).resolves.toBeNull();
-    respond(200, { reports: [view('r_001'), view('r_002', {}, null)] });
-    await expect(fetchGuardianReports('u_123')).resolves.toHaveLength(1);
+describe('markReportOpened (B POST /guardian/reports/{id}/opened)', () => {
+  it('보호자 user_id를 본문에 담아 POST', async () => {
+    const fetchMock = respond(200, { report_id: 'r_1', opened_at: '2026-11-22T21:10:00+09:00' });
+    await expect(markReportOpened('u_789', 'r_1')).resolves.toBeUndefined();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8048/guardian/reports/r_1/opened');
+    expect(JSON.parse(init.body)).toEqual({ user_id: 'u_789' });
   });
 });

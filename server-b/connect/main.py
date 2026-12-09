@@ -20,6 +20,9 @@
     GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
     GET    /guardian/alerts/{alert_id}?user_id=…           알림 상세 (G5, 앱). 아무것도 바꾸지 않음
     POST   /guardian/alerts/{alert_id}/opened              보호자가 G5를 봄 → 안 보낸 줄 취소, opened_at (앱)
+    GET    /guardian/seniors/{senior_id}/reports?user_id=… 받은 하루 요약 목록, 최근 날짜부터 (G2, 앱)
+    GET    /guardian/reports/{report_id}?user_id=…         요약 상세, 공유한 항목만 (G3, 앱). 아무것도 바꾸지 않음
+    POST   /guardian/reports/{report_id}/opened            보호자가 G3을 봄 → 안 보낸 줄 취소, opened_at (앱)
     GET    /usage/{user_id}/today                          명세 6-1 대화 시작 전 확인 (A → B, 서버 키)
     POST   /usage/conversations                            명세 6-2 대화 1회 기록 (A → B, 서버 키)
     GET    /users/{user_id}                                명세 7 사용자·공유 범위 (A → B, 서버 키)
@@ -43,7 +46,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from . import alerts, errors, guardians, profile, reminders, reports, todos, usage
+from . import (
+    alerts,
+    errors,
+    guardian_reports,
+    guardians,
+    profile,
+    reminders,
+    reports,
+    todos,
+    usage,
+)
 from .config import Settings, load_settings
 from .errors import ApiError, invalid
 from .notifier import Notifier
@@ -282,6 +295,18 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     @app.post("/guardian/alerts/{alert_id}/opened")
     def guardian_alert_opened(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         return alerts.guardian_opened(conn, guardian(conn, body.get("user_id"), settings), alert_id, now)
+
+    @app.get("/guardian/seniors/{senior_id}/reports")
+    def guardian_senior_reports(senior_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        return guardian_reports.guardian_list(conn, guardian(conn, user_id, settings), senior_id)
+
+    @app.get("/guardian/reports/{report_id}")
+    def guardian_report(report_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        return guardian_reports.guardian_detail(conn, guardian(conn, user_id, settings), report_id)
+
+    @app.post("/guardian/reports/{report_id}/opened")
+    def guardian_report_opened(report_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return guardian_reports.guardian_opened(conn, guardian(conn, body.get("user_id"), settings), report_id, now)
 
     return app
 
