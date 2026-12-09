@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer
 
 from report_mock import KST, ApiError, Store, make_handler
@@ -38,6 +38,14 @@ def req(**over):
     }
     body.update(over)
     return body
+
+
+def error_code(fn, *args):
+    try:
+        fn(*args)
+    except ApiError as e:
+        return e.status, e.code
+    raise AssertionError("ApiError가 나지 않음")
 
 
 class StoreTest(unittest.TestCase):
@@ -232,6 +240,53 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(status, 202)
 
 
+class GuardianApiTest(unittest.TestCase):
+    """보호자 앱 G2·G3 (실제 B guardian_reports.py와 같은 모양, #51)."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    def make(self, **over):
+        _, resp = self.store.submit(req(**over))
+        return resp["report_id"]
+
+    def test_받은_요약만_최근_날짜부터(self):
+        old = self.make(date="2026-11-20")
+        new = self.make(date="2026-11-21")
+        self.make(date="2026-11-22")  # 아직 안 보냄 → 안 보임
+        self.store.send(old)
+        self.store.send(new)
+        _, body = self.store.guardian_list("u_789", "u_123")
+        self.assertEqual([(r["report_id"], r["date"], r["opened_at"]) for r in body["reports"]],
+                         [(new, "2026-11-21", None), (old, "2026-11-20", None)])
+        self.assertEqual(set(body["reports"][0]), {"report_id", "date", "brief", "opened_at"})
+
+    def test_상세는_공유한_항목만_B와_같은_모양(self):
+        rid = self.make()
+        self.store.set_scope("u_123", {"mood": True})
+        self.store.send(rid)
+        _, d = self.store.guardian_detail("u_789", rid)
+        self.assertEqual(d, {"report_id": rid, "senior_id": "u_123", "senior_name": "김영자 님",
+                             "date": "2026-11-22", "brief": "AI와 여섯 번 이야기를 나누셨어요.",
+                             "sections": {"mood": req()["sections"]["mood"]}, "stats": {"conversation_count": 6},
+                             "mood_level": "good", "opened_at": None})
+
+    def test_열어_보면_처음_시각만(self):
+        rid = self.make()
+        self.store.send(rid)
+        self.assertEqual(self.store.guardian_opened("u_789", rid), (200, {"report_id": rid, "opened_at": NOW.isoformat()}))
+        self.store.clock = lambda: NOW + timedelta(hours=1)
+        self.assertEqual(self.store.guardian_opened("u_789", rid)[1]["opened_at"], NOW.isoformat())
+        self.assertEqual(self.store.guardian_detail("u_789", rid)[1]["opened_at"], NOW.isoformat())
+
+    def test_오류(self):
+        unsent = self.make()
+        self.assertEqual(error_code(self.store.guardian_detail, "u_789", unsent), (404, "NOT_FOUND"))
+        self.assertEqual(error_code(self.store.guardian_opened, "u_789", "r_999"), (404, "NOT_FOUND"))
+        self.assertEqual(error_code(self.store.guardian_list, "u_123", "u_123"), (403, "NOT_GUARDIAN"))
+        self.assertEqual(error_code(self.store.guardian_detail, None, unsent), (400, "INVALID_REQUEST"))
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -266,6 +321,17 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(set(view["sections"]), {"schedule"})
         status, resp = self.call("POST", "/guardian-reports/daily", req(user_id="u_demo"))
         self.assertEqual((status, resp["error"]["code"]), (409, "ALREADY_SENT"))
+
+    def test_보호자_앱_경로(self):
+        _, resp = self.call("POST", "/guardian-reports/daily", req(user_id="u_g3"))
+        rid = resp["report_id"]
+        self.call("POST", f"/mock/guardian-reports/{rid}/send", {})
+        status, listed = self.call("GET", "/guardian/seniors/u_g3/reports?user_id=u_789")
+        self.assertEqual((status, [r["report_id"] for r in listed["reports"]]), (200, [rid]))
+        status, d = self.call("GET", f"/guardian/reports/{rid}?user_id=u_789")
+        self.assertEqual((status, d["senior_name"], d["sections"]), (200, "어르신", {}))
+        status, o = self.call("POST", f"/guardian/reports/{rid}/opened", {"user_id": "u_789"})
+        self.assertEqual((status, o["report_id"]), (200, rid))
 
     def test_가짜_장애_헤더(self):
         status, resp = self.call("POST", "/guardian-reports/daily", req(), headers={"X-Mock-Fail": "503"})

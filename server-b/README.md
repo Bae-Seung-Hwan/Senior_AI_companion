@@ -28,6 +28,9 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `GET /guardian/seniors/{senior_id}/alerts?user_id=` | 앱 (G4) | 한 어르신의 알림 기록 |
 | `GET /guardian/alerts/{alert_id}?user_id=` | 앱 (G5) | 알림 상세 + 어르신 번호 `phone`. **아무것도 바꾸지 않음** |
 | `POST /guardian/alerts/{alert_id}/opened` | 앱 (G5) | 보호자가 G5를 봄 → 그 보호자의 안 보낸 줄 취소(재알림 등), 처음 연 시각 `opened_at` |
+| `GET /guardian/seniors/{senior_id}/reports?user_id=` | 앱 (G1·G2) | 그 보호자가 받은 하루 요약, 최근 날짜부터. 날짜·`brief`·`opened_at`만 |
+| `GET /guardian/reports/{report_id}?user_id=` | 앱 (G3) | 요약 상세, 공유한 항목만. **아무것도 바꾸지 않음** |
+| `POST /guardian/reports/{report_id}/opened` | 앱 (G3) | 보호자가 G3을 봄 → 그 보호자의 안 보낸 줄 취소, 처음 연 시각 `opened_at` |
 | `GET /health` | Render | 살아 있는지 |
 | `GET /docs` | 사람 | FastAPI가 만드는 API 문서 |
 
@@ -129,7 +132,14 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - **G5 상세**: 근거 발화(`evidence`)는 어르신이 **긴급 알림 동의**(`consent_events`의 `emergency_alert`)를 했을 때만. 그 보호자의 발송 줄(`deliveries`)도 줌
 - **열어 본 기록**: 보호자 화면 문서의 "열어 본 기록" 규칙 그대로 (한 트랜잭션에서 그 보호자의 줄을 잠그고 → 안 보낸 줄 취소 → `opened_at`이 빈 보낸 줄에 지금 시각). 다시 열어도 처음 시각은 그대로. **G5 GET과 나눔**: 화면 데이터를 다시 불러오는 것(새로고침·재시도)이 열어 본 것으로 세지지 않게, 앱이 화면을 보여 준 뒤 한 번 부름 (mock과 같음)
 - 보호자 앱 API도 로그인 전이라 `CONNECT_ENV=dev`에서만 열림 (아래). 연결(`guardian_links` `active`)된 어르신의 알림만 보이고, 아니면 `404 NOT_FOUND`. 보호자가 아니면 `403 NOT_GUARDIAN`
-- 아직 안 함: 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
+## 보호자 하루 요약 G2·G3 (#51)
+
+- **받은 요약만**: 그 보호자의 `report` 발송 줄이 `sent`이거나 이미 열어 본 요약. 방해 금지 `queued`, 무료 주 1회 `scheduled`는 안 보임 (앱이 mock에서 하던 거르기와 같음). 보내기(#52)가 아직 없어서 지금은 실제로 아무것도 안 보임. 시연할 때는 발송 줄을 `sent`로 바꿔 둠
+- **공유 범위**: 지금 `share_*` 동의. 공유하지 않은 항목은 칸 자체가 없음. `brief`·`conversation_count`는 늘, `completed_todos`는 일정 동의 때, `mood_level`은 기분 동의 때만 (안 하면 `null`). guardian.md의 "보낸 때 범위 ∩ 지금 범위"는 보낼 때 범위를 저장할 곳과 함께 #52에서 만듦
+- **열어 본 기록**: G5와 같은 순서 (잠금 → 안 보낸 줄 취소 → 빈 `opened_at`에 지금 시각). 상세 GET과 나눔
+- 연결이 끊긴 어르신의 요약은 목록이 비고 상세는 `404 NOT_FOUND`
+
+- 아직 안 함(긴급 알림): 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
 
 ## 대화 사용량 (명세 6)
 
@@ -202,6 +212,7 @@ server-b/
     occurrences.py  회차 계산 (어느 날 몇 시에 있는지)
     reminders.py 알림 줄 예약·취소, T6 버튼 (미루기·알겠어요)
     alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
+    guardian_reports.py  보호자 하루 요약 G2 목록·G3 상세·열어 본 기록
     push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
     notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
     usage.py     대화 사용량 (명세 6): 하루 횟수, 기록

@@ -225,14 +225,22 @@ export async function fetchSenior(userId: string): Promise<SeniorProfile> {
 
 export type MoodLevel = 'good' | 'normal' | 'low';
 
-/**
- * 보호자 화면에 실제로 보이는 요약 (공유 범위를 적용한 모양, mock `guardian_view`).
- * 공유하지 않은 항목은 아예 없음: sections에 키가 없고, completedTodos·moodLevel은 null.
- */
-export type GuardianReport = {
+const guardianQuery = (guardianId: string) => `user_id=${encodeURIComponent(guardianId)}`;
+
+/** G2 목록·G1 홈 카드의 요약 한 줄. 날짜 + brief만 (기분·일정 미리보기 없음) */
+export type GuardianReportSummary = {
   reportId: string;
   date: string;
   brief: string;
+  /** 보호자가 G3에서 처음 연 시각. null이면 아직 안 열어 봄 (G2 ● 표시) */
+  openedAt: string | null;
+};
+
+/**
+ * G3 요약 상세. 공유 범위를 적용한 모양이라 공유하지 않은 항목은 아예 없음:
+ * sections에 키가 없고, completedTodos·moodLevel은 null.
+ */
+export type GuardianReport = GuardianReportSummary & {
   sections: Partial<Record<'schedule' | 'health' | 'mood', string>>;
   /** 끝낸 할 일 수. 일정을 공유했을 때만 */
   completedTodos: number | null;
@@ -240,43 +248,57 @@ export type GuardianReport = {
   moodLevel: MoodLevel | null;
 };
 
-type MockGuardianView = {
-  report_id: string;
-  date: string;
-  brief: string;
-  sections: GuardianReport['sections'];
-  stats: { conversation_count?: number; completed_todos?: number };
-  mood_level?: MoodLevel;
-};
-
 /**
- * 보호자가 **받은** 요약만 (`sent_at`이 있는 것). mock은 아직 안 보낸 요약(무료 등급 주 1회 묶음 `scheduled`,
- * 방해 금지 `queued`)도 돌려주는데, 그것까지 보이면 무료 등급인데 A가 보내자마자 홈에 뜹니다 (#76 G2, #83 A 리뷰)
+ * 보호자가 **받은** 요약, 최근 날짜부터 (G1·G2). B `GET /guardian/seniors/{senior_id}/reports?user_id=보호자`.
+ * 아직 안 보낸 요약(무료 주 1회 `scheduled`, 방해 금지 `queued`)은 B가 빼고 줌 (#76 G2, #83 A 리뷰).
+ * 연결된 어르신이 아니면 빈 목록. 보호자 계정이 아니면 403 NOT_GUARDIAN
  */
-export async function fetchGuardianReports(seniorId: string): Promise<GuardianReport[]> {
-  const data = await getJson<{ reports: { sent_at: string | null; guardian_view: MockGuardianView }[] }>(
-    `${Api.report}/guardian-reports?user_id=${encodeURIComponent(seniorId)}`,
+export async function fetchGuardianReports(guardianId: string, seniorId: string): Promise<GuardianReportSummary[]> {
+  const data = await getJson<{ reports: { report_id: string; date: string; brief: string; opened_at: string | null }[] }>(
+    `${Api.report}/guardian/seniors/${encodeURIComponent(seniorId)}/reports?${guardianQuery(guardianId)}`,
   );
-  return data.reports
-    .filter((r) => r.sent_at)
-    .map(({ guardian_view: v }) => ({
-      reportId: v.report_id,
-      date: v.date,
-      brief: v.brief,
-      sections: v.sections,
-      completedTodos: v.stats?.completed_todos ?? null,
-      moodLevel: v.mood_level ?? null,
-    }))
-    .sort((a, b) => b.date.localeCompare(a.date));
+  return data.reports.map((r) => ({ reportId: r.report_id, date: r.date, brief: r.brief, openedAt: r.opened_at ?? null }));
 }
 
 /**
- * G3 요약 하나. mock에는 하나만 주는 GET이 없어서 목록에서 찾습니다. 없으면 null.
- * TODO: B 앱 API `GET /guardian/reports/{id}`(가칭, #76)가 생기면 그걸로. 그 API가 "열어 본 기록"도 남김
+ * G3 요약 하나. B `GET /guardian/reports/{report_id}?user_id=보호자`. 없거나 아직 안 받은 요약이면 null.
+ * 아무것도 바꾸지 않음: 열어 본 기록은 화면을 보여 준 뒤 `markReportOpened`로 따로 (G5와 같음)
  */
-export async function fetchGuardianReport(seniorId: string, reportId: string): Promise<GuardianReport | null> {
-  const reports = await fetchGuardianReports(seniorId);
-  return reports.find((r) => r.reportId === reportId) ?? null;
+export async function fetchGuardianReport(guardianId: string, reportId: string): Promise<GuardianReport | null> {
+  let r: {
+    report_id: string;
+    date: string;
+    brief: string;
+    sections: GuardianReport['sections'];
+    stats: { conversation_count?: number; completed_todos?: number };
+    mood_level: MoodLevel | null;
+    opened_at: string | null;
+  };
+  try {
+    r = await getJson(`${Api.report}/guardian/reports/${encodeURIComponent(reportId)}?${guardianQuery(guardianId)}`);
+  } catch (e) {
+    // 없는 요약(NOT_FOUND)만 null. 경로가 없는 404(ROUTE_NOT_FOUND, 주소·포트 설정 문제)는 오류로 보여 줌
+    const err = e as { status?: number; code?: string };
+    if (err.status === 404 && err.code === 'NOT_FOUND') return null;
+    throw e;
+  }
+  return {
+    reportId: r.report_id,
+    date: r.date,
+    brief: r.brief,
+    openedAt: r.opened_at ?? null,
+    sections: r.sections ?? {},
+    completedTodos: r.stats?.completed_todos ?? null,
+    moodLevel: r.mood_level ?? null,
+  };
+}
+
+/**
+ * 보호자가 G3에서 요약을 봤다고 남김 (#76 "열어 본 기록"). B `POST /guardian/reports/{report_id}/opened` `{user_id}`:
+ * 그 보호자의 아직 안 보낸 줄을 취소하고 처음 연 시각을 남김. 여러 번 불러도 처음 시각은 그대로
+ */
+export async function markReportOpened(guardianId: string, reportId: string): Promise<void> {
+  await sendJson('POST', `${Api.report}/guardian/reports/${encodeURIComponent(reportId)}/opened`, { user_id: guardianId });
 }
 
 export type AlertType = 'fraud' | 'emergency';
@@ -312,8 +334,6 @@ function alertFromRow(a: AlertRow): GuardianAlert {
     ...(a.opened_at !== undefined && { openedAt: a.opened_at }),
   };
 }
-
-const guardianQuery = (guardianId: string) => `user_id=${encodeURIComponent(guardianId)}`;
 
 /**
  * 한 어르신의 알림, 최근 것부터 (G1 진행 중 배너·G4 기록). B `GET /guardian/seniors/{senior_id}/alerts?user_id=보호자`.

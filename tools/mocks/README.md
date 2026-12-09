@@ -351,6 +351,7 @@ curl -X POST http://127.0.0.1:8048/guardian-reports/daily -H "Content-Type: appl
 
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
+- 보호자 앱 G2·G3 (실제 B와 같은 경로·모양, 보호자는 `u_789`만): `GET /guardian/seniors/{senior_id}/reports?user_id=u_789`(보낸 요약의 날짜·`brief`·`opened_at`), `GET /guardian/reports/{report_id}?user_id=u_789`(`guardian_view` 규칙으로 거른 상세, 안 보낸 요약은 `404 NOT_FOUND`), `POST /guardian/reports/{report_id}/opened`(처음 연 시각). mock은 "보낸 때 범위 ∩ 지금 범위"까지 적용하고, B는 아직 지금 범위만 봄 (#52 전에는 보낸 요약이 없어 결과가 같음)
 - `GET /guardian-reports?user_id=u_123`: 받은 요약 전체 + `guardian_view`(**보호자 화면에 실제로 보이는 내용**, 위 "공유 범위를 바꾼 뒤" 규칙 적용), `push_body`, `share_scope`, 보낼 때 저장한 `sent_scope`, 받은 `request_ids`
 - `POST /mock/guardian-reports/{report_id}/send`: 발송 시각이 된 것처럼 보냄 처리 (`status`가 `sent`로, 그때 공유 범위를 `sent_scope`로 저장). 이후 같은 날짜는 `409`
 - `PUT /mock/share-scope/{user_id}`: 공유 범위 바꾸기. 이미 받은 요약의 `shared_sections`는 그대로고, `guardian_view`는 위 규칙대로 바뀜
