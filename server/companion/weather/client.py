@@ -7,8 +7,8 @@
 - 2초 안에 답이 없으면 재시도하지 않고 날씨 없이 추천한다 (홈 카드가 기다리지 않게)
 - B 서버 키(B_SERVER_KEY)를 보내지 않으려고 b_http.BClient를 쓰지 않는다
 
-Open-Meteo 무료 API는 **비상업 용도**만 된다 (https://open-meteo.com/en/terms). 서비스로 내기 전에 유료 API나 기상청
-단기예보로 바꾼다. 데이터 출처 표시(CC BY 4.0)가 필요해서 날씨를 쓴 추천을 보여 주는 화면에 "날씨: Open-Meteo"를 적는다.
+Open-Meteo 무료 API는 **비상업 용도**만 된다 (https://open-meteo.com/en/terms). 이 프로젝트는 상업 서비스로 내지 않아서
+무료 API를 쓴다. 데이터 출처 표시(CC BY 4.0)가 필요해서 날씨를 쓴 추천을 보여 주는 화면에 "날씨: Open-Meteo"를 적는다.
 """
 
 from __future__ import annotations
