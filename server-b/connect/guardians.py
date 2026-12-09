@@ -7,7 +7,11 @@ A가 응급·위기 경고 뒤 `action: "call_guardian"`을 주면 앱이 첫 �
 - 사람: 활성 연결(`guardian_links.status = 'active'`)만, 탈퇴한 보호자는 뺌 (명세 7 `guardians`와 같은 사람들)
 - 순서: 연결한 순서 (`linked_at`, 같으면 연결 id). 대표 보호자 칸이 아직 없어서. 명세 7 `guardians`와 같은 순서라
   A·앱이 같은 "첫 번째 보호자"를 봄
-- phone: 보호자의 `users.phone` 그대로 (E.164, `+8210…`). 없으면 null (앱은 버튼을 두고 누르면 안내)
+- display_name: 보호자 호칭. 없으면 실명 + " 님"
+- phone: 보호자의 `users.phone` 그대로. 없으면 null (앱은 버튼을 두고 누르면 안내). 형식은 여기서 검사하지 않음:
+  E.164(`+8210…`)로 맞춰 저장하는 일은 가입·프로필(#39)에서 함
+- 같은 보호자가 두 번 나오지 않음: 같은 두 사람의 활성 연결은 DB가 하나만 둠 (`guardian_links_active_pair`)
+- 이용 정지(`suspended_at`)된 보호자도 빼지 않음: 정지는 모임 신고 때문이고, 응급 때 가족에게 전화하는 것까지 막으면 안 됨
 - 보호자가 번호 공개를 끄는 설정은 두지 않음: 보호자로 연결하는 것이 "응급 때 어르신이 연락할 수 있음"에 동의하는 것 (#103)
 """
 
@@ -18,7 +22,7 @@ from .users import User
 def for_senior(conn, senior: User) -> dict:
     rows = conn.execute(
         """
-        SELECT l.guardian_id, l.relation, g.display_name, g.phone
+        SELECT l.guardian_id, l.relation, g.name, g.display_name, g.phone
           FROM guardian_links l
           JOIN users g ON g.id = l.guardian_id AND g.deleted_at IS NULL
          WHERE l.senior_id = %s AND l.status = 'active'
@@ -28,9 +32,15 @@ def for_senior(conn, senior: User) -> dict:
     ).fetchall()
     return {"guardians": [
         {"guardian_id": to_ref("u", r["guardian_id"]), "relation": _text(r["relation"]),
-         "display_name": _text(r["display_name"]), "phone": _text(r["phone"])}
+         "display_name": _text(r["display_name"]) or _honorific(r["name"]), "phone": _text(r["phone"])}
         for r in rows
     ]}
+
+
+def _honorific(name: str | None) -> str | None:
+    """호칭이 없으면 실명 + " 님" (alerts._senior_name과 같은 규칙). A가 "○○ 님께 전화할게요"라고 말할 이름 (#104 A 리뷰)"""
+    name = _text(name)
+    return f"{name} 님" if name else None
 
 
 def _text(value: str | None) -> str | None:

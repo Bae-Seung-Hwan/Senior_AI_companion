@@ -191,8 +191,10 @@ class Store:
             out = []
             for g in user["guardians"]:
                 guardian = self.users.get(g["guardian_id"], {})
-                out.append({"guardian_id": g["guardian_id"], "relation": g["relation"],
-                            "display_name": guardian.get("display_name"), "phone": self.phones.get(g["guardian_id"])})
+                # 빈 글자는 B처럼 null로 (#104 A 리뷰)
+                out.append({"guardian_id": g["guardian_id"], "relation": g["relation"] or None,
+                            "display_name": guardian.get("display_name") or None,
+                            "phone": self.phones.get(g["guardian_id"])})
             return 200, {"guardians": out}
 
     # --- 6. 사용량 ---

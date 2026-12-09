@@ -219,6 +219,13 @@ class SeniorGuardiansTest(unittest.TestCase):
         self.store.patch_user("u_789", {"phone": None})
         self.assertIsNone(self.store.senior_guardians("u_123")[1]["guardians"][0]["phone"])
 
+    def test_빈_글자는_null(self):
+        # B guardians._text처럼 (#104 A 리뷰)
+        self.store.users["u_789"]["display_name"] = ""  # PATCH는 빈 글자를 막지만 시드·직접 넣은 값은 올 수 있음
+        self.store.users["u_123"]["guardians"][0]["relation"] = ""
+        g = self.store.senior_guardians("u_123")[1]["guardians"][0]
+        self.assertEqual((g["display_name"], g["relation"]), (None, None))
+
     def test_보호자가_없는_어르신(self):
         self.assertEqual(self.store.senior_guardians("u_no_guardian")[1], {"guardians": []})
 

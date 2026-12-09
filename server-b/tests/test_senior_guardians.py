@@ -36,10 +36,18 @@ def test_번호가_없으면_null(client):
 
 
 def test_빈_글자는_null(client, db):
-    db.execute("UPDATE users SET phone = '  ', display_name = '' WHERE id = 789")
+    db.execute("UPDATE users SET phone = '  ' WHERE id = 789")
     db.execute("UPDATE guardian_links SET relation = '' WHERE guardian_id = 789")
     g = guardians(client)[0]
-    assert (g["phone"], g["display_name"], g["relation"]) == (None, None, None)
+    assert (g["phone"], g["relation"]) == (None, None)
+
+
+def test_호칭이_없으면_이름_님(client, db):
+    # A가 "○○ 님께 전화할게요"라고 말할 이름이 있게. 어르신 호칭(alerts._senior_name)과 같은 규칙 (#104 A 리뷰)
+    db.execute("UPDATE users SET display_name = NULL WHERE id = 789")
+    assert guardians(client)[0]["display_name"] == "박지은 님"
+    db.execute("UPDATE users SET display_name = '  ' WHERE id = 789")
+    assert guardians(client)[0]["display_name"] == "박지은 님"
 
 
 def test_연결한_순서대로(client, db):
