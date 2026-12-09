@@ -312,7 +312,8 @@ curl -X POST http://127.0.0.1:8048/guardian-reports/daily -H "Content-Type: appl
 
 - `mood_level`도 기분 공유를 켰을 때만 보호자에게 보입니다
 - `stats.conversation_count`는 항상, `stats.completed_todos`는 **일정 공유를 켰을 때만** 보호자에게 보입니다 (할 일 수도 일정 정보)
-- 비어 있는(`null`) section은 동의했어도 `shared_sections`에 넣지 않습니다
+- `shared_sections`는 동의만 봅니다. section이 비어(`null`) 있어도 동의했으면 넣습니다 (`mood_level`·`completed_todos`가 따로 가서, B와 같음)
+- 같은 날짜로 다시 와도 `generated_at`이 저장된 요약보다 이르면 덮어쓰지 않고 지금 요약으로 `202` (B와 같음)
 - 푸시 본문에는 `brief`만 넣습니다. 잠금 화면에 보일 수 있어서 section·`stats`는 앱에서만 보여 줍니다
 
 #### 공유 범위를 바꾼 뒤 보호자 화면
