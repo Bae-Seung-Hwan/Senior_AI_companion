@@ -221,20 +221,42 @@ def _same_request(conn, existing: dict, user: User, delivers: bool) -> tuple[int
 
 
 def _dup_id(conn, user: User, v: dict) -> int | None:
-    """todos_no_dup에 걸린 같은 할 일 (지운 것 빼고). 그 사이 지워졌으면 None"""
+    """todos_no_dup에 걸린 같은 한 번짜리 (지운 것 빼고). 그 사이 지워졌으면 None"""
     row = conn.execute(
         """
         SELECT id FROM todos
          WHERE user_id = %s AND date = %s AND time IS NOT DISTINCT FROM %s
-           AND time_hint IS NOT DISTINCT FROM %s AND title = %s AND deleted_at IS NULL
+           AND time_hint IS NOT DISTINCT FROM %s AND title = %s AND deleted_at IS NULL AND repeat_freq IS NULL
         """,
         (user.id, v["date"], v["time"], v["time_hint"], v["title"]),
     ).fetchone()
     return row["id"] if row else None
 
 
+def _repeat_dup_id(conn, user: User, v: dict, today: date, exclude_id: int | None = None) -> int | None:
+    """같은 반복 (명세 1 "같은 할 일로 보는 기준", #92). 시작일은 보지 않고 끝나지 않은 반복끼리 비교.
+
+    "끝나지 않음"은 날짜에 따라 바뀌어 유니크 인덱스로 못 막으므로 여기서 확인. 같은 사용자의 요청이 동시에 와도
+    하나만 들어가게 트랜잭션이 끝날 때까지 사용자별 잠금을 잡음. repeat_weekdays는 늘 MON~SUN 순서로 저장해서 그대로 비교.
+    """
+    # 키를 이 기능 이름으로 섞어서, 다른 기능이 같은 숫자(사용자·할 일 id)로 잡는 잠금과 겹치지 않게
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('todos_dup', %s))", (user.id,))
+    row = conn.execute(
+        """
+        SELECT id FROM todos
+         WHERE user_id = %s AND deleted_at IS NULL AND id IS DISTINCT FROM %s
+           AND repeat_freq = %s AND repeat_weekdays IS NOT DISTINCT FROM %s
+           AND time IS NOT DISTINCT FROM %s AND time_hint IS NOT DISTINCT FROM %s AND title = %s
+           AND (repeat_until IS NULL OR repeat_until >= %s)
+         ORDER BY id LIMIT 1
+        """,
+        (user.id, exclude_id, v["repeat_freq"], v["repeat_weekdays"], v["time"], v["time_hint"], v["title"], today),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def _duplicate(dup_id: int) -> ApiError:
-    """409 DUPLICATE_TODO + 겹친 할 일 ID (DB todos_no_dup과 같은 기준)."""
+    """409 DUPLICATE_TODO + 겹친 할 일 ID."""
     return ApiError(409, "DUPLICATE_TODO", "같은 할 일이 이미 등록되어 있습니다", existing_todo_id=to_ref("t", dup_id))
 
 
@@ -252,6 +274,15 @@ def create(conn, user: User, body, now: datetime, source_type: str = "voice", *,
     for attempt in range(3):
         try:
             with conn.transaction():
+                if v["repeat_freq"] is not None:
+                    dup = _repeat_dup_id(conn, user, v, now.astimezone(user.tz).date())
+                    if dup is not None:
+                        # 잠금을 기다리는 사이 같은 request_id의 첫 요청이 커밋됐으면 찾은 것은 그 할 일.
+                        # 409가 아니라 처음 결과 200 (#107 A 재리뷰)
+                        again = _by_request_id(conn, rid)
+                        if again:
+                            return _same_request(conn, again, user, delivers)
+                        raise _duplicate(dup)
                 row = conn.execute(
                     f"""
                     INSERT INTO todos (user_id, kind, title, date, time, time_hint, repeat_freq, repeat_weekdays,
@@ -491,7 +522,8 @@ def update(conn, user: User, todo_ref: str, body, now: datetime, delivers: bool 
     - "바뀜"은 보낸 칸이 아니라 저장된 값과 다른지로 봄
     - 날짜·시각·반복이 바뀌면 한 번짜리는 지난 시각이 아니어야 하고(INVALID_DATE), 안 보낸 알림은 모두 취소한 뒤 다시 예약
     - 반복 종료일(repeat_until)은 반복을 끌 때만 지움 (PATCH로는 다시 넣을 수 없어서 시각·요일만 고칠 때는 그대로)
-    - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준)
+    - 같은 할 일이 이미 있으면 409 DUPLICATE_TODO (등록과 같은 기준). 반복은 비교 칸(제목·시각·주기·요일)이
+      바뀔 때만 보고, 끝난 반복이면 보지 않음 (종류·시작일만 바꾸면 검사 안 함)
     - 이미 끝난 반복(repeat_until < 오늘)의 일정을 바꾸면 409 REPEAT_ENDED. 제목·종류는 고칠 수 있음
     """
     if not isinstance(body, dict):
@@ -535,6 +567,15 @@ def update(conn, user: User, todo_ref: str, body, now: datetime, delivers: bool 
                 raise ApiError(409, "REPEAT_ENDED", "이미 끝난 반복 할 일이라 일정을 바꿀 수 없습니다")
             # 끝나는 날보다 뒤에 시작하면 회차가 하나도 없어 모든 목록에서 사라짐 (#89 A 재리뷰)
             raise bad("INVALID_DATE", "반복이 끝나는 날보다 뒤에 시작할 수 없습니다")
+
+        # 반복은 코드에서 확인 (한 번짜리는 아래 todos_no_dup). 끝난 반복은 비교 대상이 아니라서 자기가 끝났으면 안 봄.
+        # 비교 칸이 그대로면(종류·시작일만 바꿈) 보지 않음 (이 기준 전에 다른 날 등록돼 이미 겹쳐 있던 반복도 고칠 수 있게)
+        same_key = ("title", "time", "time_hint", "repeat_freq", "repeat_weekdays")
+        if (v["repeat_freq"] is not None and (repeat_until is None or repeat_until >= today)
+                and any(v[k] != old[k] for k in same_key)):
+            dup = _repeat_dup_id(conn, user, v, today, exclude_id=old["id"])
+            if dup is not None:
+                raise _duplicate(dup)
 
         # 부딪친 할 일이 그 사이 지워졌으면 다시 해 봄 (등록과 같음, #87 A 재리뷰)
         for attempt in range(3):

@@ -89,9 +89,17 @@ class StoreTest(unittest.TestCase):
         self.submit()
         self.assertNotIn("mood_level", self.store.list()[0]["guardian_view"])
 
-    def test_비어_있는_section은_공유_목록에서_뺌(self):
+    def test_공유_목록은_동의만_보고_내용은_보지_않음(self):
+        # 일정 동의면 completed_todos, 기분 동의면 mood_level이 가서 section이 비어도 공유한 것 (#110 A 리뷰)
         _, resp = self.submit(user_id="u_share_all", sections={"schedule": None, "health": HEALTH})
-        self.assertEqual(resp["shared_sections"], ["health"])
+        self.assertEqual(resp["shared_sections"], ["schedule", "health", "mood"])
+
+    def test_늦게_도착한_옛_요약은_덮어쓰지_않음(self):
+        _, new = self.submit(brief="21:05 판", generated_at="2026-11-22T21:05:00+09:00")
+        old = req(brief="21:00 판", generated_at="2026-11-22T21:00:00+09:00")
+        self.assertEqual(self.store.submit(old), (202, new))
+        self.assertEqual(self.store.list()[0]["brief"], "21:05 판")
+        self.assertEqual(self.store.submit(old), (202, new))  # 옛 판 request_id도 기억
 
     def test_푸시_본문에는_brief만(self):
         self.submit(user_id="u_share_all")
@@ -212,6 +220,7 @@ class StoreTest(unittest.TestCase):
             {"request_id": "abc"},
             {"user_id": ""},
             {"date": "11월 22일"},
+            {"date": "20261122"},  # fromisoformat은 받음
             {"brief": " "},
             {"sections": "일정"},
             {"sections": {"health": 3}},

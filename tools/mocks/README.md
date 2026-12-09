@@ -65,7 +65,7 @@ curl -X POST http://127.0.0.1:8045/todos -H "Content-Type: application/json" -d 
 | --- | --- |
 | 정상 | `201` + `todo_id`, `title`, `next_at`, `reminder` |
 | 같은 `request_id`로 다시 보냄 | `200` + 처음 응답 그대로 (새로 만들지 않음) |
-| 같은 사용자·`date`·`time`·`title`이 이미 있음 (`request_id`는 다름) | `409 DUPLICATE_TODO` + `existing_todo_id` |
+| 같은 할 일이 이미 있음 (`request_id`는 다름, 기준은 아래) | `409 DUPLICATE_TODO` + `existing_todo_id` |
 | `time_hint`만 있음 | 기본 시각으로 계산: morning 08:00, noon 12:00, evening 18:00, bedtime 21:00 (회의에서 확정 전 임시값) |
 | `time`·`time_hint` 둘 다 있음 | `400 INVALID_REQUEST` (둘 중 하나만) |
 | `time`·`time_hint` 둘 다 없음 | `next_at: null`, `reminder: false` |
@@ -76,7 +76,7 @@ curl -X POST http://127.0.0.1:8045/todos -H "Content-Type: application/json" -d 
 | `user_id`가 `u_unknown` | `404 USER_NOT_FOUND` |
 | 그 밖의 형식 오류 (UUID 아님, 없는 `kind`, `HH:MM` 아님 등) | `400 INVALID_REQUEST` |
 
-> **중복 판단 임시 규칙** (명세에 없어서 mock이 정함): `time`이 null이면 `time_hint`가 같을 때 같은 시각으로 봅니다 (`time`·`time_hint` 둘 다 null끼리도 같음). 반복이라 `date`가 null이면 null끼리 같은 날짜로 봅니다. `title`은 앞뒤 공백을 빼고 비교합니다.
+> **중복 판단**: 명세 1 ["같은 할 일로 보는 기준"](../../docs/api-contracts.md#같은-할-일로-보는-기준-duplicate_todo)과 B 서버와 같습니다. 한 번짜리는 `date`·`time`·`time_hint`·`title`, 반복은 시작일을 빼고 `repeat`(요일 순서 무시)·`time`·`time_hint`·`title`을 비교하고, 둘은 서로 비교하지 않습니다. `title`은 앞뒤 공백을 빼고 비교합니다. mock에는 반복이 끝나는 날이 없어서 반복은 늘 끝나지 않은 것으로 봅니다.
 
 ### 어르신 앱용: 오늘 할 일·끝냄 (B 앱 API, 명세 밖, #46)
 
@@ -312,7 +312,8 @@ curl -X POST http://127.0.0.1:8048/guardian-reports/daily -H "Content-Type: appl
 
 - `mood_level`도 기분 공유를 켰을 때만 보호자에게 보입니다
 - `stats.conversation_count`는 항상, `stats.completed_todos`는 **일정 공유를 켰을 때만** 보호자에게 보입니다 (할 일 수도 일정 정보)
-- 비어 있는(`null`) section은 동의했어도 `shared_sections`에 넣지 않습니다
+- `shared_sections`는 동의만 봅니다. section이 비어(`null`) 있어도 동의했으면 넣습니다 (`mood_level`·`completed_todos`가 따로 가서, B와 같음)
+- 같은 날짜로 다시 와도 `generated_at`이 저장된 요약보다 이르면 덮어쓰지 않고 지금 요약으로 `202` (B와 같음)
 - 푸시 본문에는 `brief`만 넣습니다. 잠금 화면에 보일 수 있어서 section·`stats`는 앱에서만 보여 줍니다
 
 #### 공유 범위를 바꾼 뒤 보호자 화면
