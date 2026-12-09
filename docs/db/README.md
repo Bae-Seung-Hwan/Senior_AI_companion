@@ -78,7 +78,7 @@ erDiagram
 | 긴급 알림 선택은 한 번만, `pending`이면 선택 시각 없음 | `CHECK ((user_response = 'pending') = (responded_at IS NULL))` |
 | `mood_level` 필수 | `daily_reports.mood_level NOT NULL` |
 | 반복도 날짜도 없으면 `MISSING_SCHEDULE` | API에서 검사. 반복이면 B가 받은 날로 `date`를 채워서 `todos.date NOT NULL` |
-| 같은 사용자·날짜·시각·제목이면 `409 DUPLICATE_TODO` | `todos_no_dup` 부분 유니크 인덱스 (`NULLS NOT DISTINCT`, 지운 것 제외) |
+| 한 번짜리가 같은 사용자·날짜·시각·제목이면 `409 DUPLICATE_TODO` | `todos_no_dup` 부분 유니크 인덱스 (`NULLS NOT DISTINCT`, 지운 것·반복 제외). 반복은 B 코드에서 확인 (12) |
 | `time`과 `time_hint`는 둘 중 하나 | `CHECK (time IS NULL OR time_hint IS NULL)` |
 | `scheduled`와 대기 중인 `re_alert`에는 `scheduled_at` | `notification_deliveries` CHECK (`scheduled`는 하루 요약에만) |
 | `urgent`는 긴급 알림·재알림만 | `CHECK (priority = 'normal' OR kind IN ('alert', 're_alert'))` (kind 없는 줄은 normal만) |
@@ -153,12 +153,15 @@ DB에서는 숫자 ID(`bigint`)를 쓰고, API에서는 명세처럼 접두어�
 
 ### 12. 할 일 날짜와 중복
 - **`todos.date`는 항상 값이 있습니다** (`NOT NULL`). 반복 할 일의 시작일은 명세 1대로 "B가 요청을 받은 날"이라, 요청에 `date`가 없으면 B가 받을 때 사용자 시간대 기준 오늘 날짜를 채워서 저장합니다. 나중에 `created_at`을 시간대로 바꿔 계산할 필요가 없습니다
-- **`409 DUPLICATE_TODO`는 DB에서도 막습니다**: `todos_no_dup` = `(user_id, date, time, time_hint, title)` 부분 유니크 인덱스 (`deleted_at IS NULL`만). `title`은 앞뒤 공백을 뺀 값만 저장해서(CHECK) `"치과 "`와 `"치과"`도 같은 할 일로 봅니다
+- **한 번짜리의 `409 DUPLICATE_TODO`는 DB에서도 막습니다**: `todos_no_dup` = `(user_id, date, time, time_hint, title)` 부분 유니크 인덱스 (`deleted_at IS NULL AND repeat_freq IS NULL`). `title`은 앞뒤 공백을 뺀 값만 저장해서(CHECK) `"치과 "`와 `"치과"`도 같은 할 일로 봅니다
   - `time` 없이 `time_hint`만 있는 할 일도 같다고 봐야 해서 `NULLS NOT DISTINCT`를 씁니다 (PostgreSQL 15+). null끼리도 같은 값으로 봅니다
   - `time_hint`도 키에 넣었습니다. "아침 혈압약"과 "저녁 혈압약"은 다른 할 일입니다
   - 같은 `request_id`면 재시도라서 `request_id UNIQUE`로 먼저 찾아 `200 OK`를 돌려주고, 이 인덱스에는 닿지 않습니다
   - 제목은 글자 그대로 비교합니다 (띄어쓰기·대소문자를 맞출지는 API에서)
-- **반복 할 일과의 관계**: 반복 할 일의 `date`는 시작일이라, 같은 날 같은 반복을 두 번 등록하면 막히고 한 번 할 일과 반복 할 일이 같은 날짜·시각·제목이어도 막힙니다. 반면 **어제 등록한 "매일 아침 혈압약"을 오늘 다시 등록**하면 시작일이 달라 DB에서는 막지 않습니다. 이것까지 중복으로 볼지는 회의에서 정합니다 (아래)
+- **반복은 B 코드에서 확인합니다** (명세 1 "같은 할 일로 보는 기준", #92). 시작일은 보지 않고, 끝나지 않은 반복(`repeat_until`이 없거나 오늘 이후) 가운데 `repeat_freq`·`repeat_weekdays`·`time`·`time_hint`·`title`이 같은 것이 있으면 409입니다. 그래서 어제 등록한 "매일 아침 혈압약"을 오늘 또 말해도 하나만 남습니다
+  - "끝나지 않음"은 날짜에 따라 바뀌어 유니크 인덱스로는 막을 수 없습니다. 동시에 두 요청이 와도 하나만 들어가게 사용자별 advisory lock(`pg_advisory_xact_lock`)을 잡고 확인합니다
+  - 한 번짜리와 반복은 서로 비교하지 않습니다. 같은 날·시각·제목이어도 "내일만 한 번 더"를 등록할 수 있습니다
+  - `repeat_weekdays`는 B가 늘 MON~SUN 순서로 저장해서 배열을 그대로 비교합니다
 
 ### 13. 방해 금지 시간은 받는 사람 자신의 값 (#67 명세 7)
 어르신의 방해 금지(할 일 알림)와 보호자의 방해 금지(하루 요약, `medium` 긴급 알림)는 다른 값입니다. **보호자도 `users`의 한 줄이라 보호자 자신의 `user_preferences` 한 줄에 `quiet_start`·`quiet_end`를 둡니다.** 새 테이블은 만들지 않았습니다.
@@ -182,7 +185,7 @@ DB에서는 숫자 ID(`bigint`)를 쓰고, API에서는 명세처럼 접두어�
 - [ ] 탈퇴 시 처리: 개인정보는 지우고, 동의·발송·신고 이력은 법정 보관 기간만큼 남길지
 - [ ] `time_hint` 기본 시각 (초안: 08:00 / 12:00 / 18:00 / 21:00)
 - [ ] 방해 금지 시간 기본값 (초안: 22:00~07:00, 어르신·보호자 같은 기본값)
-- [ ] 반복 할 일을 다른 날 다시 등록한 것(시작일만 다름)도 `DUPLICATE_TODO`로 볼지. 보려면 DB 인덱스가 아니라 B가 회차가 겹치는지 따로 확인
+- [x] 반복 할 일을 다른 날 다시 등록한 것(시작일만 다름)도 `DUPLICATE_TODO`로 볼지 → 봄 (#92, #107). 끝나지 않은 반복끼리 주기·요일·시각·제목을 B가 사용자별 잠금 안에서 비교 (명세 1)
 - [ ] 구독 연동을 RevenueCat으로 하면 `store_original_transaction_id` 대신 RevenueCat 고객 ID를 저장 (#60)
 
 ## 직접 실행해 보기

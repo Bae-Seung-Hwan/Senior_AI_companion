@@ -20,7 +20,9 @@ import {
   NO_ALERT,
   NOTHING_CHANGED,
   PAST_DATE,
+  REPEAT_ENDED,
   SAVE_FAILED,
+  SCHEDULE_RESTORED,
   savedSpoken,
   timeLabel,
 } from '@/lib/todoText';
@@ -64,7 +66,7 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
   const [linear, setLinear] = useState(mode === 'add' && !startStep);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<
-    { kind: 'past' } | { kind: 'failed' } | { kind: 'duplicate'; id: string | null } | null
+    { kind: 'past' } | { kind: 'failed' } | { kind: 'ended' } | { kind: 'duplicate'; id: string | null } | null
   >(null);
   const [saved, setSaved] = useState<{ nextAt: string | null; reminder: boolean }>({ nextAt: null, reminder: false });
   // 같은 내용을 다시 보낼 때만 같은 request_id (명세 공통 규칙). 내용이 바뀌면 새로
@@ -119,6 +121,13 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         // 오늘 한 번짜리면 날짜가 아니라 시각이 지난 것이라 '몇 시'로 (날짜를 다시 골라도 같은 실패, #96 A 리뷰)
         setView(!fields.repeat && fields.date === today ? 'time' : 'when');
         AccessibilityInfo.announceForAccessibility(PAST_DATE);
+      } else if (e instanceof ApiError && e.code === 'REPEAT_ENDED') {
+        // 다시 눌러도 같은 실패라 "다시 눌러 주세요"가 아니라 새로 추가하게 (이름·종류만 바꾸면 아니요 → 이름·종류).
+        // 거절된 날짜·시각·되풀이는 처음 값으로 되돌림. 남겨 두면 이름만 고쳐도 같이 보내져 또 409 (#105 A 리뷰)
+        const { date, time, timeHint, repeat } = initial;
+        update({ date, time, timeHint, repeat });
+        setError({ kind: 'ended' });
+        AccessibilityInfo.announceForAccessibility(`${REPEAT_ENDED}. ${SCHEDULE_RESTORED}`);
       } else {
         setError({ kind: 'failed' });
         AccessibilityInfo.announceForAccessibility(SAVE_FAILED);
@@ -170,7 +179,9 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
             // 저장 전에는 B가 폰으로 알림을 보낼 수 있는지 몰라서 알림을 약속하지 않고 시각만 (#96 A 리뷰)
             <Txt>{fields.time || fields.timeHint ? `시각: ${timeLabel(fields)}` : NO_ALERT}</Txt>
           )}
-          <BigButton label="네" disabled={busy || !fields} onPress={() => void submit()} />
+          {/* 409 REPEAT_ENDED 뒤에는 카드가 처음 일정으로 돌아가 있어서 네를 숨김. 누르면 "바뀐 것이 없어요"로 가서
+              방금 들은 "새로 추가해 주세요"와 달라짐 (#105 A 리뷰) */}
+          {error?.kind !== 'ended' && <BigButton label="네" disabled={busy || !fields} onPress={() => void submit()} />}
           <BigButton
             label="아니요"
             disabled={busy}
@@ -180,6 +191,23 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
             }}
           />
           {error?.kind === 'failed' && <Txt>{SAVE_FAILED}</Txt>}
+          {error?.kind === 'ended' && (
+            <>
+              <Txt variant="large">{REPEAT_ENDED}</Txt>
+              <Txt>{SCHEDULE_RESTORED}</Txt>
+              <LinkButton
+                label="새로 추가하기"
+                hint="이름·종류는 그대로 두고 날짜부터 새로 넣습니다"
+                // 이름·종류는 넘겨서 다시 적지 않게 (#105 A 리뷰). 일정은 새로 고름
+                onPress={() =>
+                  router.replace({
+                    pathname: '/senior/todos/new',
+                    params: { title: draft.title.trim(), kind: draft.kind ?? '' },
+                  })
+                }
+              />
+            </>
+          )}
           {error?.kind === 'duplicate' && fields && (
             <>
               <Txt variant="large">{duplicateLine(fields.title)}</Txt>

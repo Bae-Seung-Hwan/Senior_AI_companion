@@ -208,6 +208,15 @@ describe('T3 손으로 추가', () => {
     await fireEvent.press(screen.getByLabelText('매일'));
   }
 
+  it('"새로 추가하기"로 오면 이름·종류가 채워져 있음', async () => {
+    mockParams = { title: '치과 예약', kind: 'appointment' };
+    await render(<NewTodoScreen />);
+    expect(screen.getByDisplayValue('치과 예약')).toBeTruthy();
+    expect(screen.getByLabelText('일정')).toBeSelected();
+    await fireEvent.press(screen.getByText('다음'));
+    expect(screen.getByText('언제 하세요?')).toBeTruthy();
+  });
+
   it('한 화면에 하나씩 묻고, 확인 문장 → 등록 → 다 된 화면', async () => {
     mockApi.createTodo.mockResolvedValue({ todoId: 't_9', nextAt: '2026-11-29T08:00:00+09:00', reminder: true });
     await fillUntilConfirm();
@@ -352,6 +361,54 @@ describe('T3 고치기', () => {
     expect(mockApi.updateTodo).not.toHaveBeenCalled();
     await fireEvent.press(screen.getByText('돌아가기'));
     expect(mockRouter.back).toHaveBeenCalled();
+  });
+
+  it('이미 끝난 반복의 일정을 바꾸면(409 REPEAT_ENDED) 다시 누르라 하지 않고 새로 추가하게', async () => {
+    mockParams = { id: 't_1', step: 'time' };
+    mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
+    mockApi.updateTodo.mockRejectedValue(new ApiError(409, 'REPEAT_ENDED', 'x'));
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('저녁'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('이미 끝난 되풀이라 날짜·시각·되풀이는 바꿀 수 없어요. 새로 추가해 주세요')).toBeTruthy();
+    expect(screen.queryByText('지금은 적지 못했어요. 다시 눌러 주세요.')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('새로 추가하기'));
+    expect(mockRouter.replace).toHaveBeenCalledWith({
+      pathname: '/senior/todos/new',
+      params: { title: '치과 예약', kind: 'appointment' },
+    });
+  });
+
+  it('409 REPEAT_ENDED 뒤에는 처음 일정으로 되돌린 것을 알리고 네를 다시 누를 수 없음', async () => {
+    mockParams = { id: 't_1', step: 'time' };
+    mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
+    mockApi.updateTodo.mockRejectedValue(new ApiError(409, 'REPEAT_ENDED', 'x'));
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('저녁'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('일정은 처음대로 두었어요')).toBeTruthy();
+    // 되돌린 카드에서 네를 또 누르면 "바뀐 것이 없어요"로 가서 방금 들은 안내와 달라짐 (#105 A 리뷰)
+    expect(screen.queryByText('네')).toBeNull();
+    expect(screen.getByLabelText('새로 추가하기')).toBeTruthy();
+    expect(mockApi.updateTodo).toHaveBeenCalledTimes(1);
+  });
+
+  it('409 REPEAT_ENDED 뒤에 이름을 고치면 거절된 일정은 빼고 이름만 보냄', async () => {
+    mockParams = { id: 't_1', step: 'time' };
+    mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
+    mockApi.updateTodo
+      .mockRejectedValueOnce(new ApiError(409, 'REPEAT_ENDED', 'x'))
+      .mockResolvedValueOnce(detail({ title: '치과2', time: null, clock: null, nextAt: null }));
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('저녁'));
+    await fireEvent.press(screen.getByText('네'));
+    await screen.findByText('이미 끝난 되풀이라 날짜·시각·되풀이는 바꿀 수 없어요. 새로 추가해 주세요');
+    await fireEvent.press(screen.getByText('아니요'));
+    await fireEvent.press(screen.getByLabelText('이름·종류'));
+    await fireEvent.changeText(screen.getByLabelText('할 일 이름'), '치과2');
+    await fireEvent.press(screen.getByText('다음'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(mockApi.updateTodo).toHaveBeenLastCalledWith('u_123', 't_1', { title: '치과2' });
   });
 
   it('바꿀 단계 고르기 → 이름만 바꿈', async () => {

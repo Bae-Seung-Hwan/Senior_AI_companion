@@ -9,7 +9,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 | API | 누가 부름 | 내용 |
 | --- | --- | --- |
-| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id`. `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
+| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` (반복은 시작일을 보지 않고 끝나지 않은 반복끼리 비교, #92 제안 1). `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
 | `GET /senior/todos?user_id=&date=` | 앱 (T1) | 그날(없으면 오늘)의 회차 목록. 반복은 그날 회차로 펼치고 `time_hint`는 그 사람의 기본 시각(`user_preferences`)으로 바꿔 `at`에 |
 | `GET /senior/todos/{todo_id}?user_id=` | 앱 (T2) | 할 일 상세 (아래 "상세 응답") |
 | `POST /senior/todos` | 앱 (T3) | 손으로 추가. 본문·검사·응답은 명세 1 `POST /todos`와 같고 `original_text`·`source`만 없음 (보내도 저장하지 않음). `source_type = 'manual'` |
@@ -22,6 +22,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `GET /senior/guardians?user_id=` | 앱 (대화 화면) | 보호자 목록 + 번호 (#103). A가 `action: "call_guardian"`을 주면 앱이 첫 번째 보호자 번호로 전화 앱을 엶 (아래 "보호자 번호") |
 | `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
 | `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
+| `POST /guardian-reports/daily` | A (서버 키) | 명세 3 하루 요약. `202` + `{report_id, shared_sections, deliveries}`. 이미 보낸 날짜면 `409 ALREADY_SENT` (아래 "하루 요약") |
 | `GET /usage/{user_id}/today` | A (서버 키) | 명세 6-1 대화 시작 전 확인. A는 `allowed`만 봄 (아래 "대화 사용량") |
 | `POST /usage/conversations` | A (서버 키) | 명세 6-2 대화 1회 기록. 처음이면 `201`, 같은 `request_id`면 `200` (횟수를 늘리지 않음). 한도를 넘어도 거절하지 않음 |
 | `GET /users/{user_id}` | A (서버 키) | 명세 7 사용자·공유 범위 (아래 "사용자 조회") |
@@ -154,6 +155,18 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - 아직 안 함(긴급 알림): 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
 
+## 하루 요약 (명세 3, #48)
+
+- 사용자·날짜당 요약 하나 (`daily_reports`). 아직 안 보냈으면 같은 날짜로 다시 오면 덮어씀. 보냈으면(`sent_at`) `409 ALREADY_SENT`
+- 받은 `request_id`는 덮어쓴 뒤에도 다 기억함 (`daily_report_requests`). 예전 `request_id`로 다시 와도 새로 처리하지 않고 지금 요약으로 `202`. 다른 사용자에게 쓴 `request_id`면 `400`
+- `generated_at`이 저장된 요약보다 이르면(늦게 도착한 옛 판) 덮어쓰지 않고 지금 요약으로 `202`. 같으면 덮어씀
+- 덮어쓰기와 `request_id` 기록은 한 savepoint 안에서 함. 같은 `request_id` 재전송이 요약 줄 잠금을 기다리는 사이 더 새 요약이 들어와도 옛 내용을 되살리지 않음
+- `shared_sections`: 어르신이 **지금** 공유에 동의한(`share_*` 최신 값) section. 내용이 비어도 넣음 (`mood_level`·`completed_todos`가 따로 가서). 정한 적 없으면 공유하지 않음. 응답할 때마다 지금 동의로 셈
+- `deliveries`: 연결된 보호자마다 `report` 한 줄을 `queued`로. 덮어쓸 때는 그 사이 새로 연결된 보호자 줄만 더함. 연결이 끊긴 보호자의 줄은 남지만 응답에는 안 나옴. 보호자가 미리 열어 봐서 `canceled`된 줄은 덮어써도 다시 걸지 않음. 보호자가 없으면 `[]`
+- **여기서는 보내지 않음.** 정해진 시각(`users.report_send_time`)에 보내기는 요약 발송 스케줄(#52). 그래서 지금은 `409 ALREADY_SENT`가 나올 일이 없음
+- 무료 등급 주 1회 묶음(`scheduled`)은 등급 전환(#61)과 같이. 지금은 모두 `queued`
+- 보호자 계정이면 `403 NOT_SENIOR`
+
 ## 대화 사용량 (명세 6)
 
 - 한도는 등급(명세 7 `plan`)으로 정함: `free` 하루 **10회**(임시, 명세 6 "회의에서 정할 것"), `basic`·`premium` 무제한(`limit: null`). 체험(`trial`)·유예(`grace`)는 그 등급 그대로. 체험은 `trial_ends_at`, `active`는 `current_period_end`가 지나면 `free` (status를 바꾸는 웹훅 #60 전에도). 유예는 스토어가 결제를 다시 해 보는 동안이라 기간이 지나도 유료
@@ -200,6 +213,16 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f ../docs/db/schema.sql -f db/seed_demo.
 CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.main:app --port 8100
 ```
 
+**전에 만든 DB**는 `migrations/`의 SQL 가운데 그 DB를 만든 뒤에 생긴 것을 번호 차례로 넣습니다. 새로 만드는 DB는 `schema.sql`에 이미 들어 있어서 넣지 않습니다. 파일마다 여러 번 넣어도 결과가 같게 씁니다.
+
+```bash
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   # #107 전에 만든 DB
+```
+
+| 파일 | 바꾸는 것 |
+| --- | --- |
+| `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
+
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
 
@@ -228,6 +251,7 @@ server-b/
     guardian_reports.py  보호자 하루 요약 G2 목록·G3 상세·열어 본 기록
     push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
     notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
+    reports.py   하루 요약 받기 (명세 3): 저장·덮어쓰기, 공유 범위, 발송 줄
     usage.py     대화 사용량 (명세 6): 하루 횟수, 기록
     profile.py   사용자·공유 범위 조회 (명세 7), 지금 등급
     speech.py    알림 문구, 시각 읽는 법
@@ -236,6 +260,7 @@ server-b/
     errors.py    명세 공통 에러 형식
     ids.py       "u_123" ↔ 123
   db/seed_demo.sql   로컬·시연 사용자
+  migrations/        전에 만든 DB에 넣는 스키마 변경 (번호 차례)
   tests/
 ```
 
@@ -248,6 +273,7 @@ server-b/
 - [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
 - [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
 - [x] 명세 6·7 대화 사용량·사용자 조회
-- [ ] 명세 3 하루 요약을 mock에서 옮기기
+- [x] 명세 3 하루 요약 받기 (#48)
+- [ ] 하루 요약 보내기 (#52), 보호자 G2·G3 요약 API
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
-- [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
+- [x] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장, 첫 파일 001)

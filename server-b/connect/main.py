@@ -15,6 +15,7 @@
     DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
     POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
     PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
+    POST   /guardian-reports/daily                         명세 3 하루 요약 (A → B, 서버 키). 저장만, 발송은 #52
     GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
     GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
     GET    /guardian/alerts/{alert_id}?user_id=…           알림 상세 (G5, 앱). 아무것도 바꾸지 않음
@@ -52,6 +53,7 @@ from . import (
     guardians,
     profile,
     reminders,
+    reports,
     todos,
     usage,
 )
@@ -254,6 +256,13 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     @app.patch("/alerts/{alert_id}", dependencies=[Depends(require_server_key)])
     def respond_alert(alert_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         return alerts.respond(conn, alert_id, body, now, delivery(settings))
+
+    @app.post("/guardian-reports/daily", dependencies=[Depends(require_server_key)])
+    def daily_report(body: Body, conn: Db):
+        # 보호자 계정에는 요약을 만들지 않음 (403)
+        user = reports.require_senior(load_user(conn, body.get("user_id")))
+        status, resp = reports.submit(conn, user, body)
+        return JSONResponse(resp, status_code=status)
 
     @app.get("/usage/{user_id}/today", dependencies=[Depends(require_server_key)])
     def usage_today(user_id: str, conn: Db, now: Now):

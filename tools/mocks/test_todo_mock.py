@@ -110,6 +110,23 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.error_code(time=None, time_hint="morning"), (409, "DUPLICATE_TODO"))
         self.assertEqual(self.create(time=None, time_hint="noon")[0], 201)
 
+    def test_반복은_시작일을_보지_않고_요일_순서도_무시(self):
+        pill = {"kind": "medication", "title": "혈압약", "time": None, "time_hint": "morning"}
+        self.create(**pill, date=None, repeat={"freq": "weekly", "weekdays": ["MON", "THU"]})
+        dup = {**pill, "date": "2026-12-20", "repeat": {"freq": "weekly", "weekdays": ["THU", "MON"]}}
+        self.assertEqual(self.error_code(**dup), (409, "DUPLICATE_TODO"))
+        self.assertEqual(self.create(**pill, date=None, repeat={"freq": "daily"})[0], 201)  # 주기가 다름
+
+    def test_매일_반복은_요일을_보지_않음(self):
+        # B는 daily면 weekdays를 저장하지 않아서 409 (#107 A 리뷰)
+        self.create(date=None, repeat={"freq": "daily"})
+        self.assertEqual(self.error_code(date=None, repeat={"freq": "daily", "weekdays": ["MON"]}),
+                         (409, "DUPLICATE_TODO"))
+
+    def test_한_번짜리와_반복은_서로_비교하지_않음(self):
+        self.create(date="2026-12-20", repeat={"freq": "daily"})
+        self.assertEqual(self.create(date="2026-12-20")[0], 201)
+
     def test_중복이어도_같은_request_id면_200(self):
         body = req()
         _, first = self.store.create(body)
