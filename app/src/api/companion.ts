@@ -1,5 +1,5 @@
 import { Api } from '@/api/config';
-import { ApiError, sendJson } from '@/api/http';
+import { ApiError, getJson, sendJson } from '@/api/http';
 
 /**
  * A 대화 API (`server/companion/api_server.py`, #21). 어르신 말 한 마디(글자) → AI 답 한 마디.
@@ -104,4 +104,87 @@ export async function sendChoice(userId: string, choice: SafetyChoice, messageId
     if (e instanceof ApiError && e.status === 409 && WARNING_GONE.includes(e.code)) return null;
     throw e;
   }
+}
+
+/** 추천에 붙은 근처 모임 (명세 5를 A가 그대로 넘김). 시각·장소·자리는 B가 준 그대로 */
+export type Meetup = {
+  meetupId: string;
+  title: string;
+  hobby: string;
+  placeName: string;
+  regionName: string;
+  startsAt: string;
+  capacity: number;
+  joinedCount: number;
+};
+
+/** 오늘의 추천 하나 (A `GET /recommendations`, recommend/engine.py Recommendation) */
+export type Recommendation = {
+  activity: string;
+  /** health / mood / hobby / weather / daily / interest(저장된 관심사에 맞는 모임) */
+  kind: string;
+  /** 활동을 권하는 말 */
+  say: string;
+  meetup: Meetup | null;
+  /** 모임 안내 문장 ("12월 6일 일요일 오전 10시에 … 모임이 있대요. 자리가 4개 남았어요.") */
+  meetupSay: string | null;
+  /** 돈 이야기 안내 (모임을 처음 추천할 때 한 번) */
+  notice: string | null;
+  /** 소리로 읽을 전체 문장 (say + meetupSay + notice) */
+  speech: string;
+};
+
+type RawMeetup = {
+  meetup_id: string;
+  title: string;
+  hobby: string;
+  place_name: string;
+  region_name: string;
+  starts_at: string;
+  capacity: number;
+  joined_count: number;
+};
+
+type RawRecommendation = {
+  activity: string;
+  kind: string;
+  say: string;
+  meetup: RawMeetup | null;
+  meetup_say: string | null;
+  notice: string | null;
+  speech: string;
+};
+
+/**
+ * A는 처음 부를 때 Claude로 활동을 만들고(몇 초) 모임은 B에 매번 물어서, 한 마디(20초)만큼 기다림.
+ * 그 뒤에는 어르신이 새로 말씀하시기 전까지 같은 활동을 바로 돌려줌
+ */
+const RECOMMEND_TIMEOUT_MS = 20_000;
+
+/** 오늘의 추천 2~3개 (#34). B에 사용자가 없거나 추천할 것이 없으면 빈 목록. 실패는 ApiError */
+export async function fetchRecommendations(userId: string): Promise<Recommendation[]> {
+  const data = await getJson<{ recommendations: RawRecommendation[] }>(
+    `${Api.companion}/recommendations?user_id=${encodeURIComponent(userId)}`,
+    RECOMMEND_TIMEOUT_MS,
+  );
+  return data.recommendations.map((r) => ({
+    activity: r.activity,
+    kind: r.kind,
+    say: r.say,
+    meetup: r.meetup
+      ? {
+          meetupId: r.meetup.meetup_id,
+          title: r.meetup.title,
+          hobby: r.meetup.hobby,
+          placeName: r.meetup.place_name,
+          regionName: r.meetup.region_name,
+          startsAt: r.meetup.starts_at,
+          capacity: r.meetup.capacity,
+          joinedCount: r.meetup.joined_count,
+        }
+      : null,
+    meetupSay: r.meetup_say ?? null,
+    notice: r.notice ?? null,
+    speech: r.speech,
+  }));
 }
