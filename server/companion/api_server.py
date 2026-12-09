@@ -394,6 +394,8 @@ def main():
     ap.add_argument("--users-url", default=_env("B_USERS_URL", BUrls.users), help="명세 6 사용량·명세 7 사용자 정보")
     ap.add_argument("--interests-url", default=_env("B_INTERESTS_URL", BUrls.interests), help="명세 2 관심사")
     ap.add_argument("--meetups-url", default=_env("B_MEETUPS_URL", BUrls.meetups), help="명세 5 모임 목록")
+    ap.add_argument("--weather-url", default=_env("COMPANION_WEATHER_URL", "https://api.open-meteo.com"),
+                    help="추천에 쓸 오늘 날씨 (Open-Meteo, #32). off면 날씨 없이")
     ap.add_argument("--docs", action=argparse.BooleanOptionalAction, default=_env("COMPANION_DOCS", "") == "1",
                     help="/docs API 문서 켜기 (개발용, 환경 변수 COMPANION_DOCS=1, --no-docs로 끔). "
                          "인증(#39) 전에는 배포 서버에서 끔")
@@ -410,7 +412,9 @@ def main():
 
     from .llm import voice_client
     from .service import build_session
+    from .weather.client import WeatherApi
 
+    weather = None if args.weather_url == "off" else WeatherApi(args.weather_url)  # 모든 세션이 같이 씀 (하루 한 번)
     urls = BUrls(todos=args.todos_url, alerts=args.alerts_url, users=args.users_url, interests=args.interests_url,
                  meetups=args.meetups_url)
     client = voice_client()[0]  # 모든 세션이 Claude client 하나(연결 풀)를 같이 씀
@@ -433,7 +437,7 @@ def main():
     else:
         print(f"저장: 파일 ({args.log_dir}, {args.queue_dir}). 배포 서버는 DATABASE_URL을 주세요")
     sessions = Sessions(lambda uid: build_session(uid, b=urls, log_dir=args.log_dir, queue_dir=args.queue_dir,
-                                                  client=client, db=db, outbox=outbox),
+                                                  client=client, db=db, outbox=outbox, weather=weather),
                         background=background)
     docs = ", 문서 /docs" if args.docs else ""
     print(f"대화 API: http://{args.host}:{args.port}/conversation/turns{docs} (끝내려면 Ctrl+C)")

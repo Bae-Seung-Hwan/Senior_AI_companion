@@ -269,7 +269,7 @@ curl "http://127.0.0.1:8040/recommendations?user_id=u_123"   # 오늘의 추천 
 python -m companion.reports.batch ../.conversations/u_123_2026-11-30.json   # 그날 기록으로 하루 요약
 ```
 
-`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. `warning`은 대답을 기다리는 사기·응급 경고(`{"type": "fraud" | "emergency", "choices": [...]}`, 없으면 `null`)로, 앱은 이것이 있는 동안 경고 화면(#27)을 띄웁니다. `choices`는 명세 4 `user_response` 값(사기: `guardian_check_requested`·`guardian_call_requested`·`dismissed`, 응급: `call_119_requested`·`guardian_call_requested`·`dismissed`, 죽고 싶다는 말: `guardian_call_requested`·`helpline_109`·`dismissed`)이고, 버튼을 누르면 `POST /conversation/safety-choice`로 보냅니다. 말로 고른 것과 똑같이 B에 4-2를 보내고 `/conversation/turns`와 같은 모양으로 답합니다. 기다리는 경고가 없으면(이미 말로 골랐거나 대화가 끝남) 409 `NO_WARNING`, 지금 경고의 `choices`에 없는 값이면 409 `CHOICE_NOT_OFFERED`(B에 보내지 않음)이고, 앱은 둘 다 경고 화면을 닫습니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `DATABASE_URL`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_DOCS=1`, `COMPANION_CORS_ORIGINS`)로 줍니다. `--cors-origin`(쉼표로 여럿은 `COMPANION_CORS_ORIGINS`)은 앱을 웹(`npm run web`)으로 띄워 개발할 때만 씁니다. 폰 앱은 CORS를 보지 않아서 배포 서버에는 주지 않습니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
+`handled_by`는 `safety` / `usage` / `todos` / `chat`, `action`은 앱이 걸 전화(`call_119` / `call_guardian` / `call_109`)입니다. `warning`은 대답을 기다리는 사기·응급 경고(`{"type": "fraud" | "emergency", "choices": [...]}`, 없으면 `null`)로, 앱은 이것이 있는 동안 경고 화면(#27)을 띄웁니다. `choices`는 명세 4 `user_response` 값(사기: `guardian_check_requested`·`guardian_call_requested`·`dismissed`, 응급: `call_119_requested`·`guardian_call_requested`·`dismissed`, 죽고 싶다는 말: `guardian_call_requested`·`helpline_109`·`dismissed`)이고, 버튼을 누르면 `POST /conversation/safety-choice`로 보냅니다. 말로 고른 것과 똑같이 B에 4-2를 보내고 `/conversation/turns`와 같은 모양으로 답합니다. 기다리는 경고가 없으면(이미 말로 골랐거나 대화가 끝남) 409 `NO_WARNING`, 지금 경고의 `choices`에 없는 값이면 409 `CHOICE_NOT_OFFERED`(B에 보내지 않음)이고, 앱은 둘 다 경고 화면을 닫습니다. 인증이 아직 없어서(#39) 기본으로 이 컴퓨터에서만 받습니다. 설정은 명령줄 인자나 환경 변수(`PORT`, `COMPANION_HOST`, `DATABASE_URL`, `COMPANION_LOG_DIR`, `COMPANION_QUEUE_DIR`, `B_TODOS_URL`·`B_ALERTS_URL`·`B_USERS_URL`·`B_INTERESTS_URL`·`B_MEETUPS_URL`, `COMPANION_WEATHER_URL`(`off`면 날씨 없이), `COMPANION_DOCS=1`, `COMPANION_CORS_ORIGINS`)로 줍니다. `--cors-origin`(쉼표로 여럿은 `COMPANION_CORS_ORIGINS`)은 앱을 웹(`npm run web`)으로 띄워 개발할 때만 씁니다. 폰 앱은 CORS를 보지 않아서 배포 서버에는 주지 않습니다. B 서버 키는 환경 변수 `B_SERVER_KEY`로만 주고, 있으면 B를 부를 때마다 `Authorization: Bearer …`로 보냅니다 (B 배포 서버는 키가 없거나 틀리면 401. 그때 A는 요청을 버리지 않고 나중에 다시 보냄) (Render 배포용, `python -m companion.api_server --help`). `message_id`는 필수이고, 같은 값으로 다시 보내면 처리하지 않고 같은 답을 돌려줍니다(앱이 응답을 못 받아 다시 보낼 때 "네"가 두 번 처리되지 않게). B에 못 보낸 긴급 알림·사용량 기록은 서버가 30초마다 다시 보냅니다. 같은 주기에 10분 넘게 말이 없는 대화를 끝난 것으로 보고 관심사를 보냅니다 (아래).
 
 ### 저장 (#18)
 
@@ -351,6 +351,21 @@ GET /recommendations?user_id=u_123
 
 `kind`: `health`(몸 상태) / `mood`(기분) / `hobby`(취미) / `weather`(날씨) / `daily`(그 밖) / `interest`(대화가 아니라 저장된 관심사에 맞는 모임)
 
+### 오늘 날씨 (#32)
+
+추천을 만들 때 명세 7 `area_name`("서울 강남구")의 오늘 날씨를 한 줄로 넣습니다: "흐림, 최저 영하 3도·최고 5도, 비나 눈 올 확률 60%" (비·눈 확률은 30% 이상일 때만).
+
+| 파일 | 하는 일 |
+| --- | --- |
+| [`companion/weather/areas.py`](companion/weather/areas.py) | 시·구 → 위경도. 표에 없으면 뒤에서부터 한 마디씩 떼어 찾음 ("경기 화성시 동탄구" → "경기 화성시" → "경기") |
+| `companion/weather/areas.json` | 시·구 282곳의 가운데 좌표. [`tools/weather/build_areas.py`](../tools/weather/build_areas.py)가 통계청 2018 시·군·구 경계로 만듦 (2018 뒤 바뀐 곳은 그 파일의 `CHANGES`) |
+| [`companion/weather/client.py`](companion/weather/client.py) | Open-Meteo 하루 예보. 2초, 재시도 없음 |
+
+- **같은 좌표·같은 날은 하루에 한 번만** 받습니다. 추천은 날씨 문장이 바뀌면 활동을 다시 만들어서(Claude 호출), 낮에 예보가 1도 바뀔 때마다 다시 부르지 않게 합니다. 실패는 10분만 기억하고 그동안 날씨 없이 추천합니다
+- Open-Meteo에는 **시·구 가운데 좌표와 날짜만** 보냅니다. 사용자 ID·지역 이름은 보내지 않고, 로그에도 지역을 남기지 않습니다
+- 지역을 정하지 않았거나(`area_name: null`), B 조회가 실패했거나, 날씨를 받지 못하면 날씨 없이 추천합니다
+- Open-Meteo는 데이터 출처 표시(CC BY 4.0)가 필요합니다. 홈 추천 카드(#34)를 만들 때 "날씨: Open-Meteo"를 적습니다
+
 ### 지키는 규칙
 
 - **건강 효과나 몸 상태를 말하지 않습니다** (명세 5). 프롬프트로 막고, 그래도 "치료", "효과", "통증", "무릎" 같은 말이나 진단처럼 들리는 말이 있으면 그 추천은 내보내지 않습니다. 로그에는 걸린 낱말도 남기지 않고 개수만 남깁니다
@@ -364,5 +379,5 @@ GET /recommendations?user_id=u_123
 ### 정해야 할 것
 
 - 명세 5 "회의에서 정할 것" 그대로 (돈 이야기 안내를 얼마나 자주 할지 등)
-- 날씨(#32)가 붙으면 `weather`를 채웁니다 (지금은 비어 있음)
+- 날씨 이용 조건: Open-Meteo 무료 API는 비상업 용도만 됩니다. 서비스로 내기 전에 유료 API나 기상청 단기예보로 바꿉니다 (아래 "오늘 날씨")
 - 대화 중에 말로 추천할지 (지금은 홈 카드만). 그때는 "관심 없다고 하면 같은 대화에서 다시 권하지 않음"(명세 5)을 대화 흐름에 넣습니다
