@@ -9,7 +9,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 | API | 누가 부름 | 내용 |
 | --- | --- | --- |
-| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id`. `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
+| `POST /todos` | A (서버 키) | 명세 1 할 일 등록. 같은 `request_id`면 `200` + 처음 결과 (그 할 일을 지운 뒤에도, #92 제안 2. 단 `time_hint`의 `next_at`은 **지금 설정** 기준: 그 사이 아침 시각을 바꿨으면 바뀐 시각), 같은 할 일이면 `409 DUPLICATE_TODO` + `existing_todo_id` (반복은 시작일을 보지 않고 끝나지 않은 반복끼리 비교, #92 제안 1). `reminder`는 다음 알림(`next_at`)이 실제로 폰에 갈지 (아래 "할 일 알림". 지금은 늘 `false`) |
 | `GET /senior/todos?user_id=&date=` | 앱 (T1) | 그날(없으면 오늘)의 회차 목록. 반복은 그날 회차로 펼치고 `time_hint`는 그 사람의 기본 시각(`user_preferences`)으로 바꿔 `at`에 |
 | `GET /senior/todos/{todo_id}?user_id=` | 앱 (T2) | 할 일 상세 (아래 "상세 응답") |
 | `POST /senior/todos` | 앱 (T3) | 손으로 추가. 본문·검사·응답은 명세 1 `POST /todos`와 같고 `original_text`·`source`만 없음 (보내도 저장하지 않음). `source_type = 'manual'` |
@@ -190,6 +190,16 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f ../docs/db/schema.sql -f db/seed_demo.
 CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.main:app --port 8100
 ```
 
+**전에 만든 DB**는 `migrations/`의 SQL 가운데 그 DB를 만든 뒤에 생긴 것을 번호 차례로 넣습니다. 새로 만드는 DB는 `schema.sql`에 이미 들어 있어서 넣지 않습니다. 파일마다 여러 번 넣어도 결과가 같게 씁니다.
+
+```bash
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   # #107 전에 만든 DB
+```
+
+| 파일 | 바꾸는 것 |
+| --- | --- |
+| `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
+
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
 
@@ -225,6 +235,7 @@ server-b/
     errors.py    명세 공통 에러 형식
     ids.py       "u_123" ↔ 123
   db/seed_demo.sql   로컬·시연 사용자
+  migrations/        전에 만든 DB에 넣는 스키마 변경 (번호 차례)
   tests/
 ```
 
@@ -239,4 +250,4 @@ server-b/
 - [x] 명세 6·7 대화 사용량·사용자 조회
 - [ ] 명세 3 하루 요약을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
-- [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
+- [x] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장, 첫 파일 001)

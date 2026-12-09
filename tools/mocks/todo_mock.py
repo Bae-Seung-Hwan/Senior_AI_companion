@@ -142,9 +142,15 @@ def next_at(the_date, hm, repeat, now):
 
 
 def duplicate_key(body):
-    """같은 사용자·날짜·시각·제목이면 중복 (409 DUPLICATE_TODO).
-    time이 없으면 time_hint를 비교한다 (명세에 없는 임시 규칙, README 참고)."""
-    return body["user_id"], body.get("date"), body.get("time"), body.get("time_hint"), body["title"].strip()
+    """같은 키면 409 DUPLICATE_TODO (명세 1 "같은 할 일로 보는 기준", B와 같음).
+    한 번짜리는 날짜·시각·제목, 반복은 시작일을 빼고 주기·요일(순서 무시)·시각·제목. 둘은 서로 비교하지 않음.
+    time과 time_hint는 있는 그대로 비교. mock에는 반복 끝남이 없어서 반복은 늘 끝나지 않은 것으로 봄."""
+    repeat = body.get("repeat")
+    when = ("once", body.get("date")) if repeat is None else (
+        "repeat", repeat["freq"],
+        # B는 daily면 weekdays를 저장하지 않음 (parse_repeat)
+        () if repeat["freq"] == "daily" else tuple(sorted(set(repeat.get("weekdays") or []), key=WEEKDAYS.index)))
+    return body["user_id"], when, body.get("time"), body.get("time_hint"), body["title"].strip()
 
 
 class Store:
