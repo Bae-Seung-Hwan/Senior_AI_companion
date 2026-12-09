@@ -73,6 +73,8 @@ STAGES = {
     "emergency": {"acute", "mild", "recent"},
 }
 
+# 보호자 상세의 senior_name (user_mock·B 시연 시드와 같은 호칭)
+SENIOR_NAMES = {"u_123": "김영자 님"}
 # 이 user_id로 보내면 보호자가 없는 것으로 보고 deliveries: [] 응답
 NO_GUARDIAN_USER_ID = "u_no_guardian"
 # 이 user_id로 보내면 푸시 발송이 모두 실패한 것으로 본다
@@ -337,11 +339,13 @@ class Store:
             a = self._linked_alert(alert_id)
             return 200, copy.deepcopy({
                 **self._guardian_row(a),
-                "senior_name": None,
+                # B와 같게: 호칭은 채우고(user_mock과 같은 시연 호칭, 모르는 사람은 B의 기본값),
+                # category·stage는 명세에 아직 없어서 B가 늘 null로 줌 (#106 A 리뷰)
+                "senior_name": SENIOR_NAMES.get(a["user_id"], "어르신"),
                 "requested_severity": a["requested_severity"],
                 "reason": a["reason"],
-                "category": a["category"],
-                "stage": a["stage"],
+                "category": None,
+                "stage": None,
                 "evidence": None,  # B는 긴급 알림 동의가 있을 때만 줌. mock은 동의를 몰라서 B 기본값(동의 안 함)처럼
                 "emergency_alert_consent": False,
                 "responded_at": a["responded_at"],
@@ -352,8 +356,8 @@ class Store:
     def guardian_opened(self, guardian_id, alert_id):
         """POST /guardian/alerts/{alert_id}/opened. open()과 같은 일을 하고 B와 같은 모양으로 답함.
         확인과 기록을 한 번의 잠금 안에서 함 (B는 한 트랜잭션 + FOR UPDATE, #106 A 리뷰)."""
-        self._require_guardian(guardian_id)
         with self.lock:
+            self._require_guardian(guardian_id)
             alert = self._linked_alert(alert_id)
             self._mark_opened(alert)
             return 200, {"alert_id": alert["alert_id"], "opened_at": alert["opened_at"]}

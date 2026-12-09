@@ -488,7 +488,7 @@ curl -X POST http://127.0.0.1:8049/guardian/alerts/al_001/opened -d '{"user_id":
 
 - `GET /guardian/alerts?user_id=u_789`: 연결된 어르신들의 알림 모두, 최근 것부터
 - mock의 보호자는 `u_789` 하나이고 `u_no_guardian` 말고 모든 어르신과 연결돼 있다고 봅니다. 다른 `user_id`면 `403 NOT_GUARDIAN`, 연결되지 않은 어르신의 알림은 `404 NOT_FOUND`
-- 상세: 긴급 알림 동의를 몰라서 B 기본값처럼 `emergency_alert_consent: false`, `evidence: null`. 어르신 번호도 몰라서 `phone: null` (전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요"). `deliveries`는 그 보호자 것만
+- 상세: 긴급 알림 동의를 몰라서 B 기본값처럼 `emergency_alert_consent: false`, `evidence: null`. 어르신 번호도 몰라서 `phone: null` (전화 버튼을 누르면 "어르신 번호가 아직 등록되지 않았어요"). `deliveries`는 그 보호자 것만. B처럼 `senior_name`은 호칭(`u_123`은 "김영자 님", 그 밖은 "어르신"), `category`·`stage`는 명세에 없어서 늘 `null` (보내도 `GET /alerts/{alert_id}`에만 보임)
 - 열어 봄: 아래 `POST /alerts/{alert_id}/opened`와 같은 일을 하고 `{alert_id, opened_at}`으로 답함
 
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)

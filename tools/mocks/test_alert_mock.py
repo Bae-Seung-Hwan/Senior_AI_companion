@@ -354,6 +354,11 @@ class GuardianApiTest(unittest.TestCase):
         self.assertEqual((a["senior_id"], a["evidence"], a["emergency_alert_consent"], a["phone"], a["opened_at"]),
                          ("u_123", None, False, None, None))
         self.assertTrue(a["deliveries"])
+        # B guardian_detail과 같은 모양: 호칭은 채우고 category·stage는 늘 null (#106 A 리뷰)
+        self.assertEqual((a["senior_name"], a["category"], a["stage"]), ("김영자 님", None, None))
+        aid = self.make(user_id="u_456", type="fraud", category="family_impersonation", stage="about_to_act")
+        _, a = self.store.guardian_detail("u_789", aid)
+        self.assertEqual((a["senior_name"], a["category"], a["stage"]), ("어르신", None, None))
         self.assertEqual(self.store.get(aid)[1]["opened_at"], None)  # 열어 본 기록은 남기지 않음
 
     def test_열어_봄(self):
