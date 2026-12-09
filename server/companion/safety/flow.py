@@ -13,7 +13,8 @@ None이면 위험한 말이 아니므로 다음 처리(할 일, 일반 대화)�
 3. 대답을 기다리는 동안에도 **감지는 계속**한다. 더 위급해지거나 다른 위험이 나오면 새로 알린다
 4. B가 응답하지 않아도 경고는 그대로 들려 드리고, 보내지 못한 요청은 같은 request_id로 flush()에서 다시 보낸다.
    flush()는 서버가 주기적으로 **말 처리와 동시에** 부른다. 알림마다 잠금(_Alert.lock)이 있어 같은 알림을 두 곳에서
-   보내지 않고, B를 기다리는 동안 어르신의 말 처리를 막지 않는다
+   보내지 않고, B를 기다리는 동안 어르신의 말 처리를 막지 않는다.
+   outbox(DB)를 주면 못 보낸 것이 남아 있는 동안 DB에도 남겨서, 그 사이 서버가 다시 켜져도 새 서버가 보낸다 (outbox.py)
 
 한 대화에서 **같은 종류·유형**으로 경고를 되풀이하지 않는다. 더 위급해졌을 때(medium → high)만 새로 알린다.
 """
@@ -32,6 +33,7 @@ from ..todos.parse import NO, YES, is_asking_back, parse_yes_no
 from . import speech
 from .b_client import ACCEPTED, ALREADY_RESPONDED, PERMANENT_FAILURES, AlertApi
 from .models import EMERGENCY, HIGH, Detection
+from .outbox import PendingAlert
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +53,18 @@ _NOT_IN_SPEC = {HELPLINE_109}
 
 # 앱이 걸 전화 (action)
 CALL_ACTIONS = {CALL_119: "call_119", GUARDIAN_CALL: "call_guardian", HELPLINE_109: "call_109"}
+
+# 경고 화면(#27)에 보일 버튼. 안전한 쪽이 앞. 무응답(no_response)은 버튼이 아니다
+FRAUD_CHOICES = (GUARDIAN_CHECK, GUARDIAN_CALL, DISMISSED)
+EMERGENCY_CHOICES = (CALL_119, GUARDIAN_CALL, DISMISSED)
+SELF_HARM_CHOICES = (GUARDIAN_CALL, HELPLINE_109, DISMISSED)
+# 화면 버튼으로 고를 수 있는 것 (api_server.py가 이 밖의 값은 400)
+BUTTON_CHOICES = frozenset((*FRAUD_CHOICES, *EMERGENCY_CHOICES, *SELF_HARM_CHOICES))
+
+# choose()의 결과
+CHOSEN = "chosen"
+NO_WARNING = "no_warning"      # 기다리는 경고가 없음 (이미 말로 고름, 대화가 끝나 무응답으로 마무리됨)
+NOT_OFFERED = "not_offered"    # 지금 경고에 없는 버튼 (사기 경고에 119 등. 앱 화면이 지난 경고일 때)
 
 _CALL = ("전화해 줘", "전화해줘", "전화 걸어", "전화 좀 걸어", "연결해", "전화 좀 해 줘", "전화 좀 해줘")
 _DISMISS = ("괜찮아", "괜찮습니다", "사기 아니", "사기가 아니", "진짜 아들", "진짜 딸", "진짜 손주", "진짜야",
@@ -136,6 +150,7 @@ class _Alert:
     response_body: dict | None = None
     response_sent: bool = False     # 보냈거나, 다시 보내도 소용없어서 그만둠
     event: dict = field(default_factory=dict)
+    kept: bool = False              # outbox(DB)에 줄이 있음 (다 보내면 지움)
     # 4-1·4-2를 보내는 동안 잡는다 (말 처리와 flush()가 같은 알림을 동시에 보내지 않게)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
@@ -161,8 +176,10 @@ class SafetyConversation:
         detectors=(),
         clock=lambda: dt.datetime.now(KST),
         new_request_id=lambda: str(uuid.uuid4()),
+        outbox=None,
     ):
-        """detectors: 보통 [EmergencyDetector(...), FraudDetector(...)]. detector는 하나만 줄 때."""
+        """detectors: 보통 [EmergencyDetector(...), FraudDetector(...)]. detector는 하나만 줄 때.
+        outbox: 못 보낸 알림을 서버를 다시 켜도 남게 DB에 둠 (outbox.AlertOutbox). 없으면 메모리에만."""
         self.user_id = user_id
         self.conversation_id = conversation_id
         found = [d for d in (*detectors, detector) if d is not None]
@@ -173,6 +190,7 @@ class SafetyConversation:
         self.api = api
         self.clock = clock
         self.new_request_id = new_request_id
+        self.outbox = outbox
         self.alerts: list[_Alert] = []
         self.awaiting: _Alert | None = None  # 경고를 들려 드리고 대답을 기다리는 알림
         self.asked_again = False
@@ -181,6 +199,9 @@ class SafetyConversation:
         self.action: str | None = None
         # 대화 기록에 남길 감지 기록 (#25 완료 조건). 발화 원문은 넣지 않는다
         self.events: list[dict] = []
+        # 기다리는 경고를 꺼내 대답을 정하는 일(respond·expire·choose)을 한 번에 하나씩.
+        # 화면 버튼(요청 스레드)과 대화 마무리의 무응답(뒤 스레드)이 같은 알림을 함께 꺼내지 않게
+        self._answer_lock = threading.RLock()
 
     # --- 어르신의 말 ---
 
@@ -210,6 +231,23 @@ class SafetyConversation:
             return said
         finally:
             self.recent = [*self.recent, text][-4:]
+
+    def warning(self) -> dict | None:
+        """대답을 기다리는 경고. 앱이 경고 화면(#27)을 띄우는 데 쓴다. 없으면 None.
+
+        {"type": "fraud" | "emergency", "choices": [명세 4 user_response, ...]}. 원문·유형 설명은 넣지 않는다
+        (경고 말은 reply에 있음). 앱은 choices의 버튼을 보여 주고, 누르면 그 값으로 respond()를 부른다
+        """
+        alert = self.awaiting
+        if alert is None:
+            return None
+        if not alert.is_emergency:
+            choices = FRAUD_CHOICES
+        elif alert.detection.category == "self_harm":
+            choices = SELF_HARM_CHOICES
+        else:
+            choices = EMERGENCY_CHOICES
+        return {"type": alert.detection.type, "choices": list(choices)}
 
     def _choice(self, text: str) -> str | None:
         if self.awaiting.is_emergency:
@@ -289,7 +327,8 @@ class SafetyConversation:
         """지금 기다리는 알림에 어르신의 선택을 기록한다 (명세 4-2). 화면 버튼(#27)도 이것을 부른다."""
         if choice not in CHOICES:
             raise ValueError(choice)
-        alert, self.awaiting = self.awaiting, None
+        with self._answer_lock:
+            alert, self.awaiting = self.awaiting, None
         if alert is None:
             return None
         alert.event["user_response"] = choice
@@ -328,11 +367,33 @@ class SafetyConversation:
         응급 + no_response면 B가 severity를 high로 올린다 (명세 4 severity 규칙).
         """
         if self.awaiting is not None:
-            self.respond(NO_RESPONSE)
+            with self._answer_lock:
+                if self.awaiting is not None:
+                    self.respond(NO_RESPONSE)
+
+    def choose(self, choice: str) -> tuple[str, str | None]:
+        """경고 화면(#27) 버튼. (결과, 들려 드릴 말). 결과는 CHOSEN / NO_WARNING / NOT_OFFERED.
+
+        확인과 대답을 잠금 안에서 함께 한다: 그사이 대화 마무리(expire)가 무응답으로 먼저 보내지 않게.
+        지금 경고가 보여 준 버튼만 받는다 (지난 화면이 보낸 사기 경고의 119 같은 값을 B에 보내지 않게)
+        """
+        with self._answer_lock:
+            warning = self.warning()
+            if warning is None:
+                return NO_WARNING, None
+            if choice not in warning["choices"]:
+                return NOT_OFFERED, None
+            return CHOSEN, self.respond(choice)
 
     # --- B 호출 ---
 
     def _post(self, alert: _Alert) -> bool:  # alert.lock을 잡고 부른다
+        try:
+            return self._post_once(alert)
+        finally:
+            self._persist(alert)
+
+    def _post_once(self, alert: _Alert) -> bool:
         result = self.api.create(alert.post_body)
         if result.status == ACCEPTED and result.alert_id:
             alert.alert_id = result.alert_id
@@ -348,6 +409,27 @@ class SafetyConversation:
         return False
 
     def _patch(self, alert: _Alert):  # alert.lock을 잡고 부른다
+        try:
+            self._patch_once(alert)
+        finally:
+            self._persist(alert)
+
+    def _persist(self, alert: _Alert):  # alert.lock을 잡고 부른다
+        """못 보낸 것이 남았으면 DB에 남기고, 다 보냈으면 남겨 둔 줄을 지운다. 바로 보내지면 DB에 쓰지 않음."""
+        if self.outbox is None:
+            return
+        if alert.done:
+            if alert.kept:
+                self.outbox.forget(alert.post_body["request_id"])
+                alert.kept = False
+            return
+        alert.kept = self.outbox.keep(PendingAlert(
+            request_id=alert.post_body["request_id"], user_id=self.user_id, post_body=alert.post_body,
+            alert_id=alert.alert_id, post_gave_up=alert.post_gave_up, response_body=alert.response_body,
+            response_sent=alert.response_sent,
+        )) or alert.kept
+
+    def _patch_once(self, alert: _Alert):
         if alert.response_body is None or alert.response_sent:
             return  # 보낼 것이 없거나 이미 보냄 (말 처리와 flush() 중 먼저 잡은 쪽이 보냄)
         if alert.alert_id is None:

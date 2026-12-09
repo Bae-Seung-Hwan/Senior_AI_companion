@@ -139,6 +139,17 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(again, (200, first[1]))
         self.assertEqual(self.store.today("u_123")[1]["used"], 1)
 
+    def test_같은_request_id는_그_날짜의_지금_횟수(self):
+        body = conv()
+        self.store.record(body)
+        self.store.record(conv())
+        self.assertEqual(self.store.record(body)[1]["used"], 2)  # 처음 결과(1)가 아니라 지금 (B와 같음)
+
+    def test_같은_request_id를_다른_사용자로_보내면_400(self):
+        body = conv()
+        self.store.record(body)
+        self.assertEqual(error_code(self.store.record, {**body, "user_id": "u_456"}), (400, "INVALID_REQUEST"))
+
     def test_늦게_기록해도_대화한_날짜로(self):
         status, resp = self.store.record(conv(started_at="2026-11-23T23:50:00+09:00"))
         self.assertEqual((status, resp["date"], resp["used"]), (201, "2026-11-23", 1))
@@ -177,7 +188,8 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(error_code(self.store.today, "u_unknown"), (404, "USER_NOT_FOUND"))
         self.assertEqual(error_code(self.store.record, conv(user_id="u_unknown")), (404, "USER_NOT_FOUND"))
         for over in ({"request_id": "abc"}, {"conversation_id": ""}, {"started_at": "2026-11-24T09:50:00"},
-                     {"started_at": "아침"}, {"user_id": ""}):
+                     {"started_at": "아침"}, {"user_id": ""},
+                     {"started_at": "2026-11-22T09:59:00+09:00"}, {"started_at": "2026-11-24T10:11:00+09:00"}):
             with self.subTest(over=over):
                 self.assertEqual(error_code(self.store.record, conv(**over)), (400, "INVALID_REQUEST"))
 

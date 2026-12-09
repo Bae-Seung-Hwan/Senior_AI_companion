@@ -10,6 +10,8 @@ export const Api = {
   report: process.env.EXPO_PUBLIC_REPORT_URL ?? local(8048),
   alert: process.env.EXPO_PUBLIC_ALERT_URL ?? local(8049),
   user: process.env.EXPO_PUBLIC_USER_URL ?? local(8042),
+  /** A 대화 API (`python -m companion.api_server`, #21) */
+  companion: process.env.EXPO_PUBLIC_COMPANION_URL ?? local(8040),
   /** 로그인(#40) 전까지 쓰는 시연용 사용자. mock의 기본 사용자와 같음 */
   demoSeniorId: process.env.EXPO_PUBLIC_DEMO_SENIOR_ID ?? 'u_123',
   /** 서버가 느릴 때 화면이 멈춘 것처럼 보이지 않게 이 시간 뒤에는 실패로 봄 */

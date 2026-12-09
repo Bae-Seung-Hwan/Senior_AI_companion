@@ -221,11 +221,16 @@ class Store:
             return 200, self._usage(user, day)
 
     def record(self, body):
-        """6-2. 같은 request_id면 횟수를 늘리지 않고 처음 결과를 돌려준다. 한도를 넘어도 거절하지 않는다."""
+        """6-2. 같은 request_id면 횟수를 늘리지 않고 그 날짜의 지금 횟수를 돌려준다 (B와 같음).
+        다른 사용자로 같은 request_id를 보내면 400. 한도를 넘어도 거절하지 않는다."""
         with self.lock:
             rid = body.get("request_id") if isinstance(body, dict) else None
             if isinstance(rid, str) and rid in self.conversations:
-                return 200, copy.deepcopy(self.conversations[rid]["response"])
+                stored = self.conversations[rid]
+                user = self._user(body.get("user_id"))
+                if user["user_id"] != stored["user_id"]:
+                    raise invalid("다른 사용자의 기록에 쓴 request_id입니다")
+                return 200, self._usage(user, stored["date"])
 
             if not isinstance(body, dict):
                 raise invalid("요청 본문은 JSON 객체여야 합니다")
@@ -233,13 +238,14 @@ class Store:
             user = self._user(body.get("user_id"))
             require_text(body.get("conversation_id"), "conversation_id")
             started_at = parse_datetime(body.get("started_at"), "started_at")
+            now = self.clock()
+            if not now - timedelta(hours=48) <= started_at <= now + timedelta(minutes=10):  # B와 같음
+                raise invalid("started_at이 너무 옛날이거나 미래입니다 (48시간 전 ~ 10분 뒤)")
 
             day = started_at.astimezone(tz(user["timezone"])).date()  # 늦게 기록해도 대화한 날짜로
             self.conversations[rid] = {"user_id": user["user_id"], "date": day,
                                        "conversation_id": body["conversation_id"]}
-            resp = self._usage(user, day)
-            self.conversations[rid]["response"] = resp
-            return 201, copy.deepcopy(resp)
+            return 201, self._usage(user, day)
 
     def reset(self, user_id):
         """mock 전용: 오늘 기록을 지운다."""

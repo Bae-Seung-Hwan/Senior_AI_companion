@@ -3,7 +3,7 @@
 할 일·보호자·모임·구독을 맡는 서버입니다. **Python 3.13 + FastAPI + PostgreSQL** ([기술 스택](../docs/tech-stack.md) 2·4장).
 A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로 HTTP로만 주고받습니다.
 
-> 지금은 **뼈대 + 할 일 API(#44) + 할 일 알림(#47) + 긴급 알림(#49)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기, 알림 예약·보내기·T6 버튼, 명세 4 긴급 알림·보호자 G4·G5). 할 일 mock(`tools/mocks/todo_mock.py`)·긴급 알림 mock(`tools/mocks/alert_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
+> 지금은 **뼈대 + 할 일 API(#44) + 할 일 알림(#47) + 긴급 알림(#49) + 사용량·사용자 조회(명세 6·7)** 까지입니다 (등록·목록·상세·손으로 추가·고치기·지우기·끝냄·되돌리기, 알림 예약·보내기·T6 버튼, 명세 4 긴급 알림·보호자 G4·G5, 명세 6 대화 사용량, 명세 7 사용자·공유 범위). 할 일 mock(`tools/mocks/todo_mock.py`)·긴급 알림 mock(`tools/mocks/alert_mock.py`)·사용자 mock(`tools/mocks/user_mock.py`)과 **같은 경로·같은 응답 모양**이라, 앱·A는 주소만 바꾸면 이 서버에 붙습니다.
 
 ## 지금 있는 API
 
@@ -22,6 +22,9 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `GET /senior/guardians?user_id=` | 앱 (대화 화면) | 보호자 목록 + 번호 (#103). A가 `action: "call_guardian"`을 주면 앱이 첫 번째 보호자 번호로 전화 앱을 엶 (아래 "보호자 번호") |
 | `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
 | `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
+| `GET /usage/{user_id}/today` | A (서버 키) | 명세 6-1 대화 시작 전 확인. A는 `allowed`만 봄 (아래 "대화 사용량") |
+| `POST /usage/conversations` | A (서버 키) | 명세 6-2 대화 1회 기록. 처음이면 `201`, 같은 `request_id`면 `200` (횟수를 늘리지 않음). 한도를 넘어도 거절하지 않음 |
+| `GET /users/{user_id}` | A (서버 키) | 명세 7 사용자·공유 범위 (아래 "사용자 조회") |
 | `GET /guardian/alerts?user_id=` | 앱 (G1) | 연결된 어르신들의 알림, 최근 것부터 (진행 중 알림 배너) |
 | `GET /guardian/seniors/{senior_id}/alerts?user_id=` | 앱 (G4) | 한 어르신의 알림 기록 |
 | `GET /guardian/alerts/{alert_id}?user_id=` | 앱 (G5) | 알림 상세 + 어르신 번호 `phone`. **아무것도 바꾸지 않음** |
@@ -139,6 +142,25 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 보호자 앱 API도 로그인 전이라 `CONNECT_ENV=dev`에서만 열림 (아래). 연결(`guardian_links` `active`)된 어르신의 알림만 보이고, 아니면 `404 NOT_FOUND`. 보호자가 아니면 `403 NOT_GUARDIAN`
 - 아직 안 함: 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
 
+## 대화 사용량 (명세 6)
+
+- 한도는 등급(명세 7 `plan`)으로 정함: `free` 하루 **10회**(임시, 명세 6 "회의에서 정할 것"), `basic`·`premium` 무제한(`limit: null`). 체험(`trial`)·유예(`grace`)는 그 등급 그대로. 체험은 `trial_ends_at`, `active`는 `current_period_end`가 지나면 `free` (status를 바꾸는 웹훅 #60 전에도). 유예는 스토어가 결제를 다시 해 보는 동안이라 기간이 지나도 유료
+- 날짜는 **사용자 시간대 자정** 경계 (`users.timezone`). 6-2는 A가 보낸 `started_at`의 날짜로 셈: B 장애 뒤 늦게 기록해도 대화한 날짜에 들어감. 48시간 넘게 전이거나 10분 넘게 뒤면 `400`
+- 대화 하나에 `usage_conversations` 한 줄 (`request_id` PK), 횟수는 줄을 세서 냄 (따로 저장하지 않음)
+- **한도를 넘어도 기록은 받음**: `201` + `allowed: false` (`used`가 `limit`보다 클 수 있음, `remaining`은 0 아래로 내려가지 않음)
+- **같은 `request_id`**: 횟수를 늘리지 않고 `200` + 그 날짜의 **지금** 횟수 (긴급 알림과 같은 원칙). 다른 사용자로 보내면 `400`
+- 보호자 계정도 막지 않음 (명세 6에 없는 에러라서). A는 어르신만 부름
+
+## 사용자 조회 (명세 7)
+
+- **꼭 필요한 것만**: 실명·전화번호·생년·행정동·주소는 넣지 않음
+- `area_name`: `users.region_code` → `regions.name`("서울 강남구 역삼1동")에서 **마지막 행정동을 뗀 시·구까지** ("서울 강남구", "경기 성남시 분당구"). 두 마디짜리도 마지막은 행정동이라 뗌 ("세종 한솔동" → "세종"). 지역이 없으면 `null`
+- `plan`: 살아 있는 구독(`trial`·`active`·`grace`)의 등급, 없거나 끝났으면 `free`
+- `guardians`: `active` 연결만, 탈퇴한 보호자는 뺌. `sharing`: `consent_events`의 `share_*` 최신 값, 정한 적 없으면 `granted: false`·`decided_at: null`
+- `preferences`: `user_preferences` (행이 없으면 schema.sql 기본값). 방해 금지를 끈 사용자(둘 다 null)는 `quiet_hours: null`. 보호자는 `{quiet_hours}`만
+- `updated_at`: 설정·공유 범위·연결(해제 포함)·보호자 탈퇴·구독 중 마지막으로 바뀐 시각. `users`의 호칭·지역(`area_name`)·시간대는 바뀐 시각을 두는 칸이 없어서 가입 시각까지만 봄. 지금은 셋 다 바꾸는 API가 없고, 만들 때 `user_preferences.updated_at`처럼 바뀐 시각을 같이 남김
+- 탈퇴한 사용자는 `404 USER_NOT_FOUND`
+
 ## 설정 (환경 변수)
 
 | 변수 | 뜻 |
@@ -167,7 +189,7 @@ CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.
 ```
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
-- A: `python -m companion.api_server --todos-url http://127.0.0.1:8100`. **A는 아직 서버 키를 보내지 않아서** `CONNECT_ENV=dev`(키 없음)에서만 붙습니다. A가 FastAPI로 옮길 때(tech-stack 7장 3번) `Authorization: Bearer`를 같이 붙이면 됩니다
+- A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
 
 ## 테스트
 
@@ -193,6 +215,8 @@ server-b/
     alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
     push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
     notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
+    usage.py     대화 사용량 (명세 6): 하루 횟수, 기록
+    profile.py   사용자·공유 범위 조회 (명세 7), 지금 등급
     speech.py    알림 문구, 시각 읽는 법
     users.py     사용자·시간대·time_hint 기본 시각 읽기
     config.py    환경 변수
@@ -210,6 +234,7 @@ server-b/
 - [x] 알림 예약·보내기 (#47): `reminders` 줄, 서버 안 스레드, T6 버튼
 - [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
 - [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
-- [ ] 명세 3·6·7 (하루 요약·사용량·사용자)을 mock에서 옮기기
+- [x] 명세 6·7 대화 사용량·사용자 조회
+- [ ] 명세 3 하루 요약을 mock에서 옮기기
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [ ] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장)
