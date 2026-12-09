@@ -7,13 +7,15 @@
     cd server
     python -m companion.reports.batch samples/day_u_123.json --out ../.reports
     python -m companion.reports.batch a.json b.json --b-url http://127.0.0.1:8048
+    B_SERVER_KEY=… python -m companion.reports.batch a.json --b-url http://127.0.0.1:8100   # 실제 B (#110)
 
 같은 날짜로 다시 돌려도 안전하다 (결과 파일이 그날의 기록):
 - B가 받았으면(accepted) 또는 이미 보호자에게 보냈으면(already_sent) 아무것도 하지 않는다
   → 보호자가 실제로 받은 내용의 기록이 지워지지 않음
 - B가 응답하지 않았으면(unavailable) 요약을 새로 쓰지 않고 **같은 request_id로 같은 본문을 다시 보낸다**
   (B는 받았는데 응답만 끊긴 경우에도 중복으로 처리되지 않게, 명세 공통 규칙)
-- 사용자 없음(user_not_found)도 요약을 다시 쓰지 않고 같은 본문을 다시 보낸다 (Claude를 다시 부르지 않게)
+- 사용자 없음(user_not_found)·보호자 계정(not_senior)도 요약을 다시 쓰지 않고 같은 본문을 다시 보낸다
+  (Claude를 다시 부르지 않게. 요약 본문은 맞고 사용자가 틀린 것이라 새로 써도 같음)
 - 그 밖(쓰기 실패, 대화 없음, 거절)은 처음부터 다시 한다. 거절(rejected, 400)은 본문 형식 문제라
   같은 본문을 다시 보내면 B가 매번 똑같이 거절하고, A 버그를 고쳐도 고장 난 본문이 계속 나간다 → 새 request_id로 다시 씀
 
@@ -39,6 +41,7 @@ from ..clock import KST
 from .b_client import (
     ACCEPTED,
     ALREADY_SENT,
+    NOT_SENIOR,
     UNAVAILABLE,
     USER_NOT_FOUND,
     ReportApi,
@@ -52,14 +55,14 @@ NO_CONVERSATION = "no_conversation"
 WRITE_FAILED = "write_failed"
 _LEGACY_SENT = "sent"  # 예전 기록 파일의 accepted
 DONE = (ACCEPTED, _LEGACY_SENT, ALREADY_SENT)  # 이 상태면 다시 돌려도 아무것도 하지 않음
-RESEND = (UNAVAILABLE, USER_NOT_FOUND)  # 이 상태면 기록의 본문을 그대로 다시 보냄. rejected는 처음부터 다시
+RESEND = (UNAVAILABLE, USER_NOT_FOUND, NOT_SENIOR)  # 이 상태면 기록의 본문을 그대로 다시 보냄. rejected는 처음부터 다시
 
 
 @dataclass(frozen=True)
 class Outcome:
     user_id: str
     date: str
-    status: str            # accepted / no_conversation / write_failed / already_sent / rejected / user_not_found / unavailable
+    status: str            # accepted / no_conversation / write_failed / already_sent / rejected / user_not_found / not_senior / unavailable
     request: dict | None = None  # B에 보낸 본문. already_sent면 B가 받지 않은 본문이라 남기지 않음
     response: dict | None = None
     error_code: str | None = None
