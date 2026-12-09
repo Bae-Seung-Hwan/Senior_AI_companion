@@ -2,18 +2,21 @@
 
 - `POST /guardian-reports/daily`: 요약을 저장하고 연결된 보호자마다 발송 줄(`report`)을 `queued`로 걸어 둠
 - 사용자·날짜당 요약 하나. 아직 안 보냈으면 같은 날짜로 다시 올 때 덮어씀. 보냈으면(`sent_at`) 409 ALREADY_SENT
+- `generated_at`이 저장된 요약보다 이르면 덮어쓰지 않고 지금 요약으로 202 (늦게 도착한 옛 판, 같으면 덮어씀)
 - 받은 `request_id`는 덮어쓴 뒤에도 모두 기억함(daily_report_requests). 예전 request_id로 재시도가 오면 새로 처리하지
   않고 지금 저장된 결과를 202로 돌려줌 (mock tools/mocks/report_mock.py와 같음)
 
-**공유 범위 필터는 B가 함** (명세 3). A는 항목을 전부 보내고, `shared_sections`는 어르신이 지금 공유에 동의했고(최신
-share_* 동의) 내용이 있는 section. 한 번도 정하지 않은 항목은 공유하지 않음. 응답을 만들 때마다 지금 동의로 셈해서,
-재시도 사이에 동의를 바꿨으면 바뀐 값이 나감.
+**공유 범위 필터는 B가 함** (명세 3). A는 항목을 전부 보내고, `shared_sections`는 어르신이 지금 공유에 동의한(최신
+share_* 동의) section. 내용은 보지 않음: section이 비어도 기분 동의면 `mood_level`, 일정 동의면 `completed_todos`가
+보호자에게 감. 한 번도 정하지 않은 항목은 공유하지 않음. 응답을 만들 때마다 지금 동의로 셈해서, 재시도 사이에 동의를
+바꿨으면 바뀐 값이 나감.
 
 **발송은 여기서 하지 않음.** 줄만 `queued`로 만들고, 정해진 시각(users의 report_send_time)에 보내는 일은 요약 발송
 스케줄(#52)에서 함. 그래서 지금은 보낸 요약이 없어 409 ALREADY_SENT가 나올 일이 없음. 무료 등급 주 1회 묶음
 (`scheduled`)도 등급 전환(#61)과 같이 함. 지금은 모두 매일 `queued`.
 """
 
+import re
 import uuid
 from datetime import date, datetime
 
@@ -46,6 +49,9 @@ def _request_id(value) -> str:
 
 
 def _date(value) -> date:
+    # fromisoformat은 20261202, 2026-W49-3도 받아서 형식부터 봄 (todos.py와 같게)
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise invalid("date는 YYYY-MM-DD 형식이어야 합니다")
     try:
         return date.fromisoformat(value)
     except (TypeError, ValueError):
@@ -106,7 +112,35 @@ def submit(conn, senior: User, body: dict) -> tuple[int, dict]:
     if seen is not None:
         return _same_request(conn, seen, senior)
     v = _validate(body)
-    # 같은 날짜가 동시에 와도 한 줄만 생기게 upsert. 이미 보낸 요약은 덮어쓰지 않음 (WHERE에 걸리면 RETURNING 없음)
+    try:
+        # savepoint: request_id가 겹치면 덮어쓴 것까지 되돌림. 같은 request_id 재전송이 요약 줄 잠금을 기다리는 사이
+        # 첫 요청이 커밋되고 더 새 요약이 덮어썼으면, 재전송이 옛 내용을 다시 쓰면 안 됨 (#110 A 리뷰)
+        with conn.transaction():
+            report_id, written = _upsert(conn, senior, v)
+            inserted = conn.execute(
+                "INSERT INTO daily_report_requests (request_id, report_id) VALUES (%s, %s) ON CONFLICT DO NOTHING"
+                " RETURNING request_id",
+                (rid, report_id),
+            ).fetchone()
+            if inserted is None:  # 같은 request_id를 다른 요청이 먼저 넣음
+                raise _SameRequest
+    except _SameRequest:
+        return _same_request(conn, _report_of_request(conn, rid), senior)
+    if written:
+        _queue(conn, report_id, senior.id)
+    return 202, _response(conn, report_id, senior)
+
+
+class _SameRequest(Exception):
+    pass
+
+
+def _upsert(conn, senior: User, v: dict) -> tuple[int, bool]:
+    """(요약 id, 덮어썼는지). 같은 날짜가 동시에 와도 한 줄만 생기게 upsert.
+
+    이미 보낸 요약은 409. 저장된 것보다 generated_at이 이른 요약(늦게 도착한 옛 판)은 덮어쓰지 않음.
+    WHERE에 걸려도 ON CONFLICT가 줄을 잠그므로 뒤의 SELECT는 그대로 믿을 수 있음.
+    """
     row = conn.execute(
         """
         INSERT INTO daily_reports (user_id, date, brief, section_schedule, section_health, section_mood, mood_level,
@@ -118,22 +152,19 @@ def submit(conn, senior: User, body: dict) -> tuple[int, dict]:
                section_health = EXCLUDED.section_health, section_mood = EXCLUDED.section_mood,
                mood_level = EXCLUDED.mood_level, stats = EXCLUDED.stats, generated_at = EXCLUDED.generated_at,
                updated_at = now()
-         WHERE daily_reports.sent_at IS NULL
+         WHERE daily_reports.sent_at IS NULL AND daily_reports.generated_at <= EXCLUDED.generated_at
         RETURNING id
         """,
         {**v, "user_id": senior.id},
     ).fetchone()
-    if row is None:
-        raise ApiError(409, "ALREADY_SENT", "이미 보호자에게 발송한 요약입니다")
-    inserted = conn.execute(
-        "INSERT INTO daily_report_requests (request_id, report_id) VALUES (%s, %s) ON CONFLICT DO NOTHING"
-        " RETURNING request_id",
-        (rid, row["id"]),
+    if row is not None:
+        return row["id"], True
+    kept = conn.execute(
+        "SELECT id, sent_at FROM daily_reports WHERE user_id = %s AND date = %s", (senior.id, v["date"])
     ).fetchone()
-    if inserted is None:  # 같은 request_id가 동시에 와서 다른 요청이 먼저 넣음
-        return _same_request(conn, _report_of_request(conn, rid), senior)
-    _queue(conn, row["id"], senior.id)
-    return 202, _response(conn, row["id"], senior)
+    if kept["sent_at"] is not None:
+        raise ApiError(409, "ALREADY_SENT", "이미 보호자에게 발송한 요약입니다")
+    return kept["id"], False
 
 
 def _report_of_request(conn, rid: str) -> dict | None:
@@ -153,7 +184,10 @@ def _same_request(conn, seen: dict, senior: User) -> tuple[int, dict]:
 
 def _queue(conn, report_id: int, senior_id: int) -> None:
     """연결된 보호자마다 발송 줄 하나. 덮어쓸 때는 이미 줄이 있는 보호자에게 더 만들지 않음 (그 사이 새로 연결된
-    보호자만 더함). 발송 줄은 지우지 않으므로 그 사이 연결이 끊긴 보호자의 줄은 남고, 보낼 때(#52) 거름."""
+    보호자만 더함). 발송 줄은 지우지 않으므로 그 사이 연결이 끊긴 보호자의 줄은 남고, 응답에서 빼고 보낼 때(#52) 거름.
+
+    보호자가 보내기 전에 앱에서 미리 열어 봐서 `canceled`가 된 줄도 덮어쓸 때 다시 `queued`로 돌리지 않음 (일부러).
+    그 보호자는 그날 요약을 이미 봤고, 앱은 열 때마다 지금 저장된 요약을 보여 줌. 고칠 때마다 푸시가 또 가지 않게."""
     for g in _guardians(conn, senior_id):
         conn.execute(
             """
@@ -179,18 +213,17 @@ def shared(conn, senior_id: int) -> set[str]:
 
 
 def _response(conn, report_id: int, senior: User) -> dict:
-    r = conn.execute(
-        "SELECT section_schedule, section_health, section_mood FROM daily_reports WHERE id = %s", (report_id,)
-    ).fetchone()
     granted = shared(conn, senior.id)
+    # 그 사이 연결이 끊긴 보호자의 줄은 남아 있지만 보내지 않으므로 A에게 알리지 않음 (#110 A 리뷰)
+    linked = [g.id for g in _guardians(conn, senior.id)]
     deliveries = conn.execute(
         "SELECT recipient_id, channel, kind, priority, status, scheduled_at FROM notification_deliveries"
-        " WHERE subject_type = 'daily_report' AND subject_id = %s ORDER BY id",
-        (report_id,),
+        " WHERE subject_type = 'daily_report' AND subject_id = %s AND recipient_id = ANY(%s) ORDER BY id",
+        (report_id, linked),
     ).fetchall()
     return {
         "report_id": to_ref("r", report_id),
-        "shared_sections": [n for n in SECTIONS if n in granted and (r[f"section_{n}"] or "").strip()],
+        "shared_sections": [n for n in SECTIONS if n in granted],
         "deliveries": [
             {"guardian_id": to_ref("u", d["recipient_id"]), "channel": d["channel"], "kind": d["kind"],
              "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz)}

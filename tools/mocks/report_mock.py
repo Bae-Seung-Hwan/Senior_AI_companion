@@ -36,6 +36,7 @@ MVP 보호자 전송은 앱 푸시만 한다 (2026-11-24 A·B 합의). 그래서
 """
 
 import copy
+import re
 import threading
 from datetime import date, datetime, time, timedelta
 
@@ -83,6 +84,9 @@ def validate(body):
     require_uuid(body.get("request_id"))
     require_user(body.get("user_id"))
     try:
+        # fromisoformat은 20261202도 받아서 형식부터 봄 (B reports.py와 같게)
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", body.get("date")):
+            raise ValueError
         date.fromisoformat(body.get("date"))
     except (TypeError, ValueError):
         raise invalid("date는 YYYY-MM-DD 형식이어야 합니다") from None
@@ -189,6 +193,12 @@ class Store:
             old = self.reports.get(key)
             if old is not None and old["sent_at"] is not None:
                 raise ApiError(409, "ALREADY_SENT", "이미 보호자에게 발송한 요약입니다")
+            # 늦게 도착한 옛 판(generated_at이 더 이름)은 덮어쓰지 않고 request_id만 기억 (B와 같음, #110 A 리뷰)
+            if old is not None and (parse_datetime(body["generated_at"], "generated_at")
+                                    < parse_datetime(old["generated_at"], "generated_at")):
+                old["request_ids"].append(rid)
+                self.request_ids[rid] = key
+                return 202, self._response(old)
 
             scope = self._scope(body["user_id"])
             sections = {n: (body.get("sections") or {}).get(n) for n in SECTIONS}
@@ -201,7 +211,8 @@ class Store:
                 "mood_level": body["mood_level"],
                 "stats": body.get("stats") or {},
                 "generated_at": body["generated_at"],
-                "shared_sections": [n for n in SECTIONS if scope[n] and sections[n]],
+                # 동의만 봄: section이 비어도 기분 동의면 mood_level, 일정 동의면 completed_todos가 감 (B와 같음)
+                "shared_sections": [n for n in SECTIONS if scope[n]],
                 "deliveries": self._deliveries(body["user_id"], body["date"]),
                 "request_ids": [*(old["request_ids"] if old else []), rid],
                 "received_at": self.clock().isoformat(),

@@ -136,8 +136,10 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - 사용자·날짜당 요약 하나 (`daily_reports`). 아직 안 보냈으면 같은 날짜로 다시 오면 덮어씀. 보냈으면(`sent_at`) `409 ALREADY_SENT`
 - 받은 `request_id`는 덮어쓴 뒤에도 다 기억함 (`daily_report_requests`). 예전 `request_id`로 다시 와도 새로 처리하지 않고 지금 요약으로 `202`. 다른 사용자에게 쓴 `request_id`면 `400`
-- `shared_sections`: 어르신이 **지금** 공유에 동의했고(`share_*` 최신 값) 내용이 있는 section. 정한 적 없으면 공유하지 않음. 응답할 때마다 지금 동의로 셈
-- `deliveries`: 연결된 보호자마다 `report` 한 줄을 `queued`로. 덮어쓸 때는 그 사이 새로 연결된 보호자 줄만 더함. 보호자가 없으면 `[]`
+- `generated_at`이 저장된 요약보다 이르면(늦게 도착한 옛 판) 덮어쓰지 않고 지금 요약으로 `202`. 같으면 덮어씀
+- 덮어쓰기와 `request_id` 기록은 한 savepoint 안에서 함. 같은 `request_id` 재전송이 요약 줄 잠금을 기다리는 사이 더 새 요약이 들어와도 옛 내용을 되살리지 않음
+- `shared_sections`: 어르신이 **지금** 공유에 동의한(`share_*` 최신 값) section. 내용이 비어도 넣음 (`mood_level`·`completed_todos`가 따로 가서). 정한 적 없으면 공유하지 않음. 응답할 때마다 지금 동의로 셈
+- `deliveries`: 연결된 보호자마다 `report` 한 줄을 `queued`로. 덮어쓸 때는 그 사이 새로 연결된 보호자 줄만 더함. 연결이 끊긴 보호자의 줄은 남지만 응답에는 안 나옴. 보호자가 미리 열어 봐서 `canceled`된 줄은 덮어써도 다시 걸지 않음. 보호자가 없으면 `[]`
 - **여기서는 보내지 않음.** 정해진 시각(`users.report_send_time`)에 보내기는 요약 발송 스케줄(#52). 그래서 지금은 `409 ALREADY_SENT`가 나올 일이 없음
 - 무료 등급 주 1회 묶음(`scheduled`)은 등급 전환(#61)과 같이. 지금은 모두 `queued`
 - 보호자 계정이면 `403 NOT_SENIOR`
