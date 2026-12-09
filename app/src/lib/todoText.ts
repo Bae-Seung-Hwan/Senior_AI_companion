@@ -185,6 +185,8 @@ export const SAVE_FAILED = '지금은 적지 못했어요. 다시 눌러 주세�
  * "다시 눌러 주세요" 대신 새로 넣게 안내 (이름·종류는 고칠 수 있음, #96 A 리뷰)
  */
 export const REPEAT_ENDED = '이미 끝난 되풀이라 날짜·시각·되풀이는 바꿀 수 없어요. 새로 추가해 주세요';
+/** REPEAT_ENDED 뒤 확인 카드의 날짜·시각·되풀이를 처음 값으로 되돌렸다는 안내 */
+export const SCHEDULE_RESTORED = '일정은 처음대로 두었어요';
 export const NOTHING_CHANGED = '바뀐 것이 없어요';
 
 /** 바뀐 칸만. time·time_hint는 B에서 한 묶음이라 둘 중 하나라도 바뀌면 둘 다 */

@@ -22,6 +22,7 @@ import {
   PAST_DATE,
   REPEAT_ENDED,
   SAVE_FAILED,
+  SCHEDULE_RESTORED,
   savedSpoken,
   timeLabel,
 } from '@/lib/todoText';
@@ -126,7 +127,7 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
         const { date, time, timeHint, repeat } = initial;
         update({ date, time, timeHint, repeat });
         setError({ kind: 'ended' });
-        AccessibilityInfo.announceForAccessibility(REPEAT_ENDED);
+        AccessibilityInfo.announceForAccessibility(`${REPEAT_ENDED}. ${SCHEDULE_RESTORED}`);
       } else {
         setError({ kind: 'failed' });
         AccessibilityInfo.announceForAccessibility(SAVE_FAILED);
@@ -178,7 +179,9 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
             // 저장 전에는 B가 폰으로 알림을 보낼 수 있는지 몰라서 알림을 약속하지 않고 시각만 (#96 A 리뷰)
             <Txt>{fields.time || fields.timeHint ? `시각: ${timeLabel(fields)}` : NO_ALERT}</Txt>
           )}
-          <BigButton label="네" disabled={busy || !fields} onPress={() => void submit()} />
+          {/* 409 REPEAT_ENDED 뒤에는 카드가 처음 일정으로 돌아가 있어서 네를 숨김. 누르면 "바뀐 것이 없어요"로 가서
+              방금 들은 "새로 추가해 주세요"와 달라짐 (#105 A 리뷰) */}
+          {error?.kind !== 'ended' && <BigButton label="네" disabled={busy || !fields} onPress={() => void submit()} />}
           <BigButton
             label="아니요"
             disabled={busy}
@@ -191,6 +194,7 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
           {error?.kind === 'ended' && (
             <>
               <Txt variant="large">{REPEAT_ENDED}</Txt>
+              <Txt>{SCHEDULE_RESTORED}</Txt>
               <LinkButton
                 label="새로 추가하기"
                 hint="이름·종류는 그대로 두고 날짜부터 새로 넣습니다"

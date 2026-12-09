@@ -379,6 +379,20 @@ describe('T3 고치기', () => {
     });
   });
 
+  it('409 REPEAT_ENDED 뒤에는 처음 일정으로 되돌린 것을 알리고 네를 다시 누를 수 없음', async () => {
+    mockParams = { id: 't_1', step: 'time' };
+    mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
+    mockApi.updateTodo.mockRejectedValue(new ApiError(409, 'REPEAT_ENDED', 'x'));
+    await render(<EditTodoScreen />);
+    await fireEvent.press(await screen.findByLabelText('저녁'));
+    await fireEvent.press(screen.getByText('네'));
+    expect(await screen.findByText('일정은 처음대로 두었어요')).toBeTruthy();
+    // 되돌린 카드에서 네를 또 누르면 "바뀐 것이 없어요"로 가서 방금 들은 안내와 달라짐 (#105 A 리뷰)
+    expect(screen.queryByText('네')).toBeNull();
+    expect(screen.getByLabelText('새로 추가하기')).toBeTruthy();
+    expect(mockApi.updateTodo).toHaveBeenCalledTimes(1);
+  });
+
   it('409 REPEAT_ENDED 뒤에 이름을 고치면 거절된 일정은 빼고 이름만 보냄', async () => {
     mockParams = { id: 't_1', step: 'time' };
     mockApi.fetchTodoDetail.mockResolvedValue(detail({ time: null, clock: null, nextAt: null }));
