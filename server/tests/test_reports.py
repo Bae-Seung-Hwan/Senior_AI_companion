@@ -118,9 +118,9 @@ class ModelsTest(unittest.TestCase):
 
 class GuardTest(unittest.TestCase):
     def test_brief는_대화_횟수로만(self):
-        self.assertEqual(guard.template_brief(1), "오늘 AI와 한 번 이야기를 나누셨어요.")
-        self.assertEqual(guard.template_brief(3), "오늘 AI와 세 번 이야기를 나누셨어요.")
-        self.assertEqual(guard.template_brief(12), "오늘 AI와 12번 이야기를 나누셨어요.")
+        self.assertEqual(guard.template_brief(1), "AI와 한 번 이야기를 나누셨어요.")
+        self.assertEqual(guard.template_brief(3), "AI와 세 번 이야기를 나누셨어요.")
+        self.assertEqual(guard.template_brief(12), "AI와 12번 이야기를 나누셨어요.")
         for n in range(15):  # 어떤 횟수여도 다른 항목 내용·의료 표현이 없음
             text = guard.template_brief(n)
             for name in ("schedule", "health", "mood"):
@@ -187,7 +187,7 @@ class WriterTest(unittest.TestCase):
         w, messages = writer(reply(GOOD))
         report = w.write(sample_day())
         self.assertEqual((report.brief, report.sections, report.mood_level),
-                         ("오늘 AI와 세 번 이야기를 나누셨어요.", GOOD["sections"], "good"))
+                         ("AI와 세 번 이야기를 나누셨어요.", GOOD["sections"], "good"))
         call = messages.calls[0]
         self.assertNotIn("brief", call["output_config"]["format"]["schema"]["properties"])  # LLM은 brief를 쓰지 않음
         self.assertEqual(call["model"], "claude-sonnet-5-5")
@@ -207,7 +207,7 @@ class WriterTest(unittest.TestCase):
 
     def test_LLM이_brief를_보내도_쓰지_않음(self):
         w, _ = writer(reply({**GOOD, "brief": "병원에 다녀오셔서 기분이 좋으셨어요."}))
-        self.assertEqual(w.write(sample_day()).brief, "오늘 AI와 세 번 이야기를 나누셨어요.")
+        self.assertEqual(w.write(sample_day()).brief, "AI와 세 번 이야기를 나누셨어요.")
 
     def test_답_없는_AI_인사는_횟수에_세지_않음(self):
         day = sample_day()
@@ -217,7 +217,7 @@ class WriterTest(unittest.TestCase):
         self.assertTrue(format_transcript(day).startswith("날짜: 2026-11-24\n대화 3번"))
         w, _ = writer(reply(GOOD))
         report = w.write(day)
-        self.assertEqual(report.brief, "오늘 AI와 세 번 이야기를 나누셨어요.")
+        self.assertEqual(report.brief, "AI와 세 번 이야기를 나누셨어요.")
         body = report.to_request(request_id="r", day=day, generated_at=NOW)
         self.assertEqual(body["stats"]["conversation_count"], 3)
 

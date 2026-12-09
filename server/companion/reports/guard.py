@@ -56,11 +56,15 @@ _COUNT_KO = {1: "한", 2: "두", 3: "세", 4: "네", 5: "다섯", 6: "여섯", 7
 
 
 def template_brief(conversation_count: int) -> str:
-    """brief: 대화 횟수만 담은 한 문장. 일정·건강·기분 내용이 들어갈 수 없다."""
+    """brief: 대화 횟수만 담은 한 문장. 일정·건강·기분 내용이 들어갈 수 없다.
+
+    "오늘"을 넣지 않는다: 보호자 G3·어르신 R1·R2에서 지난 요약으로 다시 볼 때 어색해서 (날짜는 화면에 따로 있음,
+    docs/screens/guardian.md G3, senior-reports.md)
+    """
     if conversation_count <= 0:
-        return "오늘 하루도 보내셨어요."  # 대화가 없는 날은 배치가 보내지 않지만, 혹시 몰라 내용 없는 문장으로
+        return "하루를 보내셨어요."  # 대화가 없는 날은 배치가 보내지 않지만, 혹시 몰라 내용 없는 문장으로
     times = f"{_COUNT_KO[conversation_count]} 번" if conversation_count in _COUNT_KO else f"{conversation_count}번"
-    return f"오늘 AI와 {times} 이야기를 나누셨어요."
+    return f"AI와 {times} 이야기를 나누셨어요."
 
 
 def _strip_non_matches(text: str) -> str:
