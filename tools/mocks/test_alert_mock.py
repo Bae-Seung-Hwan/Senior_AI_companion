@@ -136,7 +136,8 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((resp["severity"], resp["deliveries"]), ("medium", [NORMAL]))
 
     def test_그_밖의_선택은_그대로(self):
-        for choice in ("call_119_requested", "guardian_call_requested", "guardian_check_requested"):
+        for choice in ("call_119_requested", "guardian_call_requested", "guardian_check_requested",
+                       "helpline_requested"):
             with self.subTest(choice=choice):
                 _, first = self.create()
                 _, resp = self.respond(first["alert_id"], choice)

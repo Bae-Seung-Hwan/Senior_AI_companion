@@ -441,7 +441,7 @@ curl -X PATCH http://127.0.0.1:8049/alerts/al_001 -H "Content-Type: application/
 
 | `user_response` | 사기 (`fraud`) | 응급 (`emergency`) |
 | --- | --- | --- |
-| `pending`, `call_119_requested`, `guardian_call_requested`, `guardian_check_requested` | 그대로 | 그대로 |
+| `pending`, `call_119_requested`, `guardian_call_requested`, `guardian_check_requested`, `helpline_requested` | 그대로 | 그대로 |
 | `dismissed` | `medium`으로 낮춤 → 재알림 취소 | 그대로 |
 | `no_response` | 그대로 | `high`로 올림 → 긴급 푸시 다시 |
 

@@ -63,6 +63,7 @@ FINAL_RESPONSES = {
     "call_119_requested",
     "guardian_call_requested",
     "guardian_check_requested",
+    "helpline_requested",  # 109 상담 전화 (#109)
     "dismissed",
     "no_response",
 }
