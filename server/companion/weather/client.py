@@ -14,6 +14,7 @@ Open-Meteo 무료 API는 **비상업 용도**만 된다 (https://open-meteo.com/
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import json
 import logging
 import threading
@@ -108,7 +109,7 @@ class WeatherApi:
             rain = daily.get("precipitation_probability_max", [None])[0]
             text = describe(int(daily["weather_code"][0]), float(daily["temperature_2m_min"][0]),
                             float(daily["temperature_2m_max"][0]), int(rain) if rain is not None else None)
-        except (OSError, urllib.error.URLError, ValueError, KeyError, IndexError, TypeError) as e:
+        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as e:
             log.warning("날씨를 받지 못함 (%s), 날씨 없이 추천", type(e).__name__)
             return None
         if text is None:

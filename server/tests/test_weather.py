@@ -1,4 +1,5 @@
 import datetime as dt
+import http.client
 import unittest
 import urllib.error
 from urllib.parse import parse_qs, urlparse
@@ -113,6 +114,16 @@ class WeatherApiTest(unittest.TestCase):
         for bad in ({}, {"daily": {}}, forecast(day="2026-12-08"), forecast(code=42), TimeoutError()):
             with self.subTest(bad=bad):
                 self.assertIsNone(self.api(FakeGet(bad)).today("서울 강남구"))
+
+    def test_응답이_끊겨도_None이고_10분_기억(self):
+        # http.client.HTTPException은 OSError가 아니라서 따로 잡아야 추천이 500이 되지 않는다
+        for bad in (http.client.IncompleteRead(b'{"dai'), http.client.BadStatusLine("")):
+            with self.subTest(bad=type(bad).__name__):
+                get = FakeGet(bad, forecast())
+                api = self.api(get)
+                self.assertIsNone(api.today("서울 강남구"))
+                self.assertIsNone(api.today("서울 강남구"))
+                self.assertEqual(len(get.urls), 1)
 
     def test_지역을_모르면_묻지_않음(self):
         get = FakeGet()
