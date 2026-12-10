@@ -6,6 +6,7 @@ import { LinkButton } from '@/components/LinkButton';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
 import { RECOMMENDATION_GONE, recommendationAt, seatsLeft, todoDraft, WEATHER_CREDIT } from '@/lib/recommend';
+import { josa } from '@/lib/todoText';
 import { useReadAloud } from '@/lib/useReadAloud';
 
 /**
@@ -57,7 +58,7 @@ export default function RecommendationDetail() {
         {rec.notice && <Txt>{rec.notice}</Txt>}
         <BigButton
           label="할 일로 적어 두기"
-          hint={`${draft.title}을 할 일에 넣습니다. 날짜와 시각은 다음 화면에서 고릅니다`}
+          hint={`${draft.title}${josa(draft.title, '을', '를')} 할 일에 넣습니다. 날짜와 시각은 다음 화면에서 고릅니다`}
           onPress={() => router.push({ pathname: '/senior/todos/new', params: draft })}
         />
         <Txt variant="secondary">{WEATHER_CREDIT}</Txt>
