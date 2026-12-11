@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from conftest import KST, SERVER_KEY
 from connect import config as config_module
 from connect.config import Settings
+from connect.ids import from_ref
 from connect.main import create_app, get_now
 from connect.notifier import Notifier, Push, SendResult
 
@@ -264,7 +265,9 @@ def test_109_상담_전화도_severity를_그대로(push_client, db):
     r = created(push_client, type="emergency", severity="high")
     body = patch(push_client, r["alert_id"], "helpline_requested").json()
     assert body["severity"] == "high" and kinds(body) == kinds(r)
-    row = db.execute("SELECT user_response FROM alerts ORDER BY id DESC LIMIT 1").fetchone()
+    row = db.execute(
+        "SELECT user_response FROM alerts WHERE id = %s", (from_ref("al", r["alert_id"]),)
+    ).fetchone()
     assert row[0] == "helpline_requested"
 
 
