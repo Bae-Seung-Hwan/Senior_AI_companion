@@ -308,6 +308,79 @@ export async function markReportOpened(guardianId: string, reportId: string): Pr
   await sendJson('POST', `${Api.report}/guardian/reports/${encodeURIComponent(reportId)}/opened`, { user_id: guardianId });
 }
 
+// ─── R1·R2: 어르신 본인의 하루 요약 (#30, 구성안 `docs/screens/senior-reports.md`) ─────────────
+// B 앱 API(가칭)는 아직 없어서 report mock(`tools/mocks/report_mock.py`)의 같은 경로에 붙습니다.
+
+export type ReportSectionKey = 'schedule' | 'health' | 'mood';
+
+/** 칸마다 보호자에게 간 상태: 받음 / 받을 예정(방해 금지·무료 주 1회) / 공유 안 함 */
+export type ShareState = 'delivered' | 'pending' | 'private';
+
+/** R2 목록 한 줄. 날짜 + brief만 */
+export type SeniorReportSummary = { reportId: string; date: string; brief: string };
+
+/** R1. 공유 범위로 거르지 않은 모든 칸 + 칸마다 공유 표시. `mood_level`은 받지 않음 (평가처럼 들려서) */
+export type SeniorReport = SeniorReportSummary & {
+  sections: Partial<Record<ReportSectionKey, string>>;
+  /** 끝낸 할 일 수. 모르면 null */
+  completedTodos: number | null;
+  /** 연결된 보호자가 없으면 null (공유 표시 줄을 모두 뺌) */
+  shared: Partial<Record<ReportSectionKey, ShareState>> | null;
+  /** "따님" 같은 보호자 호칭 (B가 만듦). 보호자가 없으면 null */
+  guardianLabel: string | null;
+};
+
+const seniorQuery = (userId: string) => `user_id=${encodeURIComponent(userId)}`;
+
+const SHARE_STATES: readonly string[] = ['delivered', 'pending', 'private'];
+
+/** 모르는 상태(B API가 가칭이라 바뀔 수 있음)는 공유 안 함으로 봄: 보여 준 적 없는 것을 "보였어요"라고 하지 않게 */
+function toShared(raw: Record<string, unknown> | null | undefined): SeniorReport['shared'] {
+  if (!raw) return null;
+  const out: NonNullable<SeniorReport['shared']> = {};
+  for (const key of ['schedule', 'health', 'mood'] as const) {
+    if (key in raw) out[key] = SHARE_STATES.includes(raw[key] as string) ? (raw[key] as ShareState) : 'private';
+  }
+  return out;
+}
+
+/** R2: 내 요약, 최근 날짜부터 (보호자에게 아직 안 간 것도). B `GET /senior/reports?user_id=` */
+export async function fetchSeniorReports(userId: string): Promise<SeniorReportSummary[]> {
+  const data = await getJson<{ reports: { report_id: string; date: string; brief: string }[] }>(
+    `${Api.report}/senior/reports?${seniorQuery(userId)}`,
+  );
+  return data.reports.map((r) => ({ reportId: r.report_id, date: r.date, brief: r.brief }));
+}
+
+/** R1: 요약 하나. B `GET /senior/reports/{report_id}?user_id=`. 없거나 남의 요약이면 null */
+export async function fetchSeniorReport(userId: string, reportId: string): Promise<SeniorReport | null> {
+  let r: {
+    report_id: string;
+    date: string;
+    brief: string;
+    sections: SeniorReport['sections'] | null;
+    completed_todos: number | null;
+    shared: Record<string, unknown> | null;
+    guardian_label: string | null;
+  };
+  try {
+    r = await getJson(`${Api.report}/senior/reports/${encodeURIComponent(reportId)}?${seniorQuery(userId)}`);
+  } catch (e) {
+    // 없는 요약(NOT_FOUND)만 null. 경로가 없는 404(ROUTE_NOT_FOUND, 주소·포트 설정 문제)는 오류로 보여 줌
+    if (e instanceof ApiError && e.status === 404 && e.code === 'NOT_FOUND') return null;
+    throw e;
+  }
+  return {
+    reportId: r.report_id,
+    date: r.date,
+    brief: r.brief,
+    sections: r.sections ?? {},
+    completedTodos: r.completed_todos ?? null,
+    shared: toShared(r.shared),
+    guardianLabel: r.shared ? (r.guardian_label ?? null) : null,
+  };
+}
+
 export type AlertType = 'fraud' | 'emergency';
 export type GuardianAlert = {
   alertId: string;
