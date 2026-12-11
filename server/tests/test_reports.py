@@ -11,6 +11,7 @@ from companion.reports import batch, guard
 from companion.reports.b_client import (
     ACCEPTED,
     ALREADY_SENT,
+    NOT_SENIOR,
     REJECTED,
     UNAVAILABLE,
     USER_NOT_FOUND,
@@ -330,6 +331,7 @@ class BatchTest(unittest.TestCase):
     def test_B_결과(self):
         for result, status in ((SubmitResult(ALREADY_SENT, error_code="ALREADY_SENT"), ALREADY_SENT),
                                (SubmitResult(REJECTED, error_code="INVALID_REQUEST"), REJECTED),
+                               (SubmitResult(NOT_SENIOR, error_code="NOT_SENIOR"), NOT_SENIOR),
                                (SubmitResult(UNAVAILABLE), UNAVAILABLE)):
             self.assertEqual(self.run_one(api=FakeApi(result)).status, status)
 
@@ -368,6 +370,13 @@ class RerunTest(unittest.TestCase):
     def test_사용자_없음이면_Claude를_다시_부르지_않고_같은_본문(self):
         body = {"request_id": "rid-1", "brief": "처음 쓴 요약"}
         batch.save(Outcome("u_123", "2026-11-24", USER_NOT_FOUND, request=body), self.out)
+        api, w = FakeApi(), mock.Mock()
+        outcome = run_file(SAMPLE, writer=w, api=api, out_dir=self.out)
+        self.assertEqual((outcome.status, api.bodies, w.write.call_count), (ACCEPTED, [body], 0))
+
+    def test_보호자_계정이면_Claude를_다시_부르지_않고_같은_본문(self):
+        body = {"request_id": "rid-1", "brief": "처음 쓴 요약"}
+        batch.save(Outcome("u_123", "2026-11-24", NOT_SENIOR, request=body), self.out)
         api, w = FakeApi(), mock.Mock()
         outcome = run_file(SAMPLE, writer=w, api=api, out_dir=self.out)
         self.assertEqual((outcome.status, api.bodies, w.write.call_count), (ACCEPTED, [body], 0))
@@ -435,6 +444,16 @@ class ReportApiTest(unittest.TestCase):
         self.b.responses.append((409, error("ALREADY_SENT")))
         self.assertEqual(self.api.submit({"request_id": "rid"}).status, ALREADY_SENT)
         self.assertEqual(self.slept, [])
+
+    def test_보호자_계정(self):
+        # 실제 B(#110)는 보호자 user_id면 403 NOT_SENIOR. 다시 보내도 같아서 재시도하지 않음
+        self.b.responses.append((403, error("NOT_SENIOR")))
+        result = self.api.submit({"request_id": "rid"})
+        self.assertEqual((result.status, result.error_code, self.slept), (NOT_SENIOR, "NOT_SENIOR", []))
+
+    def test_다른_403은_거절(self):
+        self.b.responses.append((403, error("FORBIDDEN")))
+        self.assertEqual(self.api.submit({"request_id": "rid"}).status, REJECTED)
 
 
 if __name__ == "__main__":
