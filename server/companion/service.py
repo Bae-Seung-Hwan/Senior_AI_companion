@@ -58,9 +58,10 @@ class Reply:
 class CompanionSession:
     def __init__(self, *, user_id: str, router: TurnRouter, chat: ChatEngine, log: ConversationLog,
                  users: UserApi | None = None, clock=lambda: dt.datetime.now(KST),
-                 new_message_id=lambda: f"m_{uuid.uuid4().hex[:12]}", recommender=None):
+                 new_message_id=lambda: f"m_{uuid.uuid4().hex[:12]}", recommender=None, weather=None):
         self.user_id = user_id
         self.recommender = recommender  # 오늘의 추천 (#33). 없으면 추천하지 않음
+        self.weather = weather  # 오늘 날씨 (#32, weather/client.py WeatherApi). 없으면 날씨 없이 추천
         self.router = router
         self.chat = chat
         self.log = log
@@ -143,7 +144,10 @@ class CompanionSession:
 
     def recommend(self) -> list:
         """오늘의 추천 2~3개 (홈 카드 #34). 말 처리와 상관없어서 세션 잠금을 잡지 않는다."""
-        return self.recommender.recommend() if self.recommender is not None else []
+        if self.recommender is None:
+            return []
+        weather = self.weather.today(self._profile().area_name) if self.weather is not None else None
+        return self.recommender.recommend(weather=weather)
 
     def flush(self) -> int:
         """B에 못 보낸 것을 다시 보내고, DB에 못 넣은 대화 기록을 넣는다. 아직 못 한 수.
@@ -168,13 +172,15 @@ class BUrls:
 
 
 def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Path(".conversations"),
-                  queue_dir: Path | None = Path(".queue"), client=None, db=None, outbox=None) -> CompanionSession:
+                  queue_dir: Path | None = Path(".queue"), client=None, db=None, outbox=None,
+                  weather=None) -> CompanionSession:
     """실제 Claude와 B에 붙인 세션. ANTHROPIC_API_KEY(또는 ant auth login)가 필요하다.
 
     client: 여러 어르신의 세션이 Claude client(연결 풀) 하나를 같이 쓰게 넘긴다 (api_server.py).
     queue_dir: 못 보낸 6-2 기록 큐. 어르신마다 파일이 따로라 서로 덮어쓰지 않는다.
     db: 주면(companion/db.py Db) 대화 기록과 6-2 큐를 log_dir·queue_dir 대신 DB에 둔다 (#18).
     outbox: 못 보낸 긴급 알림을 DB에도 남김 (safety/outbox.py AlertOutbox). 서버를 다시 켜도 보내려고.
+    weather: 오늘 날씨 (weather/client.py WeatherApi). 하루 한 번 받은 것을 모든 세션이 같이 쓰게 넘긴다. 없으면 날씨 없이 추천.
     """
     from .interests.b_client import InterestApi
     from .interests.extract import ClaudeInterestExtractor
@@ -224,4 +230,4 @@ def build_session(user_id: str, *, b: BUrls = BUrls(), log_dir: Path | None = Pa
     recommender = Recommender(user_id=user_id, log=log, ideas=ClaudeIdeaMaker(client, api_errors=api_errors),
                               meetups=MeetupApi(b.meetups))
     return CompanionSession(user_id=user_id, router=router, chat=ChatEngine(client, api_errors=api_errors),
-                            log=log, users=UserApi(b.users), recommender=recommender)
+                            log=log, users=UserApi(b.users), recommender=recommender, weather=weather)

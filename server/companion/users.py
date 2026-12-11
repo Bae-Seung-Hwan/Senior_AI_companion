@@ -1,6 +1,6 @@
 """B 사용자 정보 조회 클라이언트 (명세 7 `GET /users/{user_id}`). 처음에는 B mock(tools/mocks/user_mock.py, :8042).
 
-대화(#21)는 호칭(`display_name`)과 연결된 보호자 관계(`guardians[].relation`)만 쓴다.
+대화(#21)는 호칭(`display_name`)과 연결된 보호자 관계(`guardians[].relation`)만 쓴다. 추천(#33)은 날씨 지역(`area_name`)을 쓴다.
 대화를 시작할 때 조회하고 5분 동안 다시 묻지 않는다 (명세 7 "캐시"). 어르신이 기다리므로 2초만 기다리고 재시도하지 않으며,
 실패하면 기본값("어르신")으로 대화를 이어 간다. 404면 None (대화를 막는 일은 명세 6 사용량 확인이 한다).
 """
@@ -29,6 +29,7 @@ class UserProfile:
     user_id: str
     display_name: str | None = None   # null이면 "어르신"
     guardian_relations: tuple[str, ...] = ()  # "딸", "아들" (없거나 적지 않았으면 빈 값)
+    area_name: str | None = None      # 날씨용 시·구 ("서울 강남구"). 정하지 않았으면 None
 
     @property
     def call_name(self) -> str:
@@ -42,7 +43,10 @@ class UserProfile:
             if isinstance(g, dict) and isinstance(g.get("relation"), str) and g["relation"].strip()
         )
         display_name = name.strip() if isinstance(name, str) and name.strip() else None
-        return cls(user_id=body.get("user_id") or "", display_name=display_name, guardian_relations=relations)
+        area = body.get("area_name")
+        area_name = area.strip() if isinstance(area, str) and area.strip() else None
+        return cls(user_id=body.get("user_id") or "", display_name=display_name, guardian_relations=relations,
+                   area_name=area_name)
 
 
 class UserApi:
