@@ -255,15 +255,16 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(c.awaiting.asked, ASKED_GUARDIAN)
         self.assertEqual(c.handle("응"), "보호자분께 전화 연결해 드릴게요.")
 
-    def test_109를_고르면_연결하고_B에는_보내지_않음(self):
-        # 명세 4에 109 값이 없어서 call_119_requested로 보내면 보호자가 구급차를 부른 줄 안다 (#26 리뷰)
+    def test_109를_고르면_연결하고_B에는_helpline_requested로(self):
+        # call_119_requested로 보내면 보호자가 구급차를 부른 줄 안다 (#26 리뷰). 명세 4 값은 #109에서 정함
         api = FakeAlertApi()
         c = conversation([ev(category="self_harm")], api=api)
         c.handle("다 귀찮고 죽고 싶다")
         self.assertEqual(c.handle("109 연결해 줘"), "109에 연결해 드릴게요.")
-        self.assertEqual((api.responded, c.action, c.awaiting), ([], "call_109", None))
-        self.assertEqual(c.events[0]["user_response"], HELPLINE_109)
-        self.assertEqual(c.flush(), 0)  # 다시 보낼 것도 없음 (B에는 high/pending으로 남음)
+        self.assertEqual((c.action, c.awaiting), ("call_109", None))
+        self.assertEqual(api.responded[0][1]["user_response"], "helpline_requested")
+        self.assertEqual(c.events[0]["user_response"], HELPLINE_109)  # A 대화 기록은 앱 버튼과 같은 이름
+        self.assertEqual(c.flush(), 0)
 
     def test_지난_일은_알리지_않음(self):
         api = FakeAlertApi()
