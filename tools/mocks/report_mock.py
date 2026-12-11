@@ -24,6 +24,8 @@ MVP 보호자 전송은 앱 푸시만 한다 (2026-11-24 A·B 합의). 그래서
     GET  /guardian/seniors/{senior_id}/reports?user_id=u_789   보호자 앱 G2 (실제 B와 같은 모양)
     GET  /guardian/reports/{report_id}?user_id=u_789          보호자 앱 G3 (실제 B와 같은 모양)
     POST /guardian/reports/{report_id}/opened                 보호자가 G3을 봄 {"user_id": "u_789"}
+    GET  /senior/reports?user_id=u_123                        어르신 앱 R2 (#30, B 앱 API 가칭)
+    GET  /senior/reports/{report_id}?user_id=u_123            어르신 앱 R1 (#30, B 앱 API 가칭)
     GET  /health                                    살아 있는지 확인
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
@@ -65,6 +67,8 @@ FREE_WEEKLY_USER_ID = "u_free_weekly"
 DEFAULT_GUARDIAN_ID = "u_789"
 # 보호자 상세의 senior_name (user_mock·B 시연 시드와 같은 호칭)
 SENIOR_NAMES = {"u_123": "김영자 님"}
+# 어르신 화면 R1의 보호자 호칭 (B는 guardian_links.relation → display_name → 실명 + " 님", #30 구성안)
+GUARDIAN_LABEL = "따님"
 
 # 무료 등급 묶음 발송 시각 (mock 임시값). 명세 3번 예시(2026-11-22 요약 → 2026-11-29 21:00)에 맞춰
 # "요약 날짜 다음 날부터 첫 일요일 21:00"으로 정했다. 회의에서 발송 시각이 정해지면 맞춘다.
@@ -308,6 +312,51 @@ class Store:
             r["opened_at"] = r["opened_at"] or self.clock().isoformat()
             return 200, {"report_id": r["report_id"], "opened_at": r["opened_at"]}
 
+    # --- 어르신 앱 API (#30 구성안 docs/screens/senior-reports.md "B 서버에 필요한 것", B 앱 API 가칭) ---
+
+    @staticmethod
+    def _require_senior(user_id):
+        require_user(user_id)
+        if user_id == DEFAULT_GUARDIAN_ID:
+            raise ApiError(403, "NOT_SENIOR", "어르신 계정만 쓸 수 있습니다")
+
+    def _shared(self, report):
+        """칸마다 delivered(보호자가 받음) / pending(받을 예정) / private(공유 안 함). 보호자가 없으면 None.
+
+        보호자 화면(guardian_view)과 같은 범위로 셈: 두 화면이 다른 답을 하면 안 됨.
+        """
+        if report["user_id"] == NO_GUARDIAN_USER_ID:
+            return None
+        scope = effective_scope(report, self._scope(report["user_id"]))
+        state = "delivered" if report["sent_at"] is not None else "pending"
+        return {n: state if scope[n] else "private" for n in SECTIONS}
+
+    def senior_list(self, user_id):
+        """GET /senior/reports. 내 요약 전부(보내기 전 것도), 날짜 + brief, 최근 날짜부터."""
+        with self.lock:
+            self._require_senior(user_id)
+            rows = sorted((r for r in self.reports.values() if r["user_id"] == user_id),
+                          key=lambda r: r["date"], reverse=True)
+            return 200, {"reports": [{"report_id": r["report_id"], "date": r["date"], "brief": r["brief"]}
+                                     for r in rows]}
+
+    def senior_detail(self, user_id, report_id):
+        """GET /senior/reports/{report_id}. 모든 칸(공유 범위로 거르지 않음) + 칸마다 공유 표시. mood_level은 안 줌."""
+        with self.lock:
+            self._require_senior(user_id)
+            key = self.by_id.get(report_id)
+            r = self.reports.get(key) if key else None
+            if r is None or r["user_id"] != user_id:
+                raise not_found("없는 report_id입니다")
+            shared = self._shared(r)
+            return 200, copy.deepcopy({
+                "report_id": r["report_id"], "date": r["date"], "brief": r["brief"],
+                "sections": {n: r["sections"][n] for n in SECTIONS if r["sections"][n]},
+                "completed_todos": r["stats"].get("completed_todos"),
+                "shared": shared,
+                "guardian_label": GUARDIAN_LABEL if shared is not None else None,
+            })
+
     def list(self, user_id=None):
         with self.lock:
             out = []
@@ -349,6 +398,10 @@ def make_handler(store):
                 return store.guardian_detail(user_id, parts[2])
             if method == "POST" and len(parts) == 4 and parts[:2] == ["guardian", "reports"] and parts[3] == "opened":
                 return store.guardian_opened((body or {}).get("user_id") if isinstance(body, dict) else None, parts[2])
+            if method == "GET" and path == "/senior/reports":
+                return store.senior_list(user_id)
+            if method == "GET" and len(parts) == 3 and parts[:2] == ["senior", "reports"]:
+                return store.senior_detail(user_id, parts[2])
             return super().route(method, path, query, body)
 
     return Handler
