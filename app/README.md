@@ -51,6 +51,58 @@ EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 **푸시 알림·결제·음성 인식**은 Expo Go에서 제대로 안 됩니다. 그 기능을 붙일 때는 development build(`npx eas-cli@latest build --profile development`)로 시험합니다.
 대화 화면의 음성 인식(`expo-speech-recognition`)은 Expo Go에 없어서 **폰에서는 development build에서만** 됩니다. 웹은 브라우저 음성 인식(Chrome)을 씁니다.
 
+## 실기기에서 보기 (development build)
+
+앱 ID는 두 플랫폼 모두 `kr.senioraicompanion.app`입니다 (`app.json`). `android/`·`ios/`는 만들어지는 폴더라 커밋하지 않습니다.
+
+### Android (USB, 이 컴퓨터에서 빌드)
+
+Android SDK(`ANDROID_HOME`)와 JDK 17 이상이 있어야 합니다. 폰은 개발자 옵션에서 **USB 디버깅**을 켜고 연결한 뒤 `adb devices`에 보이는지 확인합니다.
+
+```bash
+# mock·서버를 컴퓨터에 띄운 채로, 폰의 127.0.0.1:포트를 컴퓨터로 돌림 (IP를 안 바꿔도 됨. 다시 꽂으면 또 해야 함)
+for p in 8040 8042 8045 8048 8049 8100; do adb reverse tcp:$p tcp:$p; done
+
+npx expo run:android   # 처음엔 몇 분 걸림. 설치 뒤 Metro에 붙어서 열림
+```
+
+**Windows에서 `Filename longer than 260 characters`로 빌드가 깨지면**: SDK 기본 CMake 3.22.1의 ninja가 긴 경로를 못 다뤄서입니다 (reanimated·gesture-handler의 C++ 경로가 깊음). Windows 긴 경로(`LongPathsEnabled=1`)를 켜고, Android Studio SDK Manager → SDK Tools → "Show Package Details"에서 **CMake 3.31.6**(ninja 1.12)을 설치한 뒤 `android/local.properties`에 넣습니다. `subst`로 짧은 드라이브를 만드는 방법은 빌드가 실제 경로로 되돌려서 안 됩니다.
+
+```properties
+# 경로에 한글이 있으면 \uXXXX로 적어야 함 (이 파일은 ISO-8859-1로 읽힘)
+cmake.dir=C\:/Users/<사용자>/AppData/Local/Android/Sdk/cmake/3.31.6
+```
+
+`prebuild`를 다시 돌리면 `android/`가 새로 만들어져 이 줄이 지워질 수 있습니다. 에뮬레이터만 쓸 때는 `-PreactNativeArchitectures=x86_64`로 빌드하면 훨씬 빠릅니다.
+
+**에뮬레이터**: Google Play가 들어 있는 이미지(`google_apis_playstore`)여야 음성 인식이 됩니다. 에뮬레이터 확장 설정 → Microphone에서 "Virtual microphone uses host audio input"을 켜면 컴퓨터 마이크로 말할 수 있습니다. C++ 빌드와 에뮬레이터를 같이 돌리면 에뮬레이터가 멈출 수 있으니 빌드가 끝난 뒤 켭니다.
+
+### iPhone (EAS 클라우드 빌드)
+
+Windows에서는 iOS를 빌드할 수 없어서 EAS로 빌드합니다. Expo 계정과 **유료 Apple 개발자 계정**이 있어야 폰에 설치할 수 있습니다.
+
+```bash
+npx eas-cli@latest login
+npx eas-cli@latest device:create          # 폰을 등록 (폰에서 링크를 열어 프로필 설치)
+npx eas-cli@latest build --profile development --platform ios
+npx expo start --dev-client               # 설치한 앱을 열고 이 서버에 붙임
+```
+
+iPhone은 `adb reverse`가 없으니 mock을 `--host 0.0.0.0`으로 띄우고 `.env.local`에 컴퓨터 IP를 넣습니다 (위 "실제 B 서버에 붙일 때"와 같은 변수).
+
+### 대화 화면 확인할 것 (#19·#20)
+
+첫 화면 → "어르신 · 말벗과 이야기" → 말하기 → 답을 글자로 보고 소리로 듣기까지 한 번에 되는지 봅니다. 그 밖에:
+
+- [ ] 처음 말하기를 누르면 마이크·음성 인식 권한 창이 뜨고, 거절하면 설정 안내가 나옴
+- [ ] 말하는 동안 알아들은 글자가 바로 보임, "다 말했어요"로 끝낼 수 있음
+- [ ] 말을 2초쯤 멈춰도 끊기지 않음 (**Android**: 쉼 2.5초 요청을 무시하는 기기가 많음)
+- [ ] 인식 뒤 답변 소리가 작아지거나 수화기로 나지 않음 (**iOS**)
+- [ ] 무음 모드에서도 답변이 들림 (**iOS**)
+- [ ] 아무 말 안 하면 "잘 못 들었어요. 다시 말씀해 주세요."
+- [ ] 다시 듣기, 읽는 중 화면을 떠나면 소리가 멈춤
+- [ ] 사투리 섞인 말이 알아들어짐 (#20 완료 조건)
+
 ## 검사
 
 ```bash
