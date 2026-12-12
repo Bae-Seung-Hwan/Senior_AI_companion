@@ -425,6 +425,7 @@ A가 매일 요약 배치를 돌린 뒤 사용자마다 한 번 호출합니다.
 | `call_119_requested` | 119 연결을 골랐음 |
 | `guardian_call_requested` | 보호자 전화를 골랐음 |
 | `guardian_check_requested` | 사기 경고에서 "가족에게 확인할게요"를 골랐음 |
+| `helpline_requested` | 마음이 힘든 응급(죽고 싶다는 말)에서 109 상담 전화를 골랐음 (#109). `call_119_requested`와 나눈 것은 보호자가 구급차를 부른 줄 알지 않게 하려고 |
 | `dismissed` | "괜찮아요"를 골랐음 |
 | `no_response` | 정해진 시간 안에 응답이 없었음 |
 
@@ -504,7 +505,7 @@ A는 감지 결과로만 `severity`를 정해 보내고, **어르신의 선택�
 | `user_response` | 사기 (`fraud`) | 응급 (`emergency`) |
 | --- | --- | --- |
 | `pending` | 그대로 | 그대로 |
-| `call_119_requested`, `guardian_call_requested`, `guardian_check_requested` | 그대로 | 그대로 |
+| `call_119_requested`, `guardian_call_requested`, `guardian_check_requested`, `helpline_requested` | 그대로 | 그대로 |
 | `dismissed` | `medium`으로 낮춤 | **그대로** (안전 우선. 응급에서 "괜찮아요"는 실수로 눌렀을 수 있음) |
 | `no_response` | 그대로 | **`high`로 올림** (가장 위험한 상황으로 봄) |
 

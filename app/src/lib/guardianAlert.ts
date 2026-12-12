@@ -25,7 +25,7 @@ export function responseText(a: ForResponse): string {
       return a.type === 'fraud' ? '확인은 필요 없다고 하셨어요' : '괜찮다고 하셨어요';
     case 'no_response':
       return '대답이 없으셨어요';
-    case 'helpline_requested': // 가칭. #68에서 명세 값이 정해지면 맞춤
+    case 'helpline_requested': // 109 상담 전화 (명세 4, #109)
       return '109 상담 전화 연결을 고르셨어요';
     default:
       return UNKNOWN_RESPONSE;

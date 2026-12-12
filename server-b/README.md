@@ -160,7 +160,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - **열어 본 기록**: G5와 같은 순서 (잠금 → 안 보낸 줄 취소 → 빈 `opened_at`에 지금 시각). 상세 GET과 나눔
 - 연결이 끊긴 어르신의 요약은 목록이 비고 상세는 `404 NOT_FOUND`
 
-- 아직 안 함(긴급 알림): 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 109 선택 값("정할 것" 7), 실패한 줄 다시 보내기
+- 아직 안 함(긴급 알림): 같은 종류 알림 10분 안 묶기(#68), `category`·`stage` 저장(guardian.md "정할 것" 6), 실패한 줄 다시 보내기
 
 ## 하루 요약 (명세 3, #48)
 
@@ -224,11 +224,13 @@ CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.
 
 ```bash
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   # #107 전에 만든 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/002_alerts_helpline.sql    # #109 전에 만든 DB
 ```
 
 | 파일 | 바꾸는 것 |
 | --- | --- |
 | `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
+| `002_alerts_helpline.sql` | `alerts.user_response` CHECK에 `helpline_requested` 추가 (#109). 안 넣으면 A가 109 선택을 보낼 때 500 |
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)

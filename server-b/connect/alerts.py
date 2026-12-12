@@ -38,8 +38,9 @@ log = logging.getLogger(__name__)
 
 TYPES = ("fraud", "emergency")
 SEVERITIES = ("high", "medium")
-FINAL_RESPONSES = ("call_119_requested", "guardian_call_requested", "guardian_check_requested", "dismissed",
-                   "no_response")
+# helpline_requested: 마음이 힘든 응급에서 109 상담 전화를 골랐음 (#109)
+FINAL_RESPONSES = ("call_119_requested", "guardian_call_requested", "guardian_check_requested", "helpline_requested",
+                   "dismissed", "no_response")
 RESPONSES = ("pending", *FINAL_RESPONSES)
 # 4-1 선택 필드 (A 제안, #68 안건. 아직 명세에 없음). 형식만 보고 저장하지 않음 (mock과 같은 검사)
 STAGES = {"fraud": ("received", "about_to_act", "already_acted"), "emergency": ("acute", "mild", "recent")}

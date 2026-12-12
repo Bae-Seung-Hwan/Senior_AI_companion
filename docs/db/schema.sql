@@ -244,7 +244,8 @@ CREATE TABLE alerts (
     user_response      text        NOT NULL DEFAULT 'pending' CHECK (user_response IN (
                            'pending',              -- 4-1 감지 즉시. 어르신이 아직 고르지 않음
                            'call_119_requested', 'guardian_call_requested',
-                           'guardian_check_requested', 'dismissed', 'no_response')),
+                           'guardian_check_requested', 'helpline_requested', -- 109 상담 전화 (#109)
+                           'dismissed', 'no_response')),
     detected_at        timestamptz NOT NULL,
     responded_at       timestamptz,                    -- 4-2 최종 선택 시각 (no_response면 무응답으로 판단한 시각)
     request_id         uuid        NOT NULL UNIQUE,    -- 4-1 POST

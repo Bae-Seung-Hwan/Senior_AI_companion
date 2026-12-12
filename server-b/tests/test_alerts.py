@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from conftest import KST, SERVER_KEY
 from connect import config as config_module
 from connect.config import Settings
+from connect.ids import from_ref
 from connect.main import create_app, get_now
 from connect.notifier import Notifier, Push, SendResult
 
@@ -257,6 +258,17 @@ def test_그_밖의_선택은_severity를_그대로(push_client):
     r = created(push_client)
     body = patch(push_client, r["alert_id"], "guardian_check_requested").json()
     assert body["severity"] == "high" and kinds(body) == kinds(r)
+
+
+def test_109_상담_전화도_severity를_그대로(push_client, db):
+    # #109: 마음이 힘든 응급에서 109를 고르면 4-2에 helpline_requested. 재알림도 그대로 (보호자도 알아야 함)
+    r = created(push_client, type="emergency", severity="high")
+    body = patch(push_client, r["alert_id"], "helpline_requested").json()
+    assert body["severity"] == "high" and kinds(body) == kinds(r)
+    row = db.execute(
+        "SELECT user_response FROM alerts WHERE id = %s", (from_ref("al", r["alert_id"]),)
+    ).fetchone()
+    assert row[0] == "helpline_requested"
 
 
 def test_4_2_같은_request_id와_오류(push_client, sender):
