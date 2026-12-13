@@ -22,8 +22,11 @@ cd server && python -m companion.api_server --cors-origin http://localhost:8081 
 cd app
 npm install
 npm run web        # 브라우저에서 바로 보기 (가장 쉬움)
-npm start          # QR 코드 → 폰의 Expo Go, 또는 i / a 로 시뮬레이터
+npm start          # = expo start --go. QR 코드 → 폰의 Expo Go, 또는 i / a 로 시뮬레이터
+npm run dev        # = expo start --dev-client. development build를 설치한 폰·에뮬레이터용
 ```
+
+`expo-dev-client`가 들어 있어서 `--go` 없이 `npx expo start`를 하면 Expo Go가 아니라 development build를 엽니다. Expo Go로 볼 때는 `npm start`(또는 `npx expo start --go`)를 씁니다. `npx expo prebuild`/`run:android`를 돌리면 `package.json`의 `android`·`ios` 스크립트가 `expo run:*`로 바뀌니, 그 뒤 Expo Go는 `npm start`로 엽니다.
 
 mock은 데이터가 비어 있게 시작합니다. 화면에 뭔가 보이게 하려면 `tools/mocks/README.md`의 `curl` 예시로 할 일·요약·알림을 하나씩 넣어 주세요 (사용자는 `u_123`).
 
@@ -59,10 +62,19 @@ EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 
 Android SDK(`ANDROID_HOME`)와 JDK 17 이상이 있어야 합니다. 폰은 개발자 옵션에서 **USB 디버깅**을 켜고 연결한 뒤 `adb devices`에 보이는지 확인합니다.
 
-```bash
-# mock·서버를 컴퓨터에 띄운 채로, 폰의 127.0.0.1:포트를 컴퓨터로 돌림 (IP를 안 바꿔도 됨. 다시 꽂으면 또 해야 함)
-for p in 8040 8042 8045 8048 8049 8100; do adb reverse tcp:$p tcp:$p; done
+mock·서버를 컴퓨터에 띄운 채로, 폰의 `127.0.0.1:포트`를 컴퓨터로 돌립니다 (IP를 안 바꿔도 됨. 다시 꽂으면 또 해야 함).
 
+```powershell
+# PowerShell
+8040,8042,8045,8048,8049,8100 | ForEach-Object { adb reverse "tcp:$_" "tcp:$_" }
+```
+
+```bash
+# Git Bash·macOS·Linux
+for p in 8040 8042 8045 8048 8049 8100; do adb reverse tcp:$p tcp:$p; done
+```
+
+```bash
 npx expo run:android   # 처음엔 몇 분 걸림. 설치 뒤 Metro에 붙어서 열림
 ```
 
@@ -85,10 +97,26 @@ Windows에서는 iOS를 빌드할 수 없어서 EAS로 빌드합니다. Expo 계
 npx eas-cli@latest login
 npx eas-cli@latest device:create          # 폰을 등록 (폰에서 링크를 열어 프로필 설치)
 npx eas-cli@latest build --profile development --platform ios
-npx expo start --dev-client               # 설치한 앱을 열고 이 서버에 붙임
+npm run dev                               # = expo start --dev-client. 설치한 앱을 열고 이 서버에 붙임
 ```
 
-iPhone은 `adb reverse`가 없으니 mock을 `--host 0.0.0.0`으로 띄우고 `.env.local`에 컴퓨터 IP를 넣습니다 (위 "실제 B 서버에 붙일 때"와 같은 변수).
+iPhone은 `adb reverse`가 없어서 폰의 `127.0.0.1`이 폰 자신입니다. 서버를 모두 LAN에 열고 `app/.env.local`에 컴퓨터 IP를 넣습니다. **A 대화 API를 빼먹으면 말하기 → 답변이 안 됩니다** (A도 기본은 컴퓨터 안에서만 받음).
+
+```bash
+# 컴퓨터에서: A 대화 API를 LAN에 염 (mock을 쓰면 mock도 --host 0.0.0.0)
+cd server && python -m companion.api_server --host 0.0.0.0
+```
+
+```bash
+# app/.env.local (192.168.0.10 자리에 컴퓨터 IP). 실제 B 서버(8100)에 붙일 때
+EXPO_PUBLIC_TODO_URL=http://192.168.0.10:8100
+EXPO_PUBLIC_ALERT_URL=http://192.168.0.10:8100
+EXPO_PUBLIC_REPORT_URL=http://192.168.0.10:8100
+EXPO_PUBLIC_USER_URL=http://192.168.0.10:8100
+EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API
+```
+
+mock에 붙일 때는 위 "폰에서 볼 때"의 변수를 씁니다. B도 `uvicorn ... --port 8100 --host 0.0.0.0`처럼 LAN에 띄워야 합니다 (`server-b/README.md` "로컬에서 띄우기"). `.env.local`을 바꾸면 Metro를 다시 띄웁니다.
 
 ### 대화 화면 확인할 것 (#19·#20)
 
@@ -102,6 +130,7 @@ iPhone은 `adb reverse`가 없으니 mock을 `--host 0.0.0.0`으로 띄우고 `.
 - [ ] 아무 말 안 하면 "잘 못 들었어요. 다시 말씀해 주세요."
 - [ ] 다시 듣기, 읽는 중 화면을 떠나면 소리가 멈춤
 - [ ] 사투리 섞인 말이 알아들어짐 (#20 완료 조건)
+- [ ] 답변이 평소보다 느린 속도(0.85배)로 읽힘 (#20 완료 조건)
 
 ## 검사
 
