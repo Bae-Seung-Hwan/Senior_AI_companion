@@ -127,12 +127,16 @@ class TurnRouter:
         """할 일 확인 카드(T5)의 버튼. 말로 대답한 것과 같이 할 일 흐름에 넘긴다. 카드가 지났으면 None.
 
         안전 감지·사용량은 거치지 않는다: 버튼은 새로 한 말이 아니라 카드에 대한 대답이고, 경고를 기다리는 중에
-        "네"가 경고의 대답으로 읽히면 안 되기 때문. 말이 없어 대화가 끝났으면(10분) 카드도 지난 것으로 본다
+        "네"가 경고의 대답으로 읽히면 안 되기 때문. 말이 없어 대화가 끝났으면(10분) 카드도 지난 것으로 본다.
+        버튼도 어르신이 대화를 이어 가는 것이라 마지막으로 말한 때를 지금으로 바꾼다 (안 그러면 버튼으로만 대답하는
+        동안 말한 지 10분이 지나 대화가 끝나고, 기다리던 다음 할 일 카드가 사라짐)
         """
         with self._boundary_lock:
             todos, safety, conv = self.todos, self.safety, self.conversation
-            if todos is None or conv is None or not self._open or self.usage.is_over(conv, self.usage.clock()):
+            now = self.usage.clock()
+            if todos is None or conv is None or not self._open or self.usage.is_over(conv, now):
                 return None
+            conv.last_at = now
         said = todos.answer(card_id, button, message_id)
         if said is None:
             return None

@@ -65,8 +65,9 @@ export function cardOutcome(card: TodoCard, result: TodoResult, today: string): 
       if (!at) detail = '알림 없음';
       else if (!result.reminder) detail = '알림은 아직 준비 중이에요';
       else detail = `${timePhrase(at.hour, at.minute)}에 알려 드려요`;
-      // 오늘(또는 매일) 할 일이면 오늘 할 일에 바로 보임. 내일 이후면 "할 일 보기"
-      const label = !card.date || card.date === today ? '오늘 할 일 보기 ›' : '할 일 보기 ›';
+      // 오늘 할 일에 바로 보이는 것(오늘 날짜, 매일)만 "오늘 할 일 보기". 내일 이후·매주(오늘이 그 요일인지 모름)는 "할 일 보기"
+      const shownToday = card.repeatPhrase ? card.repeatPhrase === '매일' : card.date === today;
+      const label = shownToday ? '오늘 할 일 보기 ›' : '할 일 보기 ›';
       return { head: '✔ 등록해 두었어요', detail, link: { label, todoId: null } };
     }
     case 'already':

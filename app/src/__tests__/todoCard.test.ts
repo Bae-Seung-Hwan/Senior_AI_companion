@@ -45,6 +45,9 @@ it('결과 한 줄: 알림 시각·알림 없음·준비 중, 이미 있음은 �
     detail: '알림 없음',
     link: { label: '오늘 할 일 보기 ›' },
   });
+  const repeating = (repeatPhrase: string) => ({ ...card, date: null, datePhrase: null, repeatPhrase });
+  expect(cardOutcome(repeating('매일'), result({}), '2026-11-28')?.link?.label).toBe('오늘 할 일 보기 ›');
+  expect(cardOutcome(repeating('매주 월요일'), result({}), '2026-11-28')?.link?.label).toBe('할 일 보기 ›');
   expect(cardOutcome(card, result({ result: 'already', existingTodoId: 't_7' }), '2026-11-28')).toEqual({
     head: '이미 등록돼 있어요',
     detail: null,

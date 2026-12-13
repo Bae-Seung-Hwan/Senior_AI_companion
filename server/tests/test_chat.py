@@ -797,16 +797,16 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def todo_session(*drafts, api=None):
+def todo_session(*drafts, api=None, clock=None):
     """실제 할 일 흐름(TodoConversation)에 가짜 추출기·B를 붙인 세션."""
     from tests.test_flow import FakeApi, FakeExtractor, carded
     from tests.test_usage import FakeSafety
 
-    api = api or FakeApi()
-    r = TurnRouter(usage=gate(FakeUsageApi()), make_safety=lambda cid: FakeSafety(),
+    api, clock = api or FakeApi(), clock or Clock(NOW)
+    r = TurnRouter(usage=gate(FakeUsageApi(), clock), make_safety=lambda cid: FakeSafety(),
                    make_todos=lambda cid: carded(FakeExtractor(list(drafts)), api), run_later=lambda job: job())
     log = ConversationLog("u_123")
-    s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=log, users=FakeUsers(), clock=Clock(NOW))
+    s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=log, users=FakeUsers(), clock=clock)
     return s, api, log
 
 
@@ -824,6 +824,25 @@ class TodoCardSessionTest(unittest.TestCase):
         self.assertEqual(s.answer_todo("tc_1", "yes", "m_3"), reply)  # 다시 보내도 한 번만
         self.assertEqual(len(api.bodies), 1)
         self.assertEqual(log.turns(first.conversation_id)[-2:], [(SENIOR, "(화면 버튼) 네"), (AI, reply.text)])
+
+
+    def test_버튼으로만_대답해도_대화가_이어짐(self):
+        # 리뷰: 버튼이 마지막으로 말한 때를 바꾸지 않으면, 말한 지 10분이 지나 대화가 끝나고 다음 카드가 사라짐
+        from tests.test_flow import DENTIST, PILL
+
+        clock = Clock(NOW)
+        s, api, _ = todo_session(DENTIST, PILL, clock=clock)
+        s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
+        clock.advance(minutes=9)
+        nxt = s.answer_todo("tc_1", "yes", "m_2").todo_card
+        self.assertEqual(nxt["title"], "혈압약")
+        clock.advance(minutes=9)  # 말한 지 18분, 버튼 누른 지 9분
+        s.flush()  # 말이 없어 끝난 대화를 마무리하는 주기
+        self.assertEqual(s.answer_todo(nxt["card_id"], "yes", "m_3").todo_result["result"], "registered")
+        self.assertEqual(len(api.bodies), 2)
+        clock.advance(minutes=11)
+        s.flush()
+        self.assertIsNone(s.answer_todo("tc_x", "yes", "m_4"))
 
 
 class ApiServerTodoCardTest(unittest.TestCase):
