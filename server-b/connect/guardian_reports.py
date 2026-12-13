@@ -17,12 +17,13 @@ from .reports import SECTIONS, shared
 from .users import User
 
 # 그 보호자가 받은 요약 (연결이 끊기면 안 보임)
-_VISIBLE = """
+_RECEIVED = "(d.status = 'sent' OR d.opened_at IS NOT NULL)"
+_VISIBLE = f"""
   FROM daily_reports r
   JOIN guardian_links l ON l.senior_id = r.user_id AND l.guardian_id = %(g)s AND l.status = 'active'
  WHERE EXISTS (SELECT 1 FROM notification_deliveries d
                 WHERE d.subject_type = 'daily_report' AND d.subject_id = r.id AND d.recipient_id = %(g)s
-                  AND d.kind = 'report' AND (d.status = 'sent' OR d.opened_at IS NOT NULL))
+                  AND d.kind = 'report' AND {_RECEIVED})
 """
 
 
@@ -62,15 +63,28 @@ def _visible_report(conn, guardian: User, report_ref: str) -> dict:
 
 
 def shared_with_guardian(conn, report_id: int, senior_id: int, guardian_id: int) -> set[str]:
-    """보낸 범위와 지금 범위의 교집합. 스냅샷 없는 옛 발송은 기본 요약만 표시."""
+    """받은 요약의 스냅샷과 지금 동의의 교집합. 스냅샷이 없으면 기본 요약만 표시."""
     rows = conn.execute(
-        """SELECT report_shared_sections FROM notification_deliveries
-            WHERE subject_type = 'daily_report' AND kind = 'report' AND status = 'sent'
-              AND subject_id = %s AND recipient_id = %s AND report_shared_sections IS NOT NULL""",
+        f"""SELECT d.report_shared_sections FROM notification_deliveries d
+             WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND {_RECEIVED}
+               AND d.subject_id = %s AND d.recipient_id = %s AND d.report_shared_sections IS NOT NULL""",
         (report_id, guardian_id),
     ).fetchall()
     sent = {section for row in rows for section in row["report_shared_sections"]}
     return sent & shared(conn, senior_id)
+
+
+def has_pending_guardian(conn, report_id: int, guardian_ids: list[int]) -> bool:
+    """발송을 기다리는 줄이 있고 아직 요약을 받지 않은 보호자가 있는지 확인."""
+    return conn.execute(
+        f"""SELECT 1 FROM notification_deliveries d
+             WHERE d.subject_type = 'daily_report' AND d.kind = 'report'
+               AND d.subject_id = %s AND d.recipient_id = ANY(%s)
+             GROUP BY d.recipient_id
+            HAVING bool_or(d.status IN ('queued', 'scheduled')) AND NOT bool_or({_RECEIVED})
+             LIMIT 1""",
+        (report_id, guardian_ids),
+    ).fetchone() is not None
 
 
 def guardian_detail(conn, guardian: User, report_ref: str) -> dict:

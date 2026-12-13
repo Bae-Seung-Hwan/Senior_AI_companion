@@ -16,6 +16,8 @@
     POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
     PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
     POST   /guardian-reports/daily                         명세 3 하루 요약 저장·예약 (A → B, 서버 키)
+    GET    /senior/reports?user_id=…                       내 하루 요약 목록, 최근 날짜부터 (R2, 앱)
+    GET    /senior/reports/{report_id}?user_id=…           내 하루 요약 상세와 칸별 공유 상태 (R1, 앱)
     GET    /guardian/seniors?user_id=…                     연결된 어르신의 호칭·번호 (G1, 앱)
     GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
     GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
@@ -58,6 +60,7 @@ from . import (
     reminders,
     report_delivery,
     reports,
+    senior_reports,
     todos,
     usage,
 )
@@ -267,6 +270,16 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         user = reports.require_senior(load_user(conn, body.get("user_id")))
         status, resp = reports.submit(conn, user, body, now)
         return JSONResponse(resp, status_code=status)
+
+    @app.get("/senior/reports")
+    def list_senior_reports(conn: Db, settings: Conf, user_id: str | None = None):
+        user = reports.require_senior(load_user(conn, app_user_ref(user_id, settings)))
+        return senior_reports.senior_list(conn, user)
+
+    @app.get("/senior/reports/{report_id}")
+    def senior_report_detail(report_id: str, conn: Db, settings: Conf, user_id: str | None = None):
+        user = reports.require_senior(load_user(conn, app_user_ref(user_id, settings)))
+        return senior_reports.senior_detail(conn, user, report_id)
 
     @app.get("/usage/{user_id}/today", dependencies=[Depends(require_server_key)])
     def usage_today(user_id: str, conn: Db, now: Now):
