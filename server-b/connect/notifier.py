@@ -16,7 +16,7 @@ FLUSH_EVERY마다:
 오류는 한 할 일·한 줄에서 끝냄: 채우기는 할 일마다 savepoint, 보내기는 줄마다 트랜잭션. 채우기가 실패해도 보내기는 함.
 준비하다 오류가 난 줄은 보내지 않고 `failed`. 로그에는 id와 예외 종류만 남김 (예외 메시지에 제목·원문이 섞일 수 있어서)
 
-실제로 보내는 것은 Sender가 함. 지금은 로그만 남기는 LogSender (Expo 계정·기기 푸시 토큰이 생기면 Expo 푸시 API로).
+실제로 보내는 것은 Sender가 함. Expo 발송 모드에서는 기기별 수신 결과도 조회함.
 로그에는 할 일 제목(약 이름)을 남기지 않음.
 """
 
@@ -31,6 +31,7 @@ from psycopg.rows import dict_row
 
 from . import alerts, reminders, report_delivery
 from .errors import ApiError
+from .expo_push import ExpoSender, record_attempt
 from .ids import to_ref
 from .occurrences import clock_of
 from .push import LogSender, Push, Sender, SendResult
@@ -147,6 +148,8 @@ class Notifier:
                 for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
                     if n:
                         counts[f"report_{k}"] = n
+            if not conn.broken and isinstance(self.sender, ExpoSender):
+                self.sender.check_receipts(conn, now)
         if any(counts.values()):
             log.info("알림: %s", counts)
         return counts
@@ -207,6 +210,7 @@ class Notifier:
         status = "sent" if result.ok else "failed"
         try:
             with conn.transaction():
+                record_attempt(conn, claim.delivery_id, result)
                 conn.execute(
                     "UPDATE notification_deliveries SET status = %s, provider_message_id = %s, error_code = %s,"
                     " sent_at = %s WHERE id = %s",

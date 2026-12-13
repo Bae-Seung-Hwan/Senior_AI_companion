@@ -300,6 +300,18 @@ CREATE INDEX notification_deliveries_queue ON notification_deliveries (created_a
 -- 스케줄러가 scheduled_at <= now() 인 요약·재알림을 꺼냄
 CREATE INDEX notification_deliveries_due ON notification_deliveries (scheduled_at) WHERE status IN ('queued', 'scheduled') AND scheduled_at IS NOT NULL;
 
+-- 한 사람에게 여러 기기로 보냈다면 Expo ticket과 receipt를 기기별로 남김.
+CREATE TABLE expo_push_receipts (
+    ticket_id      text PRIMARY KEY,
+    delivery_id    bigint NOT NULL REFERENCES notification_deliveries(id) ON DELETE CASCADE,
+    push_token_id  bigint NOT NULL REFERENCES push_tokens(id) ON DELETE CASCADE,
+    sent_at        timestamptz NOT NULL,
+    next_check_at  timestamptz NOT NULL,
+    checked_at     timestamptz,
+    error_code     text
+);
+CREATE INDEX expo_push_receipts_due ON expo_push_receipts (next_check_at) WHERE checked_at IS NULL;
+
 -- ─────────────────────────────────────────────
 -- 4. 지역·취미 만남 (#14, 명세 2·5)
 -- ─────────────────────────────────────────────

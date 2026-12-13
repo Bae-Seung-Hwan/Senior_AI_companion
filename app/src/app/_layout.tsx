@@ -4,8 +4,10 @@ import { useEffect } from 'react';
 
 import { Colors, FontSize } from '@/constants/theme';
 import { ensureNotificationChannels } from '@/notifications/channels';
+import { useGuardianPushNavigation } from '@/notifications/guardianPush';
 
 export default function RootLayout() {
+  useGuardianPushNavigation();
   useEffect(() => {
     ensureNotificationChannels().catch(() => {
       // 채널을 못 만들어도 앱은 씀. 알림 권한 안내 화면(#51 G6)에서 다시 확인

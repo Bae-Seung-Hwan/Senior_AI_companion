@@ -42,5 +42,7 @@ def test_알림_스레드는_로컬_기본이_로그만이고_배포_기본은_�
     assert load_settings(prod).notifier == "off"
     # log·off는 폰에 보내지 않아서 reminder: true를 주지 않음
     assert not load_settings(base).delivers and not load_settings(prod).delivers
+    expo = load_settings({**base, "B_NOTIFIER": "expo", "EXPO_ACCESS_TOKEN": "test-token"})
+    assert expo.delivers and expo.expo_access_token == "test-token"
     with pytest.raises(ConfigError):
-        load_settings({**base, "B_NOTIFIER": "expo"})  # Expo 계정이 생기면 더함
+        load_settings({**base, "B_NOTIFIER": "unknown"})

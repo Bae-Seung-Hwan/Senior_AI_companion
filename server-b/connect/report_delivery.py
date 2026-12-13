@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from . import profile, reports
 from .alerts import _senior_name, quiet_until
 from .errors import invalid
+from .expo_push import record_attempt
 from .ids import to_ref
 from .push import Push, Sender, SendResult
 from .users import User, load_user
@@ -215,6 +216,7 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
             result = _send(sender, push)
             status = "sent" if result.ok else "failed"
             with conn.transaction():
+                record_attempt(conn, ids[0], result)
                 conn.execute(
                     """UPDATE notification_deliveries SET status = %s, sent_at = %s, error_code = %s,
                                provider_message_id = %s, report_shared_sections = %s WHERE id = ANY(%s)""",

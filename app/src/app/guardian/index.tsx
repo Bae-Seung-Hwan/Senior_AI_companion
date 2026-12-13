@@ -5,6 +5,7 @@ import { fetchAlerts, fetchGuardianReports, fetchGuardianSenior } from '@/api/b'
 import { Api } from '@/api/config';
 import { CallButton } from '@/components/CallButton';
 import { Card } from '@/components/Card';
+import { GuardianPushRegistration } from '@/components/GuardianPushRegistration';
 import { LinkButton } from '@/components/LinkButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { Screen } from '@/components/Screen';
@@ -53,6 +54,7 @@ export default function GuardianHome() {
   return (
     <Screen>
       <Txt variant="title">{name}</Txt>
+      <GuardianPushRegistration userId={Api.demoGuardianId} />
 
       {open.map((a) => (
         <Card
