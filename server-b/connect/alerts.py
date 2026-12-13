@@ -50,7 +50,6 @@ STALE_AFTER = timedelta(minutes=30)
 SEOUL = ZoneInfo("Asia/Seoul")
 
 TITLES = {"fraud": "사기 의심", "emergency": "응급"}
-AGAIN = "대답이 없으셔서 다시 알려 드려요."
 
 _COLUMNS = ("id", "user_id", "type", "severity", "requested_severity", "reason", "evidence_text", "conversation_id",
             "message_id", "user_response", "detected_at", "responded_at", "request_id", "response_request_id",
@@ -326,10 +325,10 @@ def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priori
     title = TITLES[alert["type"]]
     if kind == "follow_up":
         title = f"{title} · 후속 알림"
+    elif again:
+        title = f"{title} · 다시 알림"
     detected = alert["detected_at"].astimezone(_tz_of(conn, alert["user_id"]))
     body = f"감지 시각 {detected:%m월 %d일 %H:%M}"
-    if again:
-        body = f"{AGAIN} {body}"
     push = Push(guardian_id, tokens, title, body, {
         "type": "guardian_alert",  # 앱이 G5를 엶
         "alert_id": to_ref("al", alert["id"]),
