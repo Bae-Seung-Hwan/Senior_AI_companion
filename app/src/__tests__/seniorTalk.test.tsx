@@ -1,7 +1,7 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native';
 import { AccessibilityInfo } from 'react-native';
 
-import type { SafetyChoice, TurnReply } from '@/api/companion';
+import type { SafetyChoice, TodoAnswer, TodoCard, TurnReply } from '@/api/companion';
 import { ApiError } from '@/api/http';
 import SeniorTalk from '@/app/senior/talk';
 import {
@@ -52,10 +52,16 @@ jest.mock('@/voice/speaker', () => ({
 
 const mockSendTurn = jest.fn<Promise<TurnReply>, [string, string, string]>();
 const mockSendChoice = jest.fn<Promise<TurnReply | null>, [string, SafetyChoice, string]>();
+const mockSendTodoAnswer = jest.fn<Promise<TurnReply | null>, [string, string, TodoAnswer, string]>();
 jest.mock('@/api/companion', () => ({
   sendTurn: (userId: string, text: string, messageId: string) => mockSendTurn(userId, text, messageId),
   sendChoice: (userId: string, choice: SafetyChoice, messageId: string) => mockSendChoice(userId, choice, messageId),
+  sendTodoAnswer: (userId: string, cardId: string, answer: TodoAnswer, messageId: string) =>
+    mockSendTodoAnswer(userId, cardId, answer, messageId),
 }));
+
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({ router: { push: (...a: unknown[]) => mockPush(...a) } }));
 
 const mockOpenDialer = jest.fn((_n: string | null) => Promise.resolve(null));
 jest.mock('@/lib/call', () => ({ openDialer: (n: string | null) => mockOpenDialer(n) }));
@@ -67,6 +73,8 @@ function reply(over: Partial<TurnReply> = {}): TurnReply {
     conversationId: 'c_1',
     action: null,
     warning: null,
+    todoCard: null,
+    todoResult: null,
     ...over,
   };
 }
@@ -77,6 +85,8 @@ beforeEach(() => {
   mockStopSpeaking.mockClear();
   mockSendTurn.mockReset();
   mockSendChoice.mockReset();
+  mockSendTodoAnswer.mockReset();
+  mockPush.mockReset();
   mockOpenDialer.mockClear();
 });
 
@@ -420,5 +430,134 @@ describe('위험 경고 화면 (#27)', () => {
     mockSendChoice.mockResolvedValueOnce(CALLING_119);
     await fireEvent.press(screen.getByRole('button', { name: '119에 전화해 주세요' }));
     expect(mockSendChoice.mock.calls[1][2]).not.toBe(mockSendChoice.mock.calls[0][2]);
+  });
+});
+
+describe('말로 등록 확인 카드 (T5)', () => {
+  const dentist: TodoCard = {
+    cardId: 'tc_1',
+    stage: 'confirm',
+    title: '치과 예약',
+    date: '2026-11-29',
+    datePhrase: '내일',
+    timePhrase: '오후 3시 반',
+    repeatPhrase: null,
+    more: true,
+  };
+  const pill: TodoCard = {
+    cardId: 'tc_2',
+    stage: 'ask_time',
+    title: '혈압약',
+    date: null,
+    datePhrase: null,
+    timePhrase: null,
+    repeatPhrase: '매일',
+    more: false,
+  };
+  const confirmSaid = '내일 오후 3시 반 치과 예약, 등록해 드릴까요?';
+
+  async function cardShown() {
+    mockSendTurn.mockResolvedValue(reply({ reply: confirmSaid, handledBy: 'todos', todoCard: dentist }));
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '내일 오후 세 시 반에 치과 예약 있어요' });
+  }
+
+  it('A가 묻는 것과 같은 내용을 크게, 날짜는 읽은 그대로 + 실제 날짜', async () => {
+    await cardShown();
+    expect(screen.getByText('등록해 드릴까요?')).toBeTruthy();
+    expect(screen.getByText('내일 (11월 29일 일요일)')).toBeTruthy();
+    expect(screen.getByText('오후 3시 반')).toBeTruthy();
+    expect(screen.getByText('치과 예약')).toBeTruthy();
+    expect(screen.getByText('하나 더 있어요')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '네' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '아니요' })).toBeTruthy();
+  });
+
+  it('"네"는 그 카드에 대답하고, 끝난 카드는 결과 한 줄로 남고 다음 카드가 뜸', async () => {
+    await cardShown();
+    mockSendTodoAnswer.mockResolvedValue(
+      reply({
+        reply: '내일 오후 3시 반 치과 예약, 등록해 두었어요. 혈압약은 몇 시로 알려 드릴까요?',
+        handledBy: 'todos',
+        todoCard: pill,
+        todoResult: {
+          cardId: 'tc_1',
+          result: 'registered',
+          todoId: 't_1',
+          nextAt: '2026-11-29T15:30:00+09:00',
+          reminder: true,
+          existingTodoId: null,
+        },
+      }),
+    );
+    await fireEvent.press(screen.getByRole('button', { name: '네' }));
+    expect(mockSendTodoAnswer).toHaveBeenCalledWith('u_123', 'tc_1', 'yes', expect.stringMatching(/^m_/));
+    expect(screen.getByText('✔ 등록해 두었어요')).toBeTruthy();
+    expect(screen.getByText('오후 3시 반에 알려 드려요')).toBeTruthy();
+    // 다음 카드: 시각을 묻는 버튼
+    expect(screen.getByText('몇 시로 알려 드릴까요?')).toBeTruthy();
+    expect(screen.getByText('매일')).toBeTruthy();
+    for (const label of ['아침', '점심', '저녁', '주무시기 전', '몰라요']) {
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    }
+    expect(screen.queryByRole('button', { name: '네' })).toBeNull(); // 지난 카드에는 버튼이 없음
+    await fireEvent.press(screen.getByRole('button', { name: '할 일 보기 ›' }));
+    expect(mockPush).toHaveBeenCalledWith('/senior');
+  });
+
+  it('지난 카드면(이미 말로 대답함) 카드만 닫음', async () => {
+    await cardShown();
+    mockSendTodoAnswer.mockResolvedValue(null);
+    await fireEvent.press(screen.getByRole('button', { name: '아니요' }));
+    expect(screen.queryByText('등록해 드릴까요?')).toBeNull();
+    expect(screen.queryByText('등록하지 않음')).toBeNull();
+  });
+
+  it('응답을 못 받으면 같은 버튼을 다시 누를 때 같은 message_id로', async () => {
+    await cardShown();
+    mockSendTodoAnswer.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline'));
+    await fireEvent.press(screen.getByRole('button', { name: '네' }));
+    expect(screen.getByText(CHOICE_FAILED)).toBeTruthy();
+    mockSendTodoAnswer.mockResolvedValue(reply({ reply: '등록해 두었어요.', handledBy: 'todos' }));
+    await fireEvent.press(screen.getByRole('button', { name: '네' }));
+    const [first, second] = mockSendTodoAnswer.mock.calls;
+    expect(second[3]).toBe(first[3]);
+  });
+
+  it('말로 대답해도 카드가 바뀌고, 거절한 카드는 "등록하지 않음"', async () => {
+    await cardShown();
+    mockSendTurn.mockResolvedValue(
+      reply({
+        reply: '알겠어요, 등록하지 않을게요.',
+        handledBy: 'todos',
+        todoResult: {
+          cardId: 'tc_1',
+          result: 'declined',
+          todoId: null,
+          nextAt: null,
+          reminder: false,
+          existingTodoId: null,
+        },
+      }),
+    );
+    await talk({ kind: 'text', text: '아니 됐어요' });
+    expect(screen.getByText('등록하지 않음')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '네' })).toBeNull();
+    expect(mockSendTodoAnswer).not.toHaveBeenCalled();
+  });
+
+  it('경고 중에는 카드 버튼을 막음', async () => {
+    mockSendTurn.mockResolvedValue(
+      reply({
+        reply: '잠깐만요.',
+        handledBy: 'safety',
+        warning: { type: 'fraud', choices: ['guardian_check_requested', 'dismissed'] },
+        todoCard: dentist,
+      }),
+    );
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '…' });
+    await fireEvent.press(screen.getByRole('button', { name: '네' }));
+    expect(mockSendTodoAnswer).not.toHaveBeenCalled();
   });
 });

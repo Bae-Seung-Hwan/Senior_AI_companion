@@ -1,4 +1,4 @@
-import { sendChoice, sendTurn } from '@/api/companion';
+import { sendChoice, sendTodoAnswer, sendTurn } from '@/api/companion';
 import { Api } from '@/api/config';
 import { callNumber, newMessageId } from '@/lib/talk';
 
@@ -21,6 +21,8 @@ it('A에 말 한 마디를 보내고 답을 앱 모양으로', async () => {
     conversationId: 'c_1',
     action: null,
     warning: null,
+    todoCard: null,
+    todoResult: null,
   });
   const [url, init] = fetch.mock.calls[0];
   expect(url).toBe(`${Api.companion}/conversation/turns`);
@@ -88,4 +90,55 @@ it('경고 화면 버튼은 safety-choice로 보내고, 기다리는 경고가 �
   await expect(sendChoice('u_123', 'helpline_109', 'm_b4')).resolves.toBeNull();
   globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null });
   await expect(sendChoice('u_123', 'dismissed', 'm_b3')).rejects.toMatchObject({ status: 500 });
+});
+
+it('할 일 확인 카드(T5)와 끝난 카드 결과를 앱 모양으로, 모르는 단계·결과는 버림', async () => {
+  const base = { reply: '…', handled_by: 'todos', conversation_id: 'c_1', action: null, warning: null };
+  const card = {
+    card_id: 'tc_1',
+    stage: 'confirm',
+    title: '치과 예약',
+    date: '2026-11-29',
+    date_phrase: '내일',
+    time_phrase: '오후 3시 반',
+    repeat_phrase: null,
+    more: true,
+  };
+  respond({
+    ...base,
+    todo_card: card,
+    todo_result: { card_id: 'tc_0', result: 'already', existing_todo_id: 't_7' },
+  });
+  await expect(sendTurn('u_123', '…', 'm_1')).resolves.toMatchObject({
+    todoCard: {
+      cardId: 'tc_1',
+      stage: 'confirm',
+      title: '치과 예약',
+      date: '2026-11-29',
+      datePhrase: '내일',
+      timePhrase: '오후 3시 반',
+      repeatPhrase: null,
+      more: true,
+    },
+    todoResult: { cardId: 'tc_0', result: 'already', existingTodoId: 't_7', todoId: null, reminder: false },
+  });
+  respond({ ...base, todo_card: { ...card, stage: 'other' }, todo_result: { card_id: 'tc_0', result: 'maybe' } });
+  await expect(sendTurn('u_123', '…', 'm_2')).resolves.toMatchObject({ todoCard: null, todoResult: null });
+});
+
+it('카드 버튼은 todo-answer로 보내고, 지난 카드면(409 CARD_GONE) null', async () => {
+  const fetch = respond({ reply: '등록해 두었어요.', handled_by: 'todos', conversation_id: 'c_1', action: null });
+  await expect(sendTodoAnswer('u_123', 'tc_1', 'yes', 'm_c1')).resolves.toMatchObject({ reply: '등록해 두었어요.' });
+  const [url, init] = fetch.mock.calls[0];
+  expect(url).toBe(`${Api.companion}/conversation/todo-answer`);
+  expect(JSON.parse(init.body)).toEqual({ user_id: 'u_123', card_id: 'tc_1', answer: 'yes', message_id: 'm_c1' });
+
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: { code: 'CARD_GONE', message: '대답을 기다리는 카드가 아닙니다' } }),
+  });
+  await expect(sendTodoAnswer('u_123', 'tc_1', 'no', 'm_c2')).resolves.toBeNull();
+  globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500, json: async () => null });
+  await expect(sendTodoAnswer('u_123', 'tc_1', 'no', 'm_c3')).rejects.toMatchObject({ status: 500 });
 });

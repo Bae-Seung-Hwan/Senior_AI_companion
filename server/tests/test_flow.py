@@ -659,3 +659,100 @@ class SeventhReviewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def carded(extractor, api=None):
+    """card_id를 차례로 tc_1, tc_2 … 로 만드는 흐름."""
+    c = conversation(extractor, api)
+    ids = iter(f"tc_{i}" for i in range(1, 100))
+    c.new_card_id = lambda: next(ids)
+    return c
+
+
+class CardTest(unittest.TestCase):
+    """앱 T5 확인 카드: 소리로 묻는 것과 같은 내용 + 버튼은 말로 대답한 것과 같이."""
+
+    def test_확인_카드와_버튼으로_등록(self):
+        api = FakeApi()
+        c = carded(FakeExtractor([DENTIST]), api)
+        self.assertIsNone(c.card())
+        c.handle("내일 오후 세 시 반에 치과 예약 있어요", "m_1")
+        self.assertEqual(c.card(), {
+            "card_id": "tc_1", "stage": "confirm", "title": "치과 예약", "date": "2026-11-25", "date_phrase": "내일",
+            "time_phrase": "오후 3시 반", "repeat_phrase": None, "more": False,
+        })
+        self.assertIsNone(c.closed)
+        self.assertEqual(c.answer("tc_1", "yes", "m_2"), "내일 오후 3시 반 치과 예약, 등록해 두었어요.")
+        self.assertEqual(len(api.bodies), 1)
+        self.assertEqual(c.closed, {"card_id": "tc_1", "result": "registered", "todo_id": "t_001",
+                                    "next_at": "2026-11-25T15:30:00+09:00", "reminder": True})
+        self.assertIsNone(c.card())
+        c.handle("날씨 좋네")
+        self.assertIsNone(c.closed)  # 다음 마디에서 지움
+
+    def test_지난_카드나_그_단계에_없는_버튼은_아무것도_하지_않음(self):
+        api = FakeApi()
+        c = carded(FakeExtractor([DENTIST]), api)
+        c.handle("…")
+        self.assertIsNone(c.answer("tc_9", "yes"))
+        self.assertIsNone(c.answer("tc_1", "morning"))  # 확인 카드에 시각 버튼
+        self.assertEqual(api.bodies, [])
+        self.assertEqual(c.card()["card_id"], "tc_1")
+        c.handle("아니요")  # 말로 대답하면 카드가 끝남
+        self.assertIsNone(c.answer("tc_1", "yes"))
+        self.assertEqual(api.bodies, [])
+
+    def test_시각을_묻는_카드_버튼(self):
+        c = carded(FakeExtractor([BANK]))
+        self.assertEqual(c.handle("모레 은행 가야 해"), "은행 가기는 몇 시로 알려 드릴까요?")
+        card = c.card()
+        self.assertEqual((card["card_id"], card["stage"], card["time_phrase"], card["date_phrase"]),
+                         ("tc_1", "ask_time", None, "모레"))
+        self.assertEqual(c.answer("tc_1", "morning"), "모레 아침 은행 가기, 등록해 드릴까요?")
+        card = c.card()
+        self.assertEqual((card["card_id"], card["stage"], card["time_phrase"]), ("tc_2", "confirm", "아침"))
+        self.assertIsNone(c.closed)  # 같은 할 일이 다음 단계로 (끝난 것이 아님)
+
+    def test_시각을_모르면_몰라요_버튼(self):
+        c = carded(FakeExtractor([BANK]))
+        c.handle("…")
+        self.assertEqual(c.answer("tc_1", "unknown"), "모레 은행 가기, 등록해 드릴까요?")
+        self.assertEqual((c.card()["stage"], c.card()["time_phrase"]), ("confirm", None))
+
+    def test_여럿이면_하나씩_하나_더_있어요(self):
+        c = carded(FakeExtractor([DENTIST, PILL]))
+        c.handle("…")
+        self.assertEqual((c.card()["card_id"], c.card()["more"]), ("tc_1", True))
+        c.answer("tc_1", "no")
+        self.assertEqual(c.closed, {"card_id": "tc_1", "result": "declined"})
+        card = c.card()
+        self.assertEqual((card["card_id"], card["title"], card["repeat_phrase"], card["date"], card["more"]),
+                         ("tc_2", "혈압약", "매일", None, False))
+
+    def test_시각을_바로잡으면_새_카드(self):
+        c = carded(FakeExtractor([DENTIST]))
+        c.handle("…")
+        c.handle("아니, 아침 여섯 시")
+        self.assertEqual((c.card()["card_id"], c.card()["time_phrase"]), ("tc_2", "오전 6시"))
+        self.assertIsNone(c.closed)
+
+    def test_결과_이미_있음_실패_두_번_못_알아들음(self):
+        dup = RegisterResult(DUPLICATE, error_code="DUPLICATE_TODO", existing_todo_id="t_7")
+        c = carded(FakeExtractor([DENTIST]), FakeApi(dup))
+        c.handle("…")
+        c.answer("tc_1", "yes")
+        self.assertEqual(c.closed, {"card_id": "tc_1", "result": "already", "existing_todo_id": "t_7"})
+
+        c = carded(FakeExtractor([DENTIST]), FakeApi(RegisterResult(UNAVAILABLE)))
+        c.handle("…")
+        c.answer("tc_1", "yes")
+        self.assertEqual(c.closed, {"card_id": "tc_1", "result": "failed"})
+
+        c = carded(FakeExtractor([DENTIST]))
+        c.handle("…")
+        c.handle("음")
+        self.assertIsNone(c.closed)  # 한 번은 다시 여쭘 (같은 카드)
+        self.assertEqual(c.card()["card_id"], "tc_1")
+        c.handle("글쎄")
+        self.assertEqual(c.closed, {"card_id": "tc_1", "result": "not_registered"})
+        self.assertIsNone(c.card())

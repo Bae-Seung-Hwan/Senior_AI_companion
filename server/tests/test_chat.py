@@ -620,7 +620,7 @@ class ApiServerTest(unittest.TestCase):
         status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네", "message_id": "m_a1"})
         self.assertEqual(status, 200)
         self.assertEqual(body, {"reply": "그러셨군요.", "handled_by": CHAT, "conversation_id": "c_1",
-                                "action": None, "warning": None})
+                                "action": None, "warning": None, "todo_card": None, "todo_result": None})
         self.post({"user_id": "u_123", "text": "산책 갈까", "message_id": "m_a2"})
         self.assertEqual(self.made.count("u_123"), 1)  # 같은 분은 같은 세션
 
@@ -795,3 +795,68 @@ class ApiServerFlushTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def todo_session(*drafts, api=None):
+    """실제 할 일 흐름(TodoConversation)에 가짜 추출기·B를 붙인 세션."""
+    from tests.test_flow import FakeApi, FakeExtractor, carded
+    from tests.test_usage import FakeSafety
+
+    api = api or FakeApi()
+    r = TurnRouter(usage=gate(FakeUsageApi()), make_safety=lambda cid: FakeSafety(),
+                   make_todos=lambda cid: carded(FakeExtractor(list(drafts)), api), run_later=lambda job: job())
+    log = ConversationLog("u_123")
+    s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=log, users=FakeUsers(), clock=Clock(NOW))
+    return s, api, log
+
+
+class TodoCardSessionTest(unittest.TestCase):
+    def test_버튼은_말로_한_것처럼_기록되고_같은_message_id는_한_번만(self):
+        from tests.test_flow import DENTIST
+
+        s, api, log = todo_session(DENTIST)
+        first = s.handle("내일 치과 가", "m_1")
+        self.assertEqual((first.handled_by, first.todo_card["card_id"]), ("todos", "tc_1"))
+        # 말벗이 답해도 카드는 그대로 실려 옴 (앱이 카드를 계속 보이게)
+        self.assertIsNone(s.answer_todo("tc_9", "yes", "m_2"))
+        reply = s.answer_todo("tc_1", "yes", "m_3")
+        self.assertEqual((reply.todo_result["result"], reply.todo_card), ("registered", None))
+        self.assertEqual(s.answer_todo("tc_1", "yes", "m_3"), reply)  # 다시 보내도 한 번만
+        self.assertEqual(len(api.bodies), 1)
+        self.assertEqual(log.turns(first.conversation_id)[-2:], [(SENIOR, "(화면 버튼) 네"), (AI, reply.text)])
+
+
+class ApiServerTodoCardTest(unittest.TestCase):
+    def setUp(self):
+        from tests.test_flow import DENTIST
+
+        self.client = TestClient(create_app(Sessions(lambda uid: todo_session(DENTIST)[0]), flush_every=None))
+
+    def post(self, path, body):
+        r = self.client.post(path, json=body)
+        return r.status_code, r.json()
+
+    def test_카드를_받고_버튼으로_대답(self):
+        status, body = self.post("/conversation/turns", {"user_id": "u_123", "text": "내일 치과 가", "message_id": "m_1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["todo_card"], {
+            "card_id": "tc_1", "stage": "confirm", "title": "치과 예약", "date": "2026-11-25", "date_phrase": "내일",
+            "time_phrase": "오후 3시 반", "repeat_phrase": None, "more": False,
+        })
+        self.assertIsNone(body["todo_result"])
+        status, body = self.post("/conversation/todo-answer",
+                                 {"user_id": "u_123", "card_id": "tc_1", "answer": "yes", "message_id": "m_2"})
+        self.assertEqual((status, body["handled_by"], body["todo_card"]), (200, "todos", None))
+        self.assertEqual(body["todo_result"], {"card_id": "tc_1", "result": "registered", "todo_id": "t_001",
+                                               "next_at": "2026-11-25T15:30:00+09:00", "reminder": True,
+                                               "existing_todo_id": None})
+        status, body = self.post("/conversation/todo-answer",
+                                 {"user_id": "u_123", "card_id": "tc_1", "answer": "no", "message_id": "m_3"})
+        self.assertEqual((status, body["error"]["code"]), (409, "CARD_GONE"))
+
+    def test_잘못된_대답(self):
+        for body in ({"user_id": "u_123", "card_id": "tc_1", "answer": "maybe", "message_id": "m_1"},
+                     {"user_id": "u_123", "card_id": "tc 1", "answer": "yes", "message_id": "m_1"},
+                     {"user_id": "u_123", "card_id": "tc_1", "answer": "yes"}):
+            status, resp = self.post("/conversation/todo-answer", body)
+            self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)

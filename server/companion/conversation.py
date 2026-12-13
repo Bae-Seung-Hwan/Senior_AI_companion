@@ -43,6 +43,8 @@ class Turn:
     conversation_id: str
     action: str | None = None  # 앱이 걸 전화 (call_119 / call_guardian / call_109)
     warning: dict | None = None  # 대답을 기다리는 사기·응급 경고 (SafetyConversation.warning, 경고 화면 #27)
+    todo_card: dict | None = None    # 대답을 기다리는 할 일 확인 카드 (TodoConversation.card, 앱 T5)
+    todo_result: dict | None = None  # 이번 마디에서 끝난 카드와 결과 (TodoConversation.closed)
 
 
 def _try_flush(flush, what: str) -> int:
@@ -95,28 +97,47 @@ class TurnRouter:
         said = self.safety.handle(text, message_id)
         action, self.safety.action = self.safety.action, None
         warning = self.safety.warning()
+        # 할 일 카드는 다른 흐름이 답해도 그대로 기다림 → 답마다 지금 카드를 실어 보냄 (앱이 카드를 계속 보이게)
+        card = self.todos.card() if self.todos is not None else None
         if said is not None:
             # 사기·응급 경고와 그 대답은 횟수에 세지 않는다 (명세 6 "세지 않는 것")
             self._overheard(text)
-            return Turn(said, SAFETY, conv.conversation_id, action, warning)
+            return Turn(said, SAFETY, conv.conversation_id, action, warning, card)
 
         admission = self.usage.admit(conv)
         if admission in (NO_ACCOUNT, CLOSED):
             self._overheard(text)
         if admission == NO_ACCOUNT:
-            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning)
+            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning, card)
         if admission == CLOSED:
             line = usage_speech.closing_again() if conv.closing_said else usage_speech.closing()
             conv.closing_said = True
-            return Turn(line, USAGE, conv.conversation_id, action, warning)
+            return Turn(line, USAGE, conv.conversation_id, action, warning, card)
 
         if self.interests is not None:
             self.interests.hear(text, message_id)  # 모으기만 함 (네트워크 없음)
         if self.todos is not None:
             said = self.todos.handle(text, message_id)
+            card = self.todos.card()
             if said is not None:
-                return Turn(said, TODOS, conv.conversation_id, action, warning)
-        return Turn(None, None, conv.conversation_id, action, warning)
+                return Turn(said, TODOS, conv.conversation_id, action, warning, card, self.todos.closed)
+        return Turn(None, None, conv.conversation_id, action, warning, card)
+
+    def answer_todo(self, card_id: str, button: str, message_id: str | None = None) -> Turn | None:
+        """할 일 확인 카드(T5)의 버튼. 말로 대답한 것과 같이 할 일 흐름에 넘긴다. 카드가 지났으면 None.
+
+        안전 감지·사용량은 거치지 않는다: 버튼은 새로 한 말이 아니라 카드에 대한 대답이고, 경고를 기다리는 중에
+        "네"가 경고의 대답으로 읽히면 안 되기 때문. 말이 없어 대화가 끝났으면(10분) 카드도 지난 것으로 본다
+        """
+        with self._boundary_lock:
+            todos, safety, conv = self.todos, self.safety, self.conversation
+            if todos is None or conv is None or not self._open or self.usage.is_over(conv, self.usage.clock()):
+                return None
+        said = todos.answer(card_id, button, message_id)
+        if said is None:
+            return None
+        warning = safety.warning() if safety is not None else None
+        return Turn(said, TODOS, conv.conversation_id, None, warning, todos.card(), todos.closed)
 
     def choose(self, choice: str) -> tuple[str, Turn | None]:
         """경고 화면(#27)의 버튼. 지금 기다리는 경고에 어르신의 선택을 보낸다 (명세 4-2).
@@ -126,14 +147,15 @@ class TurnRouter:
         사용량에 세지 않는다 (경고와 그 대답은 명세 6 "세지 않는 것")
         """
         with self._boundary_lock:
-            safety, conv = self.safety, self.conversation
+            safety, todos, conv = self.safety, self.todos, self.conversation
         if safety is None or conv is None:
             return NO_WARNING, None
         result, said = safety.choose(choice)
         if result != CHOSEN:
             return result, None
         action, safety.action = safety.action, None
-        return result, Turn(said, SAFETY, conv.conversation_id, action, safety.warning())
+        card = todos.card() if todos is not None else None
+        return result, Turn(said, SAFETY, conv.conversation_id, action, safety.warning(), card)
 
     def _overheard(self, text: str) -> None:
         """할 일 흐름이 받지 않은 말도 '바로 앞 말'로 알려 준다 (할 일 문지기, #94)."""

@@ -21,6 +21,20 @@ API 문서는 --docs(또는 COMPANION_DOCS=1)로 켠 뒤 /docs 에서 본다.
 - warning: 대답을 기다리는 사기·응급 경고 {"type": "fraud" | "emergency", "choices": [명세 4 user_response, ...]},
   없으면 null. 앱은 이것이 있는 동안 경고 화면(#27)을 띄우고 choices를 버튼으로 보여 준다
 
+- todo_card: 대답을 기다리는 할 일 확인 카드 (앱 T5, docs/screens/senior-todos.md). 없으면 null
+  {"card_id": "tc_…", "stage": "confirm" | "ask_time", "title": "치과 예약", "date": "2026-11-29" | null,
+   "date_phrase": "내일" | null, "time_phrase": "오후 3시 반" | "아침" | null, "repeat_phrase": "매일" | null,
+   "more": false}  (more: 이 카드 뒤에 물어볼 할 일이 더 있음)
+- todo_result: 이번에 끝난 카드 {"card_id", "result": "registered" | "already" | "declined" | "not_registered" | "failed",
+  registered면 "todo_id", "next_at", "reminder", already면 "existing_todo_id"}. 없으면 null
+
+    POST /conversation/todo-answer
+    {"user_id": "u_123", "card_id": "tc_…", "answer": "yes", "message_id": "m_3"}
+    → 200 (turns와 같은 모양) / 409 CARD_GONE (지금 카드가 아님: 이미 말로 대답했거나 대화가 끝남. 한 일 없음)
+
+- 할 일 카드 버튼. answer: confirm이면 yes / no, ask_time이면 morning / noon / evening / bedtime / unknown.
+  말로 "네"·"아침"이라고 한 것과 같이 처리한다. message_id 규칙은 turns와 같다
+
     POST /conversation/safety-choice
     {"user_id": "u_123", "choice": "call_119_requested", "message_id": "m_2"}
     → 200 (turns와 같은 모양) / 409 NO_WARNING (기다리는 경고가 없음: 이미 말로 골랐거나 대화가 끝남)
@@ -66,6 +80,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .safety.flow import BUTTON_CHOICES, NOT_OFFERED
 from .service import BUrls, CompanionSession
+from .todos.flow import BUTTON_SAID as TODO_BUTTONS
 
 log = logging.getLogger(__name__)
 
@@ -84,8 +99,10 @@ _FIELD_ERRORS = {
     "text": "text가 없거나 너무 깁니다",
     "message_id": "message_id가 없거나 형식이 다릅니다",
     "choice": "choice가 없거나 고를 수 없는 값입니다",
+    "card_id": "card_id가 없거나 형식이 다릅니다",
+    "answer": "answer가 없거나 고를 수 없는 값입니다",
 }
-_TURN_PATHS = ("/conversation/turns", "/conversation/safety-choice")
+_TURN_PATHS = ("/conversation/turns", "/conversation/safety-choice", "/conversation/todo-answer")
 
 
 class Sessions:
@@ -170,12 +187,64 @@ class SafetyWarning(BaseModel):
     choices: list[str]  # 경고 화면 버튼 (명세 4 user_response, 안전한 쪽이 앞)
 
 
+class TodoCard(BaseModel):
+    card_id: str
+    stage: str                 # confirm / ask_time
+    title: str
+    date: str | None           # 실제 날짜 (반복이면 null)
+    date_phrase: str | None    # 소리로 읽은 날짜 ("내일", "12월 3일 목요일")
+    time_phrase: str | None    # "오후 3시 반" / "아침"
+    repeat_phrase: str | None  # "매일" / "매주 월·목요일"
+    more: bool                 # 뒤에 물어볼 할 일이 더 있음
+
+
+class TodoResult(BaseModel):
+    card_id: str
+    result: str  # registered / already / declined / not_registered / failed
+    todo_id: str | None = None
+    next_at: str | None = None
+    reminder: bool | None = None
+    existing_todo_id: str | None = None
+
+
 class TurnResponse(BaseModel):
     reply: str
     handled_by: str
     conversation_id: str
     action: str | None
     warning: SafetyWarning | None
+    todo_card: TodoCard | None = None
+    todo_result: TodoResult | None = None
+
+
+class TodoAnswerRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    user_id: str
+    card_id: str
+    answer: str
+    message_id: str
+
+    @field_validator("user_id")
+    @classmethod
+    def _user_id(cls, v: str) -> str:
+        if not _USER_ID.fullmatch(v):
+            raise ValueError("format")
+        return v
+
+    @field_validator("card_id", "message_id")
+    @classmethod
+    def _ids(cls, v: str) -> str:
+        if not _MESSAGE_ID.fullmatch(v):
+            raise ValueError("format")
+        return v
+
+    @field_validator("answer")
+    @classmethod
+    def _answer(cls, v: str) -> str:
+        if v not in TODO_BUTTONS:
+            raise ValueError("answer")
+        return v
 
 
 class ChoiceRequest(BaseModel):
@@ -245,7 +314,8 @@ def _validation_error(errors) -> JSONResponse:
 
 def _response(reply) -> TurnResponse:
     return TurnResponse(reply=reply.text, handled_by=reply.handled_by, conversation_id=reply.conversation_id,
-                        action=reply.action, warning=reply.warning)
+                        action=reply.action, warning=reply.warning, todo_card=reply.todo_card,
+                        todo_result=reply.todo_result)
 
 
 def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, docs: bool = False,
@@ -354,6 +424,25 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
         if isinstance(parsed, JSONResponse):
             return parsed
         return await run_in_threadpool(_choose, parsed)
+
+    def _answer_todo(req: TodoAnswerRequest) -> JSONResponse:
+        try:
+            reply = sessions.get(req.user_id).answer_todo(req.card_id, req.answer, req.message_id)
+        except Exception as e:  # noqa: BLE001 - 맨 바깥 처리
+            _log_failure("할 일 카드 처리 실패", e)
+            return _error(500, "INTERNAL", "대답을 처리하지 못했습니다")
+        if reply is None:
+            # 이미 말로 대답했거나 다음 카드로 넘어감, 또는 대화가 끝남. 아무것도 하지 않았다
+            return _error(409, "CARD_GONE", "대답을 기다리는 카드가 아닙니다")
+        return JSONResponse(_response(reply).model_dump())
+
+    @app.post("/conversation/todo-answer", response_model=TurnResponse, openapi_extra={"requestBody": {
+        "required": True, "content": {"application/json": {"schema": TodoAnswerRequest.model_json_schema()}}}})
+    async def todo_answer(request: Request):
+        parsed = _turn_request(await request.body(), TodoAnswerRequest)
+        if isinstance(parsed, JSONResponse):
+            return parsed
+        return await run_in_threadpool(_answer_todo, parsed)
 
     @app.get("/recommendations")
     def recommendations(user_id: str | None = Query(default=None)):
