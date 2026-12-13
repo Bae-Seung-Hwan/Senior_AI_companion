@@ -309,7 +309,7 @@ export async function markReportOpened(guardianId: string, reportId: string): Pr
 }
 
 // ─── R1·R2: 어르신 본인의 하루 요약 (#30, 구성안 `docs/screens/senior-reports.md`) ─────────────
-// B 앱 API(가칭)는 아직 없어서 report mock(`tools/mocks/report_mock.py`)의 같은 경로에 붙습니다.
+// B 앱 API(#121)가 병합되기 전까지 report mock(`tools/mocks/report_mock.py`)의 같은 경로에 붙습니다 (`Api.seniorReport`).
 
 export type ReportSectionKey = 'schedule' | 'health' | 'mood';
 
@@ -347,7 +347,7 @@ function toShared(raw: Record<string, unknown> | null | undefined): SeniorReport
 /** R2: 내 요약, 최근 날짜부터 (보호자에게 아직 안 간 것도). B `GET /senior/reports?user_id=` */
 export async function fetchSeniorReports(userId: string): Promise<SeniorReportSummary[]> {
   const data = await getJson<{ reports: { report_id: string; date: string; brief: string }[] }>(
-    `${Api.report}/senior/reports?${seniorQuery(userId)}`,
+    `${Api.seniorReport}/senior/reports?${seniorQuery(userId)}`,
   );
   return data.reports.map((r) => ({ reportId: r.report_id, date: r.date, brief: r.brief }));
 }
@@ -364,7 +364,7 @@ export async function fetchSeniorReport(userId: string, reportId: string): Promi
     guardian_label: string | null;
   };
   try {
-    r = await getJson(`${Api.report}/senior/reports/${encodeURIComponent(reportId)}?${seniorQuery(userId)}`);
+    r = await getJson(`${Api.seniorReport}/senior/reports/${encodeURIComponent(reportId)}?${seniorQuery(userId)}`);
   } catch (e) {
     // 없는 요약(NOT_FOUND)만 null. 경로가 없는 404(ROUTE_NOT_FOUND, 주소·포트 설정 문제)는 오류로 보여 줌
     if (e instanceof ApiError && e.status === 404 && e.code === 'NOT_FOUND') return null;

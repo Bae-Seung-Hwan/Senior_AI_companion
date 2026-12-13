@@ -9,6 +9,11 @@ export const Api = {
   todo: process.env.EXPO_PUBLIC_TODO_URL ?? local(8045),
   report: process.env.EXPO_PUBLIC_REPORT_URL ?? local(8048),
   /**
+   * 어르신 하루 요약 R1·R2 (#30). B의 어르신 요약 API(#121)가 병합되기 전까지는 report mock에만 있어서
+   * `EXPO_PUBLIC_REPORT_URL`을 B로 바꿔도 따라가지 않습니다. B에 생기면 EXPO_PUBLIC_SENIOR_REPORT_URL을 B로
+   */
+  seniorReport: process.env.EXPO_PUBLIC_SENIOR_REPORT_URL ?? local(8048),
+  /**
    * 보호자 알림 (G1·G4·G5). 실제 B 서버(`server-b`, 기본 8100)와 alert mock(8049) 모두 같은 보호자 경로
    * `/guardian/...`를 줌. B에 붙일 때는 EXPO_PUBLIC_ALERT_URL=http://127.0.0.1:8100
    */

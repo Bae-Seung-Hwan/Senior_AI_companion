@@ -28,7 +28,7 @@ export default function SeniorLatestReport() {
     }
     return { empty: list.length === 0, report: null };
   }, [userId]);
-  const [state, reload] = useLoad(load);
+  const [state, reload, stale] = useLoad(load);
   const report = state.status === 'ok' ? state.data.report : null;
 
   return (
@@ -45,7 +45,7 @@ export default function SeniorLatestReport() {
         )}
         {report && (
           <>
-            <SeniorReportView report={report} />
+            <SeniorReportView report={report} onRetry={stale ? reload : undefined} />
             <LinkButton label="지난 요약 보기" hint="지난 날의 하루 요약을 봅니다" onPress={() => router.push('/senior/reports/past')} />
           </>
         )}

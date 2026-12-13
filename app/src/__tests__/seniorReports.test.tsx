@@ -5,6 +5,7 @@ import { Api } from '@/api/config';
 import SeniorReportScreen from '@/app/senior/reports/[id]';
 import SeniorLatestReport from '@/app/senior/reports/index';
 import SeniorPastReports from '@/app/senior/reports/past';
+import { SeniorReportView } from '@/components/SeniorReportView';
 import {
   listSpeech,
   NO_REPORTS,
@@ -13,6 +14,7 @@ import {
   reportDayTitle,
   reportSpeech,
   seniorSections,
+  SHARE_UNKNOWN,
   shareSpeech,
 } from '@/lib/seniorReport';
 import { SPEECH_RATE } from '@/lib/talk';
@@ -143,9 +145,9 @@ describe('규칙', () => {
 
   it('칸은 한 일 → 몸 → 기분, 공유 범위로 거르지 않고 칸마다 공유 표시', () => {
     expect(seniorSections(dec8)).toEqual([
-      { key: 'schedule', title: '한 일', lines: [SCHEDULE, '끝낸 할 일 2개'], share: '따님에게도 보였어요', shareState: 'delivered' },
-      { key: 'health', title: '몸', lines: [HEALTH], share: '나만 봐요', shareState: 'private' },
-      { key: 'mood', title: '기분', lines: [MOOD], share: '따님에게도 보였어요', shareState: 'delivered' },
+      { key: 'schedule', title: '한 일', lines: [SCHEDULE, '끝낸 할 일 2개'], share: '따님에게도 보였어요', shareState: 'delivered', levelOnly: false },
+      { key: 'health', title: '몸', lines: [HEALTH], share: '나만 봐요', shareState: 'private', levelOnly: false },
+      { key: 'mood', title: '기분', lines: [MOOD], share: '따님에게도 보였어요', shareState: 'delivered', levelOnly: false },
     ]);
   });
 
@@ -153,6 +155,29 @@ describe('규칙', () => {
     const r = { ...dec8, sections: { mood: MOOD }, completedTodos: 0 };
     expect(seniorSections(r).map((s) => s.key)).toEqual(['mood']);
     expect(seniorSections({ ...r, sections: {}, completedTodos: 3 })[0].lines).toEqual(['끝낸 할 일 3개']);
+  });
+
+  it('기분 문장이 없어도 기분을 공유했으면 정도만 갔다고 알림 (값은 안 보임)', () => {
+    const noMoodText = { ...dec8, sections: { schedule: SCHEDULE } };
+    const mood = seniorSections(noMoodText).find((s) => s.key === 'mood');
+    expect(mood).toEqual({
+      key: 'mood', title: '기분', lines: [], share: '기분 정도만 따님에게도 보였어요', shareState: 'delivered', levelOnly: true,
+    });
+    const pending = seniorSections({ ...noMoodText, shared: { ...dec8.shared, mood: 'pending' } });
+    expect(pending.find((s) => s.key === 'mood')?.share).toBe('기분 정도만 따님에게 갈 거예요');
+    // 공유 안 했거나 보호자가 없으면 기분 칸 없음
+    expect(seniorSections({ ...noMoodText, shared: { ...dec8.shared, mood: 'private' } }).map((s) => s.key)).toEqual(['schedule']);
+    expect(seniorSections({ ...noMoodText, shared: null }).map((s) => s.key)).toEqual(['schedule']);
+    // 읽어 주기: 빈 "기분." 없이 공유 묶음에서 "기분 정도"
+    expect(reportSpeech(noMoodText, TODAY)).toBe(
+      `12월 8일 화요일 하루. ${dec8.brief} 한 일. ${SCHEDULE} 끝낸 할 일 2개. 한 일과 기분 정도는 따님에게도 보였어요.`,
+    );
+  });
+
+  it('공유 상태를 확인하지 못하면 읽어 주기에서 공유 표시 대신 확인하지 못했다고', () => {
+    expect(reportSpeech(dec8, TODAY, true)).toBe(
+      `12월 8일 화요일 하루. ${dec8.brief} 한 일. ${SCHEDULE} 끝낸 할 일 2개. 몸. ${HEALTH} 기분. ${MOOD} ${SHARE_UNKNOWN}`,
+    );
   });
 
   it('보호자가 아직 안 받았으면 "갈 거예요", 보호자가 없으면 표시 없음, 상태를 모르면 나만 봐요', () => {
@@ -228,6 +253,17 @@ describe('R1 가장 최근 하루', () => {
     await render(<SeniorLatestReport />);
     expect(await screen.findByText(HEALTH)).toBeTruthy();
     expect(screen.queryByText(/보였어요|나만 봐요|갈 거예요/)).toBeNull();
+  });
+
+  it('다시 불러오기가 실패했으면 본문은 두고 예전 공유 표시 대신 확인하지 못했다고 + 다시 불러오기', async () => {
+    const retry = jest.fn();
+    await render(<SeniorReportView report={dec8} onRetry={retry} />);
+    for (const t of [dec8.brief, SCHEDULE, HEALTH, MOOD, SHARE_UNKNOWN]) expect(screen.getByText(t)).toBeTruthy();
+    expect(screen.queryByText(/보였어요|나만 봐요|갈 거예요/)).toBeNull();
+    await fireEvent.press(screen.getByLabelText('다시 불러오기'));
+    expect(retry).toHaveBeenCalled();
+    await fireEvent.press(screen.getByLabelText('🔊 읽어 주기'));
+    expect(mockSpeak).toHaveBeenCalledWith(reportSpeech(dec8, TODAY, true), SPEECH_RATE);
   });
 
   it('불러오기 실패 → 다시 불러오기', async () => {

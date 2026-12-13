@@ -19,7 +19,7 @@ export default function SeniorReportScreen() {
   const id = Array.isArray(raw) ? raw[0] : raw;
   // id가 비면 목록 경로(`/senior/reports/`)를 부르게 되므로 묻지 않고 없는 요약으로 봄
   const load = useCallback(async () => (id ? fetchSeniorReport(Api.demoSeniorId, id) : null), [id]);
-  const [state, reload] = useLoad(load);
+  const [state, reload, stale] = useLoad(load);
   const report = state.status === 'ok' ? state.data : null;
 
   return (
@@ -34,7 +34,7 @@ export default function SeniorReportScreen() {
             <LinkButton label="지난 요약" hint="지난 요약 목록으로 돌아갑니다" onPress={() => router.back()} />
           </>
         )}
-        {report && <SeniorReportView report={report} />}
+        {report && <SeniorReportView report={report} onRetry={stale ? reload : undefined} />}
       </Screen>
     </>
   );

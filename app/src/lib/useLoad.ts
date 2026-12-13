@@ -25,8 +25,13 @@ export function nextLoadState<T>(prev: LoadState<T>, result: { ok: true; data: T
  * (G5 "열어 본 기록")을 `load` 안에서 하면 버려질 예전 요청에서도 돌아서 여기로 둡니다 (#86 A 재리뷰).
  * 바뀔 때마다 다시 불러오므로 `useCallback`으로 감싸서 넘깁니다.
  */
-export function useLoad<T>(load: () => Promise<T>, onLoaded?: (data: T) => void): [LoadState<T>, () => () => void] {
+export function useLoad<T>(
+  load: () => Promise<T>,
+  onLoaded?: (data: T) => void,
+): [LoadState<T>, () => () => void, boolean] {
   const [state, setState] = useState<LoadState<T>>({ status: 'loading' });
+  // 보이던 목록을 둔 채 다시 불러오기가 실패했는지. 지금 상태를 말하는 화면(R1 공유 표시)이 옛 값을 지금처럼 말하지 않게
+  const [stale, setStale] = useState(false);
   const latest = useRef(0);
   const run = useCallback(() => {
     const id = ++latest.current;
@@ -35,9 +40,14 @@ export function useLoad<T>(load: () => Promise<T>, onLoaded?: (data: T) => void)
       (data) => {
         if (id !== latest.current) return;
         setState((s) => nextLoadState(s, { ok: true, data }));
+        setStale(false);
         onLoaded?.(data);
       },
-      () => id === latest.current && setState((s) => nextLoadState(s, { ok: false })),
+      () => {
+        if (id !== latest.current) return;
+        setState((s) => nextLoadState(s, { ok: false }));
+        setStale(true);
+      },
     );
     return () => {
       // 화면을 떠나면 아직 오지 않은 결과는 버림
@@ -45,5 +55,5 @@ export function useLoad<T>(load: () => Promise<T>, onLoaded?: (data: T) => void)
     };
   }, [load, onLoaded]);
   useFocusEffect(run);
-  return [state, run];
+  return [state, run, stale];
 }
