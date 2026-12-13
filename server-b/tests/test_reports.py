@@ -11,8 +11,8 @@ from psycopg.rows import dict_row
 from conftest import SERVER_KEY
 
 AUTH = {"Authorization": f"Bearer {SERVER_KEY}"}
-QUEUED = {"guardian_id": "u_789", "channel": "push", "kind": "report", "priority": "normal", "status": "queued",
-          "scheduled_at": None}
+SCHEDULED = {"guardian_id": "u_789", "channel": "push", "kind": "report", "priority": "normal", "status": "scheduled",
+             "scheduled_at": "2026-12-06T21:00:00+09:00"}
 
 
 def error(res):
@@ -41,12 +41,12 @@ def stored(db):
     return db.cursor(row_factory=dict_row).execute("SELECT * FROM daily_reports ORDER BY id").fetchall()
 
 
-def test_받으면_202_보호자마다_queued(client, db):
+def test_받으면_202_보호자마다_예약(client, db):
     res = send(client)
     assert res.status_code == 202
     rid = res.json()["report_id"]
     assert rid.startswith("r_")
-    assert res.json() == {"report_id": rid, "shared_sections": [], "deliveries": [QUEUED]}
+    assert res.json() == {"report_id": rid, "shared_sections": [], "deliveries": [SCHEDULED]}
     [r] = stored(db)
     assert (r["brief"], r["section_health"], r["mood_level"]) == ("AI와 여섯 번 이야기를 나누셨어요.",
                                                                   "무릎이 조금 쑤신다고 하셨어요.", "good")
@@ -90,7 +90,7 @@ def test_같은_날짜는_덮어쓰고_발송_줄은_하나(client, db):
     second = send(client, brief="AI와 일곱 번 이야기를 나누셨어요.", mood_level="low")
     assert second.status_code == 202
     assert second.json()["report_id"] == first["report_id"]
-    assert second.json()["deliveries"] == [QUEUED]
+    assert second.json()["deliveries"] == [SCHEDULED]
     [r] = stored(db)
     assert (r["brief"], r["mood_level"]) == ("AI와 일곱 번 이야기를 나누셨어요.", "low")
 

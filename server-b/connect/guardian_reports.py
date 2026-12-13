@@ -2,9 +2,8 @@
 
 - 보이는 요약: 연결된(active) 어르신의 요약 중 **그 보호자가 받은 것**. 그 보호자의 `report` 발송 줄이 `sent`이거나
   이미 열어 본(`opened_at`) 것. 아직 안 보낸 요약(방해 금지 `queued`, 무료 주 1회 `scheduled`)은 안 보임 (#83 A 리뷰,
-  앱 `fetchGuardianReports`와 같은 규칙). 지금은 보내기(#52)가 없어서 실제로는 아무것도 안 보임
-- 공유 범위: 어르신의 **지금** share_* 동의. 공유하지 않은 항목은 칸 자체가 없음 (#51). guardian.md는 "보낸 때 범위 ∩
-  지금 범위"인데, 보낸 때 범위는 보내기(#52)가 저장할 곳과 함께 만듦. 그 전에는 보낸 요약이 없어서 결과가 같음
+  앱 `fetchGuardianReports`와 같은 규칙).
+- 공유 범위: 이 보호자에게 보낸 때 범위와 어르신의 지금 동의가 겹치는 항목.
 - 상세(GET)는 아무것도 바꾸지 않고, 열어 본 기록은 `POST …/opened`로 따로 (G5 `alerts.guardian_opened`와 같은 이유:
   미리 불러오기·새로고침이 열어 본 것으로 세지지 않게)
 """
@@ -14,9 +13,8 @@ from datetime import datetime
 from .alerts import _iso, _senior_name, _tz_of
 from .errors import ApiError
 from .ids import from_ref, to_ref
+from .reports import SECTIONS, shared
 from .users import User
-
-SECTIONS = ("schedule", "health", "mood")
 
 # 그 보호자가 받은 요약 (연결이 끊기면 안 보임)
 _VISIBLE = """
@@ -24,7 +22,7 @@ _VISIBLE = """
   JOIN guardian_links l ON l.senior_id = r.user_id AND l.guardian_id = %(g)s AND l.status = 'active'
  WHERE EXISTS (SELECT 1 FROM notification_deliveries d
                 WHERE d.subject_type = 'daily_report' AND d.subject_id = r.id AND d.recipient_id = %(g)s
-                  AND (d.status = 'sent' OR d.opened_at IS NOT NULL))
+                  AND d.kind = 'report' AND (d.status = 'sent' OR d.opened_at IS NOT NULL))
 """
 
 
@@ -63,23 +61,26 @@ def _visible_report(conn, guardian: User, report_ref: str) -> dict:
     return row
 
 
-def _shared(conn, senior_id: int) -> set[str]:
-    """지금 공유에 동의한 항목 (최신 share_* 동의가 grant). 한 번도 정하지 않았으면 공유하지 않음."""
+def shared_with_guardian(conn, report_id: int, senior_id: int, guardian_id: int) -> set[str]:
+    """보낸 범위와 지금 범위의 교집합. 스냅샷 없는 옛 발송은 기본 요약만 표시."""
     rows = conn.execute(
-        "SELECT consent_type FROM current_consents WHERE user_id = %s AND consent_type = ANY(%s) AND granted",
-        (senior_id, [f"share_{s}" for s in SECTIONS]),
+        """SELECT report_shared_sections FROM notification_deliveries
+            WHERE subject_type = 'daily_report' AND kind = 'report' AND status = 'sent'
+              AND subject_id = %s AND recipient_id = %s AND report_shared_sections IS NOT NULL""",
+        (report_id, guardian_id),
     ).fetchall()
-    return {r["consent_type"].removeprefix("share_") for r in rows}
+    sent = {section for row in rows for section in row["report_shared_sections"]}
+    return sent & shared(conn, senior_id)
 
 
 def guardian_detail(conn, guardian: User, report_ref: str) -> dict:
     """G3. 공유한 항목만 (mock report_mock.guardian_view와 같은 규칙). 아무것도 바꾸지 않음."""
     r = _visible_report(conn, guardian, report_ref)
-    shared = _shared(conn, r["user_id"])
+    visible_sections = shared_with_guardian(conn, r["id"], r["user_id"], guardian.id)
     stats = {}
     if "conversation_count" in r["stats"]:
         stats["conversation_count"] = r["stats"]["conversation_count"]  # 늘 (안부 확인용)
-    if "schedule" in shared and "completed_todos" in r["stats"]:
+    if "schedule" in visible_sections and "completed_todos" in r["stats"]:
         stats["completed_todos"] = r["stats"]["completed_todos"]  # 할 일 수도 일정 정보
     return {
         "report_id": to_ref("r", r["id"]),
@@ -87,9 +88,10 @@ def guardian_detail(conn, guardian: User, report_ref: str) -> dict:
         "senior_name": _senior_name(conn, r["user_id"]),
         "date": r["date"].isoformat(),
         "brief": r["brief"],  # 공유 범위와 상관없이 늘
-        "sections": {n: r[f"section_{n}"] for n in SECTIONS if n in shared and (r[f"section_{n}"] or "").strip()},
+        "sections": {n: r[f"section_{n}"] for n in SECTIONS
+                     if n in visible_sections and (r[f"section_{n}"] or "").strip()},
         "stats": stats,
-        "mood_level": r["mood_level"] if "mood" in shared else None,
+        "mood_level": r["mood_level"] if "mood" in visible_sections else None,
         "opened_at": _iso(_opened_at(conn, r["id"], guardian.id), _tz_of(conn, r["user_id"])),
     }
 

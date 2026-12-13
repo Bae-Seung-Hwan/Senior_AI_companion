@@ -1,0 +1,164 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from threading import Event
+
+from test_guardian_reports import detail, listing, report
+from test_reports import body, consent, error, send
+
+from conftest import KST
+from connect.notifier import LogSender, Notifier, SendResult
+
+
+class Sender:
+    needs_tokens = False
+
+    def __init__(self, result=None):
+        self.pushes = []
+        self.result = result or SendResult(True, provider_message_id="push-42")
+
+    def send(self, push):
+        self.pushes.append(push)
+        return self.result
+
+
+def tick(db_url, sender, day, hour, minute=0):
+    return Notifier(db_url, sender).run_once(datetime(2026, 12, day, hour, minute, tzinfo=KST))
+
+
+def set_time(client, value, user="u_789"):
+    return client.put("/guardian/preferences", json={"user_id": user, "report_receive_time": value})
+
+
+def paid(db, plan="basic"):
+    db.execute("INSERT INTO subscriptions (user_id, payer_id, plan, status) VALUES (123, 789, %s, 'active')", (plan,))
+
+
+def second_guardian(db):
+    guardian = db.execute("INSERT INTO users (role, name) VALUES ('guardian', '보호자2') RETURNING id").fetchone()[0]
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id) VALUES (123, %s)", (guardian,))
+    return f"u_{guardian}"
+
+
+def test_보호자별_일간_예약과_수신시각_변경(db, db_url, client):
+    paid(db, "premium")
+    other = second_guardian(db)
+    assert set_time(client, "21:30").json() == {"report_receive_time": "21:30"}
+    assert set_time(client, "19:00", other).status_code == 200
+    result = send(client, date="2026-12-03").json()
+    assert [d["scheduled_at"] for d in result["deliveries"]] == [
+        "2026-12-03T21:30:00+09:00", "2026-12-03T21:00:00+09:00",
+    ]
+    assert set_time(client, "21:45").status_code == 200
+    saved = client.get("/guardian/preferences", params={"user_id": "u_789"})
+    assert saved.json() == {"report_receive_time": "21:45"}
+    sender = Sender()
+    assert "report_sent" not in tick(db_url, sender, 3, 20, 59)
+    assert tick(db_url, sender, 3, 21)["report_sent"] == 1
+    assert str(sender.pushes[-1].user_id) == other[2:]
+    assert listing(client) == []
+    assert set_time(client, None).json() == {"report_receive_time": None}
+    assert tick(db_url, sender, 3, 21, 1)["report_sent"] == 1
+    assert sender.pushes[-1].body == body()["brief"]
+    assert sender.pushes[-1].data["report_id"] == result["report_id"]
+    assert detail(client, result["report_id"]).status_code == 200
+
+
+def test_무료_일요일에_한번만_묶어서_보내고_요금제_안내(db, db_url, client, clock):
+    first = send(client, date="2026-12-03").json()["report_id"]
+    second = send(client, date="2026-12-04").json()["report_id"]
+    sender = Sender()
+    assert "report_sent" not in tick(db_url, sender, 6, 20, 59)
+    assert listing(client) == []
+    assert tick(db_url, sender, 6, 21)["report_sent"] == 2
+    [push] = sender.pushes
+    assert push.data["week_ending"] == "2026-12-06"
+    assert "요약 2개" in push.body and "기본 요금제" in push.body
+    assert {r["report_id"] for r in listing(client)} == {first, second}
+    assert "report_sent" not in tick(db_url, sender, 6, 21, 1)
+    clock.set(2026, 12, 6, 21, 1)
+    late = send(client, date="2026-12-06").json()
+    assert late["deliveries"][0]["scheduled_at"] == "2026-12-13T21:00:00+09:00"
+
+
+def test_보호자별_발송_동의_스냅샷과_철회(db, db_url, client):
+    paid(db)
+    other = second_guardian(db)
+    set_time(client, "21:50", other)
+    consent(db, "schedule")
+    rid = send(client, date="2026-12-03").json()["report_id"]
+    sender = Sender()
+    assert tick(db_url, sender, 3, 21)["report_sent"] == 1
+    consent(db, "health")
+    assert tick(db_url, sender, 3, 21, 50)["report_sent"] == 1
+    assert set(detail(client, rid).json()["sections"]) == {"schedule"}
+    assert set(detail(client, rid, other).json()["sections"]) == {"schedule", "health"}
+    consent(db, "schedule", "revoke")
+    assert detail(client, rid).json()["sections"] == {}
+    assert set(detail(client, rid, other).json()["sections"]) == {"health"}
+    assert error(send(client, date="2026-12-03")) == (409, "ALREADY_SENT")
+    legacy = report(db, "2026-12-01", scope=None)
+    assert detail(client, legacy).json()["sections"] == {}
+
+
+def test_방해금지_시각은_연기하고_끊긴_보호자는_제외(db, db_url, client):
+    paid(db)
+    rid = send(client, date="2026-12-03").json()["report_id"]
+    set_time(client, "22:15")
+    sender = Sender()
+    assert tick(db_url, sender, 3, 22, 15)["report_deferred"] == 1
+    assert detail(client, rid).status_code == 404
+    db.execute("UPDATE guardian_links SET status = 'revoked', revoked_at = now()")
+    assert tick(db_url, sender, 4, 7)["report_dropped"] == 1
+    assert sender.pushes == []
+
+
+def test_로그모드와_발송실패는_요약을_노출하지_않음(db, db_url, client):
+    paid(db)
+    rid = send(client, date="2026-12-03").json()["report_id"]
+    assert "report_sent" not in tick(db_url, LogSender(), 3, 21)
+    assert db.execute("SELECT status FROM notification_deliveries").fetchone() == ("scheduled",)
+    assert tick(db_url, Sender(SendResult(False, "PUSH_REJECTED")), 3, 21)["report_failed"] == 1
+    assert db.execute("SELECT status, error_code, report_shared_sections FROM notification_deliveries").fetchone() == (
+        "failed", "PUSH_REJECTED", None,
+    )
+    assert detail(client, rid).status_code == 404
+
+
+def test_기존_대기_요약도_예약한_뒤_발송함(db, db_url, client):
+    rid = report(db, day="2026-12-03", status="queued")
+    sender = Sender()
+    assert tick(db_url, sender, 4, 20)["report_deferred"] == 1
+    assert sender.pushes == []
+    assert tick(db_url, sender, 6, 21)["report_sent"] == 1
+    assert detail(client, rid).status_code == 200
+
+
+def test_발송이_진행되는_동안_다른_워커가_같은_주간_푸시를_보내지_않음(db, db_url, client):
+    send(client, date="2026-12-03")
+    entered, release = Event(), Event()
+
+    class BlockingSender(Sender):
+        def send(self, push):
+            entered.set()
+            assert release.wait(5)
+            return super().send(push)
+
+    sender = BlockingSender()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(tick, db_url, sender, 6, 21)
+        try:
+            assert entered.wait(5)
+            assert error(send(client, date="2026-12-03")) == (409, "ALREADY_SENT")
+            assert "report_sent" not in tick(db_url, sender, 6, 21)
+            assert listing(client) == []
+        finally:
+            release.set()
+        assert pending.result(5)["report_sent"] == 1
+    assert len(sender.pushes) == 1
+
+
+def test_요약_시각_설정은_보호자만_가능하고_입력_형식을_검사(db, client):
+    assert error(set_time(client, "21:00", "u_123")) == (403, "NOT_GUARDIAN")
+    assert error(set_time(client, "24:00")) == (400, "INVALID_REQUEST")
+    assert error(set_time(client, True)) == (400, "INVALID_REQUEST")
+    assert error(client.put("/guardian/preferences", json={"user_id": "u_789"})) == (400, "INVALID_REQUEST")

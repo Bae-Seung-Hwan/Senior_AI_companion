@@ -22,7 +22,7 @@ export function getJson<T>(url: string, timeoutMs = Api.timeoutMs): Promise<T> {
 
 /** 기록을 남기는 호출 (POST·DELETE 등). 본문은 JSON. 시간 초과·에러 처리는 getJson과 같음 */
 export function sendJson<T>(
-  method: 'POST' | 'PATCH' | 'DELETE',
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   url: string,
   body?: unknown,
   timeoutMs = Api.timeoutMs,

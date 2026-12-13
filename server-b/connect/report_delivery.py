@@ -1,0 +1,230 @@
+"""보호자별 하루 요약 예약, 주간 묶음 발송, 발송 시점의 공유 범위."""
+
+import logging
+import re
+from datetime import UTC, date, datetime, time, timedelta
+
+from . import profile, reports
+from .alerts import _senior_name, quiet_until
+from .errors import invalid
+from .ids import to_ref
+from .push import Push, Sender, SendResult
+from .users import User, load_user
+
+log = logging.getLogger(__name__)
+DEFAULT_TIME = time(21)
+UNCONFIRMED = "SEND_UNCONFIRMED"
+
+
+def lock_guardian(conn, guardian_id: int) -> None:
+    conn.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (guardian_id,))
+
+
+def _time(conn, user_id: int, column: str) -> time | None:
+    # column은 이 모듈의 두 고정 컬럼 중 하나.
+    row = conn.execute(f"SELECT {column} FROM user_preferences WHERE user_id = %s", (user_id,)).fetchone()
+    return row[column] if row else None
+
+
+def preferences(conn, guardian: User) -> dict:
+    receive_time = _time(conn, guardian.id, "guardian_report_receive_time")
+    return {"report_receive_time": receive_time.strftime("%H:%M") if receive_time else None}
+
+
+def save_preferences(conn, guardian: User, body: dict) -> dict:
+    value = body.get("report_receive_time")
+    if "report_receive_time" not in body or (value is not None and (
+        not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)
+    )):
+        raise invalid("report_receive_time은 HH:MM 또는 null이어야 합니다")
+    receive_time = time.fromisoformat(value) if value is not None else None
+    lock_guardian(conn, guardian.id)
+    conn.execute(
+        """INSERT INTO user_preferences (user_id, guardian_report_receive_time) VALUES (%s, %s)
+           ON CONFLICT (user_id) DO UPDATE SET guardian_report_receive_time = EXCLUDED.guardian_report_receive_time,
+                                               updated_at = now()""", (guardian.id, receive_time),
+    )
+    rows = conn.execute(
+        """SELECT d.id, d.report_week, r.date, r.user_id
+             FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
+             JOIN users s ON s.id = r.user_id AND s.deleted_at IS NULL
+            WHERE d.subject_type = 'daily_report' AND d.kind = 'report'
+              AND d.recipient_id = %s AND d.status = 'scheduled'""", (guardian.id,),
+    ).fetchall()
+    for row in rows:
+        senior = load_user(conn, to_ref("u", row["user_id"]))
+        due = _scheduled_at(conn, senior, guardian, row["report_week"] or row["date"], receive_time,
+                            weekly=row["report_week"] is not None)
+        conn.execute("UPDATE notification_deliveries SET scheduled_at = %s WHERE id = %s", (due, row["id"]))
+    return {"report_receive_time": value}
+
+
+def _scheduled_at(conn, senior: User, guardian: User, day: date, receive_time: time | None, *,
+                  weekly: bool) -> datetime:
+    base = _time(conn, senior.id, "report_send_time") or DEFAULT_TIME
+    if weekly:
+        base = max(DEFAULT_TIME, base)
+    earliest = datetime.combine(day, base, senior.tz)
+    if receive_time is None:
+        return earliest
+    guardian_day = earliest.astimezone(guardian.tz).date()
+    chosen = datetime.combine(guardian_day, receive_time, guardian.tz)
+    return max(earliest.astimezone(UTC), chosen.astimezone(UTC))
+
+
+def plan(conn, senior: User, guardian: User, day: date, now: datetime) -> tuple[datetime, date | None]:
+    receive_time = _time(conn, guardian.id, "guardian_report_receive_time")
+    if profile.current_plan(conn, senior.id, now) != "free":
+        return _scheduled_at(conn, senior, guardian, day, receive_time, weekly=False), None
+
+    current_day = max(day, now.astimezone(senior.tz).date())
+    week = current_day + timedelta(days=6 - current_day.weekday())
+    due = _scheduled_at(conn, senior, guardian, week, receive_time, weekly=True)
+    attempted = conn.execute(
+        """SELECT 1 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
+            WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
+              AND d.recipient_id = %s AND d.report_week = %s AND d.status IN ('sent', 'failed') LIMIT 1""",
+        (senior.id, guardian.id, week),
+    ).fetchone()
+    if attempted:
+        week += timedelta(days=7)
+        due = _scheduled_at(conn, senior, guardian, week, receive_time, weekly=True)
+    return due, week
+
+
+_DUE = """
+  FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
+  JOIN users s ON s.id = r.user_id
+ WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND d.channel = 'push'
+   AND ((d.status IN ('queued', 'scheduled') AND d.scheduled_at <= %(now)s)
+        OR (d.status = 'queued' AND d.scheduled_at IS NULL))
+"""
+
+
+def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
+    # 한 어르신의 수신·묶음 준비를 직렬화. 보호자별 설정과는 보호자 행으로 순서를 맞춤.
+    args = {"now": now, "skip": skip}
+    senior_row = conn.execute(
+        f"SELECT s.id {_DUE} AND NOT (s.id = ANY(%(skip)s::bigint[]))"
+        " ORDER BY d.scheduled_at NULLS FIRST, d.id LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED", args,
+    ).fetchone()
+    if senior_row is None:
+        return None
+    sid = senior_row["id"]
+    skip.append(sid)
+    row = conn.execute(
+        f"SELECT d.id, d.recipient_id, d.report_week, d.scheduled_at, r.date, s.deleted_at {_DUE}"
+        " AND r.user_id = %(sid)s ORDER BY d.scheduled_at NULLS FIRST, d.id LIMIT 1", {**args, "sid": sid},
+    ).fetchone()
+    if row is None:
+        return "deferred", 0
+    guardian_id = row["recipient_id"]
+    lock_guardian(conn, guardian_id)
+    # 설정이 바뀌는 동안 기다렸으면 바뀐 예정 시각을 다시 확인.
+    due_row = conn.execute(f"SELECT d.id {_DUE} AND d.id = %(id)s", {**args, "id": row["id"]}).fetchone()
+    if due_row is None:
+        return "deferred", 0
+
+    linked = conn.execute(
+        """SELECT 1 FROM guardian_links l JOIN users g ON g.id = l.guardian_id
+            WHERE l.senior_id = %s AND l.guardian_id = %s AND l.status = 'active' AND g.deleted_at IS NULL""",
+        (sid, guardian_id),
+    ).fetchone()
+    if row["deleted_at"] is not None or linked is None:
+        conn.execute("UPDATE notification_deliveries SET status = 'canceled', error_code = 'UNLINKED' WHERE id = %s",
+                     (row["id"],))
+        return "dropped", 1
+
+    guardian = load_user(conn, to_ref("u", guardian_id))
+    if row["scheduled_at"] is None:  # #52 이전 DB의 대기 줄은 처음 처리할 때 예약
+        senior = load_user(conn, to_ref("u", sid))
+        due, week = plan(conn, senior, guardian, row["date"], now)
+        conn.execute(
+            "UPDATE notification_deliveries SET status = 'scheduled', scheduled_at = %s, report_week = %s WHERE id = %s",
+            (due, week, row["id"]),
+        )
+        return "deferred", 1
+
+    weekly = row["report_week"] is not None
+    rows = conn.execute(
+        f"""SELECT d.id, r.id AS report_id, r.brief {_DUE}
+             AND r.user_id = %(sid)s AND d.recipient_id = %(guardian)s
+             AND (d.id = %(id)s OR d.report_week = %(week)s)
+             ORDER BY r.date, d.id FOR UPDATE OF d""",
+        {**args, "sid": sid, "guardian": guardian_id, "id": row["id"], "week": row["report_week"]},
+    ).fetchall()
+    if not rows:
+        return "deferred", 0
+    ids = [r["id"] for r in rows]
+    quiet = quiet_until(guardian, now)
+    if quiet is not None:
+        conn.execute("UPDATE notification_deliveries SET status = 'scheduled', scheduled_at = %s WHERE id = ANY(%s)",
+                     (quiet, ids))
+        return "deferred", len(ids)
+
+    name = _senior_name(conn, sid)
+    tokens = tuple(r["token"] for r in conn.execute(
+        "SELECT token FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL ORDER BY id", (guardian_id,),
+    ))
+    data = {"type": "guardian_report", "senior_id": to_ref("u", sid)}
+    if weekly:
+        title = f"{name} 이번 주 요약"
+        body = f"이번 주 요약 {len(rows)}개가 도착했어요. 기본 요금제부터 매일 받을 수 있어요."
+        data["week_ending"] = row["report_week"].isoformat()
+    else:
+        title = f"{name} 하루 요약"
+        body = rows[0]["brief"]
+        data["report_id"] = to_ref("r", rows[0]["report_id"])
+    scope = sorted(reports.shared(conn, sid))
+    # 외부 호출 결과를 모르는 상태에서 프로세스가 멈춰도 재발송하거나 G3에 노출하지 않음.
+    conn.execute("UPDATE notification_deliveries SET status = 'failed', error_code = %s WHERE id = ANY(%s)",
+                 (UNCONFIRMED, ids))
+    return Push(guardian_id, tokens, title, body, data), ids, [r["report_id"] for r in rows], scope
+
+
+def _send(sender: Sender, push: Push) -> SendResult:
+    if sender.needs_tokens and not push.tokens:
+        return SendResult(False, "NO_PUSH_TOKEN")
+    try:
+        return sender.send(push)
+    except Exception as e:  # noqa: BLE001 - 예외에 요약 본문이 섞이지 않게 종류만 남김
+        log.warning("요약 푸시 결과 확인 실패 (%s)", type(e).__name__)
+        return SendResult(False, UNCONFIRMED)
+
+
+def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
+    counts = {"sent": 0, "failed": 0, "dropped": 0, "deferred": 0}
+    skip: list[int] = []
+    for _ in range(batch):
+        if conn.broken:
+            break
+        try:
+            previous_skips = len(skip)
+            with conn.transaction():
+                claim = _claim(conn, now, skip)
+            if claim is None:
+                break
+            # 성공적으로 다룬 어르신에게 예약 줄이 더 있으면 같은 차례에도 처리함.
+            if len(skip) > previous_skips:
+                skip.pop()
+            if isinstance(claim[0], str):
+                outcome, count = claim
+                counts[outcome] += count
+                continue
+            push, ids, report_ids, scope = claim
+            result = _send(sender, push)
+            status = "sent" if result.ok else "failed"
+            with conn.transaction():
+                conn.execute(
+                    """UPDATE notification_deliveries SET status = %s, sent_at = %s, error_code = %s,
+                               provider_message_id = %s, report_shared_sections = %s WHERE id = ANY(%s)""",
+                    (status, now if result.ok else None, result.error_code, result.provider_message_id,
+                     scope if result.ok else None, ids),
+                )
+                if result.ok:
+                    conn.execute("UPDATE daily_reports SET sent_at = COALESCE(sent_at, %s) WHERE id = ANY(%s)",
+                                 (now, report_ids))
+            counts[status] += len(ids)
+        except Exception as e:  # noqa: BLE001 - 한 수신자의 오류가 다른 발송을 막지 않게
+            log.error("요약 발송 처리 실패 (%s)", type(e).__name__)
+    return counts

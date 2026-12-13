@@ -5,6 +5,7 @@ import { fetchAlerts, fetchGuardianReports, fetchGuardianSenior } from '@/api/b'
 import { Api } from '@/api/config';
 import { CallButton } from '@/components/CallButton';
 import { Card } from '@/components/Card';
+import { LinkButton } from '@/components/LinkButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
@@ -67,6 +68,7 @@ export default function GuardianHome() {
       ))}
 
       <CallButton label="어르신께 전화" number={senior?.phone ?? null} hint="휴대폰 전화 앱을 엽니다" />
+      <LinkButton label="요약 받는 시간 설정" onPress={() => router.push('/guardian/settings')} />
 
       {reports.length === 0 ? (
         <Txt variant="secondary">아직 받은 하루 요약이 없어요</Txt>

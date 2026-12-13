@@ -29,11 +29,11 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 from psycopg.rows import dict_row
 
-from . import alerts, reminders
+from . import alerts, reminders, report_delivery
 from .errors import ApiError
 from .ids import to_ref
 from .occurrences import clock_of
-from .push import LogSender, Push, Sender, SendResult  # noqa: F401 - 테스트·main이 여기서 가져다 씀
+from .push import LogSender, Push, Sender, SendResult
 from .speech import reminder_message
 from .users import load_user
 
@@ -142,6 +142,11 @@ class Notifier:
                         counts[f"alert_{k}"] = n
                 except Exception as e:  # noqa: BLE001 - 할 일 알림과 따로
                     log.error("긴급 알림 차례 실패 (%s)", _fail(e))
+            # 로그 발송기는 요약을 소비하지 않음. 받은 기록은 실제 Sender가 성공을 확인했을 때만.
+            if not conn.broken and not isinstance(self.sender, LogSender):
+                for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
+                    if n:
+                        counts[f"report_{k}"] = n
         if any(counts.values()):
             log.info("알림: %s", counts)
         return counts

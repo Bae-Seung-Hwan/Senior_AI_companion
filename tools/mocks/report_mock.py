@@ -24,6 +24,8 @@ MVP 보호자 전송은 앱 푸시만 한다 (2026-11-24 A·B 합의). 그래서
     GET  /guardian/seniors/{senior_id}/reports?user_id=u_789   보호자 앱 G2 (실제 B와 같은 모양)
     GET  /guardian/reports/{report_id}?user_id=u_789          보호자 앱 G3 (실제 B와 같은 모양)
     POST /guardian/reports/{report_id}/opened                 보호자가 G3을 봄 {"user_id": "u_789"}
+    GET  /guardian/preferences?user_id=u_789                 보호자 요약 수신 시각
+    PUT  /guardian/preferences                              보호자 요약 수신 시각 설정
     GET  /health                                    살아 있는지 확인
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
@@ -160,6 +162,7 @@ class Store:
         self.by_id = {}         # report_id → (user_id, date)
         self.request_ids = {}   # request_id → (user_id, date)
         self.scopes = {}        # user_id → {schedule, health, mood}
+        self.receive_times = {}
 
     def _scope(self, user_id):
         return self.scopes.setdefault(user_id, default_scope(user_id))
@@ -277,6 +280,18 @@ class Store:
             raise not_found("없는 report_id입니다")
         return report
 
+    def preferences(self, user_id, body=None):
+        with self.lock:
+            self._require_guardian(user_id)
+            if body is not None:
+                value = body.get("report_receive_time")
+                if "report_receive_time" not in body or (value is not None and (
+                    not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value)
+                )):
+                    raise invalid("report_receive_time은 HH:MM 또는 null이어야 합니다")
+                self.receive_times[user_id] = value
+            return 200, {"report_receive_time": self.receive_times.get(user_id)}
+
     def guardian_list(self, guardian_id, senior_id):
         """GET /guardian/seniors/{senior_id}/reports. 받은 요약의 날짜 + brief, 최근 날짜부터."""
         with self.lock:
@@ -343,6 +358,13 @@ def make_handler(store):
             if method == "POST" and len(parts) == 4 and parts[:2] == ["mock", "guardian-reports"] and parts[3] == "send":
                 return store.send(parts[2])
             user_id = query.get("user_id", [None])[0]
+            if path == "/guardian/preferences":
+                if method == "GET":
+                    return store.preferences(user_id)
+                if method == "PUT":
+                    if not isinstance(body, dict):
+                        raise invalid("요청 본문은 JSON 객체여야 합니다")
+                    return store.preferences(body.get("user_id"), body)
             if method == "GET" and len(parts) == 4 and parts[:2] == ["guardian", "seniors"] and parts[3] == "reports":
                 return store.guardian_list(user_id, parts[2])
             if method == "GET" and len(parts) == 3 and parts[:2] == ["guardian", "reports"]:

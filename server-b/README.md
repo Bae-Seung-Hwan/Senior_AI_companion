@@ -155,8 +155,8 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 보호자 앱 API도 로그인 전이라 `CONNECT_ENV=dev`에서만 열림 (아래). 연결(`guardian_links` `active`)된 어르신의 알림만 보이고, 아니면 `404 NOT_FOUND`. 보호자가 아니면 `403 NOT_GUARDIAN`
 ## 보호자 하루 요약 G2·G3 (#51)
 
-- **받은 요약만**: 그 보호자의 `report` 발송 줄이 `sent`이거나 이미 열어 본 요약. 방해 금지 `queued`, 무료 주 1회 `scheduled`는 안 보임 (앱이 mock에서 하던 거르기와 같음). 보내기(#52)가 아직 없어서 지금은 실제로 아무것도 안 보임. 시연할 때는 발송 줄을 `sent`로 바꿔 둠
-- **공유 범위**: 지금 `share_*` 동의. 공유하지 않은 항목은 칸 자체가 없음. `brief`·`conversation_count`는 늘, `completed_todos`는 일정 동의 때, `mood_level`은 기분 동의 때만 (안 하면 `null`). guardian.md의 "보낸 때 범위 ∩ 지금 범위"는 보낼 때 범위를 저장할 곳과 함께 #52에서 만듦
+- **받은 요약만**: 그 보호자의 발송이 성공한 요약 또는 이미 열어 본 요약. 예약 중인 요약은 숨깁니다.
+- **공유 범위**: 보호자별 발송 시점 범위와 현재 `share_*` 동의의 교집합. 기존 발송 기록에 범위가 없으면 기본 요약만 표시합니다. `completed_todos`는 일정 동의, `mood_level`은 기분 동의가 양쪽에 있어야 보입니다.
 - **열어 본 기록**: G5와 같은 순서 (잠금 → 안 보낸 줄 취소 → 빈 `opened_at`에 지금 시각). 상세 GET과 나눔
 - 연결이 끊긴 어르신의 요약은 목록이 비고 상세는 `404 NOT_FOUND`
 
@@ -170,8 +170,10 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 덮어쓰기와 `request_id` 기록은 한 savepoint 안에서 함. 같은 `request_id` 재전송이 요약 줄 잠금을 기다리는 사이 더 새 요약이 들어와도 옛 내용을 되살리지 않음
 - `shared_sections`: 어르신이 **지금** 공유에 동의한(`share_*` 최신 값) section. 내용이 비어도 넣음 (`mood_level`·`completed_todos`가 따로 가서). 정한 적 없으면 공유하지 않음. 응답할 때마다 지금 동의로 셈
 - `deliveries`: 연결된 보호자마다 `report` 한 줄을 `queued`로. 덮어쓸 때는 그 사이 새로 연결된 보호자 줄만 더함. 연결이 끊긴 보호자의 줄은 남지만 응답에는 안 나옴. 보호자가 미리 열어 봐서 `canceled`된 줄은 덮어써도 다시 걸지 않음. 보호자가 없으면 `[]`
-- **여기서는 보내지 않음.** 정해진 시각(`users.report_send_time`)에 보내기는 요약 발송 스케줄(#52). 그래서 지금은 `409 ALREADY_SENT`가 나올 일이 없음
-- 무료 등급 주 1회 묶음(`scheduled`)은 등급 전환(#61)과 같이. 지금은 모두 `queued`
+- **요약 발송 예약 (#52)**: 수신 시 현재 등급으로 예약합니다. 기본·프리미엄은 요약 날짜의 어르신 기본 시각, 무료는 어르신 시간대 일요일 21시부터 묶음으로 보냅니다. 보호자 시각은 보호자 현지 시각으로 해석합니다. 지정 시각이 어르신 기본 시각보다 이르면 기본 시각까지 기다립니다. 이미 발송을 시도한 무료 묶음에 늦게 들어온 요약은 다음 주로 예약합니다.
+- **보호자 설정**: `GET /guardian/preferences?user_id=…`, `PUT /guardian/preferences` (본문 `user_id`, `report_receive_time: "HH:MM" | null`). `null`은 기본 시각입니다. 시각을 바꾸면 이미 예약된 요약에도 적용합니다.
+- **알림 스레드**: 방해 금지 시간이 끝날 때까지 기다리고, 해제된 보호자 연결은 취소합니다. 무료 주간 푸시는 보호자·어르신당 한 번이며 각 요약의 발송 기록을 남깁니다. 로그 발송기에서는 예약을 보존합니다. 실기기 푸시에는 실제 발송기(#50)가 필요합니다.
+- **발송 결과**: 작업을 선점한 동안 동일 날짜의 새 내용은 `409 ALREADY_SENT`로 응답합니다. 동일 `request_id` 재전송은 기존 결과를 반환합니다. 푸시 호출 결과가 불명확하면 `SEND_UNCONFIRMED`를 남기며 자동으로 다시 보내지 않습니다.
 - 보호자 계정이면 `403 NOT_SENIOR`
 
 ## 대화 사용량 (명세 6)
@@ -225,12 +227,14 @@ CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.
 ```bash
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   # #107 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/002_alerts_helpline.sql    # #109 전에 만든 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/003_report_delivery.sql    # #52 전에 만든 DB
 ```
 
 | 파일 | 바꾸는 것 |
 | --- | --- |
 | `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
 | `002_alerts_helpline.sql` | `alerts.user_response` CHECK에 `helpline_requested` 추가 (#109). 안 넣으면 A가 109 선택을 보낼 때 500 |
+| `003_report_delivery.sql` | 보호자 요약 수신 시각, 주간 묶음, 발송 당시 공유 범위 저장 (#52). 기존 대기 줄의 시각은 발송기가 처음 처리할 때 계산 |
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
@@ -258,6 +262,7 @@ server-b/
     reminders.py 알림 줄 예약·취소, T6 버튼 (미루기·알겠어요)
     alerts.py    긴급 알림: 명세 4-1·4-2, 보호자 G4·G5·열어 본 기록, 미룬 줄·재알림 보내기
     guardian_reports.py  보호자 하루 요약 G2 목록·G3 상세·열어 본 기록
+    report_delivery.py   요약 예약·발송과 보호자 수신 시각
     guardians.py 연결된 사람 + 번호: 어르신 앱 보호자 목록(#103), 보호자 앱 어르신 목록(G1)
     push.py      보내는 쪽(Sender)과 푸시 모양, 로그만 남기는 LogSender
     notifier.py  알림 보내는 스레드 (할 일 알림 → 긴급 알림 차례로)
@@ -284,6 +289,6 @@ server-b/
 - [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
 - [x] 명세 6·7 대화 사용량·사용자 조회
 - [x] 명세 3 하루 요약 받기 (#48)
-- [ ] 하루 요약 보내기 (#52), 보호자 G2·G3 요약 API
+- [x] 하루 요약 발송 스케줄 (#52), 보호자 G2·G3 요약 API
 - [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
 - [x] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장, 첫 파일 001)

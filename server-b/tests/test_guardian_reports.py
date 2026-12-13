@@ -13,7 +13,8 @@ SECTIONS = {"schedule": "오후에 치과에 다녀오셨어요.", "health": "�
 
 
 def report(db, day="2026-12-02", *, status="sent", guardian=789, brief="AI와 여섯 번 이야기를 나누셨어요.",
-           sections=SECTIONS, stats='{"conversation_count": 6, "completed_todos": 2}') -> str:
+           sections=SECTIONS, stats='{"conversation_count": 6, "completed_todos": 2}',
+           scope=("schedule", "health", "mood")) -> str:
     rid = db.execute(
         "INSERT INTO daily_reports (user_id, date, brief, section_schedule, section_health, section_mood, mood_level,"
         " stats, generated_at) VALUES (123, %s, %s, %s, %s, %s, 'good', %s, %s) RETURNING id",
@@ -23,9 +24,9 @@ def report(db, day="2026-12-02", *, status="sent", guardian=789, brief="AI와 �
     if status is not None:
         db.execute(
             "INSERT INTO notification_deliveries (recipient_id, channel, subject_type, subject_id, kind, status,"
-            " scheduled_at, sent_at) VALUES (%s, 'push', 'daily_report', %s, 'report', %s,"
-            " CASE WHEN %s = 'scheduled' THEN now() END, CASE WHEN %s = 'sent' THEN now() END)",
-            (guardian, rid, status, status, status),
+            " scheduled_at, sent_at, report_shared_sections) VALUES (%s, 'push', 'daily_report', %s, 'report', %s,"
+            " CASE WHEN %s = 'scheduled' THEN now() END, CASE WHEN %s = 'sent' THEN now() END, %s)",
+            (guardian, rid, status, status, status, list(scope) if status == "sent" and scope is not None else None),
         )
     return f"r_{rid}"
 
