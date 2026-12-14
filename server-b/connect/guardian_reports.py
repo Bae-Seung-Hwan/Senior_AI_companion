@@ -1,9 +1,8 @@
 """보호자 앱 하루 요약: G2 목록, G3 상세, 열어 봄 (#51, docs/screens/guardian.md G2·G3 "열어 본 기록").
 
-- 보이는 요약: 연결된(active) 어르신의 요약 중 **그 보호자가 받은 것**. 그 보호자의 `report` 발송 줄이 `sent`이거나
-  이미 열어 본(`opened_at`) 것. 아직 안 보낸 요약(방해 금지 `queued`, 무료 주 1회 `scheduled`)은 안 보임 (#83 A 리뷰,
-  앱 `fetchGuardianReports`와 같은 규칙).
-- 공유 범위: 이 보호자에게 보낸 때 범위와 어르신의 지금 동의가 겹치는 항목.
+- 보이는 요약: 연결된(active) 어르신의 요약 중 그 보호자에게 공개한 것. 푸시 성공 여부와 상관없이
+  발송 시도부터 보이며, 이미 열었던 요약도 계속 볼 수 있음. 대기 중인 요약은 아직 안 보임.
+- 공유 범위: 이 보호자에게 공개한 때 범위와 어르신의 지금 동의가 겹치는 항목.
 - 상세(GET)는 아무것도 바꾸지 않고, 열어 본 기록은 `POST …/opened`로 따로 (G5 `alerts.guardian_opened`와 같은 이유:
   미리 불러오기·새로고침이 열어 본 것으로 세지지 않게)
 """
@@ -13,17 +12,16 @@ from datetime import datetime
 from .alerts import _iso, _senior_name, _tz_of
 from .errors import ApiError
 from .ids import from_ref, to_ref
-from .reports import SECTIONS, shared
+from .reports import REPORT_AVAILABLE, SECTIONS, shared
 from .users import User
 
 # 그 보호자가 받은 요약 (연결이 끊기면 안 보임)
-_RECEIVED = "(d.status = 'sent' OR d.opened_at IS NOT NULL)"
 _VISIBLE = f"""
   FROM daily_reports r
   JOIN guardian_links l ON l.senior_id = r.user_id AND l.guardian_id = %(g)s AND l.status = 'active'
  WHERE EXISTS (SELECT 1 FROM notification_deliveries d
                 WHERE d.subject_type = 'daily_report' AND d.subject_id = r.id AND d.recipient_id = %(g)s
-                  AND d.kind = 'report' AND {_RECEIVED})
+                  AND d.kind = 'report' AND {REPORT_AVAILABLE})
 """
 
 
@@ -63,11 +61,11 @@ def _visible_report(conn, guardian: User, report_ref: str) -> dict:
 
 
 def shared_with_guardian(conn, report_id: int, senior_id: int, guardian_id: int) -> set[str]:
-    """받은 요약의 스냅샷과 지금 동의의 교집합. 스냅샷이 없으면 기본 요약만 표시."""
+    """공개한 때와 지금 범위의 교집합. 스냅샷 없는 옛 발송은 기본 요약만 표시."""
     rows = conn.execute(
-        f"""SELECT d.report_shared_sections FROM notification_deliveries d
-             WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND {_RECEIVED}
-               AND d.subject_id = %s AND d.recipient_id = %s AND d.report_shared_sections IS NOT NULL""",
+        """SELECT report_shared_sections FROM notification_deliveries
+            WHERE subject_type = 'daily_report' AND kind = 'report'
+              AND subject_id = %s AND recipient_id = %s AND report_shared_sections IS NOT NULL""",
         (report_id, guardian_id),
     ).fetchall()
     sent = {section for row in rows for section in row["report_shared_sections"]}
@@ -75,13 +73,13 @@ def shared_with_guardian(conn, report_id: int, senior_id: int, guardian_id: int)
 
 
 def has_pending_guardian(conn, report_id: int, guardian_ids: list[int]) -> bool:
-    """발송을 기다리는 줄이 있고 아직 요약을 받지 않은 보호자가 있는지 확인."""
+    """발송을 기다리는 줄이 있고 아직 요약이 공개되지 않은 보호자가 있는지 확인."""
     return conn.execute(
         f"""SELECT 1 FROM notification_deliveries d
              WHERE d.subject_type = 'daily_report' AND d.kind = 'report'
                AND d.subject_id = %s AND d.recipient_id = ANY(%s)
              GROUP BY d.recipient_id
-            HAVING bool_or(d.status IN ('queued', 'scheduled')) AND NOT bool_or({_RECEIVED})
+            HAVING bool_or(d.status IN ('queued', 'scheduled')) AND NOT bool_or({REPORT_AVAILABLE})
              LIMIT 1""",
         (report_id, guardian_ids),
     ).fetchone() is not None
