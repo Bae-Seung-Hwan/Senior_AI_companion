@@ -277,7 +277,7 @@ CREATE TABLE notification_deliveries (
                             'canceled')),          -- 아직 안 보낸 줄 취소 (보호자가 앱에서 이미 봄 / severity를 낮춰 필요 없어진 재알림). 보낸 것은 취소하지 않음
     scheduled_at        timestamptz,                    -- 보낼 예정 시각. scheduled와 대기 중인 re_alert에 필수. 보낸 뒤·취소 뒤에도 값은 남김
     report_week         date,                           -- 주간 묶음의 일요일 (어르신 시간대). 일간은 NULL
-    report_shared_sections text[],                      -- 수신자별 발송 시점 동의 범위. 과거에 기록이 없으면 NULL
+    report_shared_sections text[],                      -- 보호자 앱 공개 시점의 동의 범위. 예약 중이거나 과거에 기록이 없으면 NULL
     opened_at           timestamptz,                    -- 받은 사람이 그 내용(요약·알림)을 앱에서 처음 본 시각 (푸시로 열었든 앱 안에서 열었든). 열면 안 보낸 줄은 canceled로 (README 11)
     fallback_of         bigint      REFERENCES notification_deliveries(id),  -- (MVP 이후) 푸시 실패 → 알림톡 대체 발송
     provider_message_id text,
