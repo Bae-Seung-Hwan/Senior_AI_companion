@@ -2,7 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Event
 
-from test_guardian_reports import detail, listing, report
+import pytest
+from test_guardian_reports import detail, listing, opened, report
 from test_reports import body, consent, error, send
 
 from conftest import KST
@@ -46,21 +47,36 @@ def test_보호자별_일간_예약과_수신시각_변경(db, db_url, client):
     assert set_time(client, "19:00", other).status_code == 200
     result = send(client, date="2026-12-03").json()
     assert [d["scheduled_at"] for d in result["deliveries"]] == [
-        "2026-12-03T21:30:00+09:00", "2026-12-03T21:00:00+09:00",
+        "2026-12-03T21:30:00+09:00", "2026-12-04T19:00:00+09:00",
     ]
     assert set_time(client, "21:45").status_code == 200
     saved = client.get("/guardian/preferences", params={"user_id": "u_789"})
     assert saved.json() == {"report_receive_time": "21:45"}
     sender = Sender()
     assert "report_sent" not in tick(db_url, sender, 3, 20, 59)
-    assert tick(db_url, sender, 3, 21)["report_sent"] == 1
-    assert str(sender.pushes[-1].user_id) == other[2:]
+    assert "report_sent" not in tick(db_url, sender, 3, 21)
     assert listing(client) == []
     assert set_time(client, None).json() == {"report_receive_time": None}
     assert tick(db_url, sender, 3, 21, 1)["report_sent"] == 1
     assert sender.pushes[-1].body == body()["brief"]
     assert sender.pushes[-1].data["report_id"] == result["report_id"]
     assert detail(client, result["report_id"]).status_code == 200
+    assert detail(client, result["report_id"], other).status_code == 404
+    assert tick(db_url, sender, 4, 19)["report_sent"] == 1
+    assert str(sender.pushes[-1].user_id) == other[2:]
+
+
+def test_무료_묶음을_다음_날에_받도록_정하면_발송_전의_늦은_요약도_합침(db_url, client, clock):
+    set_time(client, "08:00")
+    first = send(client, date="2026-12-04").json()
+    assert first["deliveries"][0]["scheduled_at"] == "2026-12-07T08:00:00+09:00"
+    clock.set(2026, 12, 7, 7, 30)
+    late = send(client, date="2026-12-06").json()
+    assert late["deliveries"][0]["scheduled_at"] == "2026-12-07T08:00:00+09:00"
+    sender = Sender()
+    assert tick(db_url, sender, 7, 8)["report_sent"] == 2
+    [push] = sender.pushes
+    assert push.data["week_ending"] == "2026-12-06"
 
 
 def test_무료_일요일에_한번만_묶어서_보내고_요금제_안내(db, db_url, client, clock):
@@ -112,16 +128,51 @@ def test_방해금지_시각은_연기하고_끊긴_보호자는_제외(db, db_u
     assert sender.pushes == []
 
 
-def test_로그모드와_발송실패는_요약을_노출하지_않음(db, db_url, client):
+def test_로그모드는_예약을_보존함(db, db_url, client):
     paid(db)
     rid = send(client, date="2026-12-03").json()["report_id"]
     assert "report_sent" not in tick(db_url, LogSender(), 3, 21)
     assert db.execute("SELECT status FROM notification_deliveries").fetchone() == ("scheduled",)
-    assert tick(db_url, Sender(SendResult(False, "PUSH_REJECTED")), 3, 21)["report_failed"] == 1
-    assert db.execute("SELECT status, error_code, report_shared_sections FROM notification_deliveries").fetchone() == (
-        "failed", "PUSH_REJECTED", None,
-    )
     assert detail(client, rid).status_code == 404
+
+
+@pytest.mark.parametrize("push_error", ["NO_PUSH_TOKEN", "PUSH_REJECTED", "SEND_UNCONFIRMED"])
+def test_푸시가_실패해도_공유한_요약을_앱에서_열수_있음(db, db_url, client, push_error):
+    class FailingSender(Sender):
+        needs_tokens = push_error == "NO_PUSH_TOKEN"
+
+        def send(self, push):
+            if push_error == "SEND_UNCONFIRMED":
+                raise RuntimeError("provider response unavailable")
+            return super().send(push)
+
+    paid(db)
+    consent(db, "schedule")
+    payload = body(date="2026-12-03")
+    rid = send(client, **payload).json()["report_id"]
+    assert detail(client, rid).status_code == 404
+    sender = FailingSender(SendResult(False, push_error))
+    assert tick(db_url, sender, 3, 21)["report_failed"] == 1
+    assert db.execute(
+        "SELECT status, error_code, report_shared_sections, sent_at FROM notification_deliveries",
+    ).fetchone() == ("failed", push_error, ["schedule"], None)
+    assert [r["report_id"] for r in listing(client)] == [rid]
+    assert set(detail(client, rid).json()["sections"]) == {"schedule"}
+    consent(db, "health")
+    assert set(detail(client, rid).json()["sections"]) == {"schedule"}
+    consent(db, "schedule", "revoke")
+    assert detail(client, rid).json()["sections"] == {}
+    assert opened(client, rid).json()["opened_at"] is not None
+    assert send(client, **payload).status_code == 202
+    assert error(send(client, date="2026-12-03")) == (409, "ALREADY_SENT")
+    assert "report_failed" not in tick(db_url, sender, 3, 21, 1)
+
+
+def test_기존_발송실패에_공유_스냅샷이_없으면_기본_요약만_공개(db, client):
+    consent(db, "health")
+    rid = report(db, status="failed")
+    assert [r["report_id"] for r in listing(client)] == [rid]
+    assert detail(client, rid).json()["sections"] == {}
 
 
 def test_기존_대기_요약도_예약한_뒤_발송함(db, db_url, client):
@@ -150,7 +201,7 @@ def test_발송이_진행되는_동안_다른_워커가_같은_주간_푸시를_
             assert entered.wait(5)
             assert error(send(client, date="2026-12-03")) == (409, "ALREADY_SENT")
             assert "report_sent" not in tick(db_url, sender, 6, 21)
-            assert listing(client) == []
+            assert len(listing(client)) == 1
         finally:
             release.set()
         assert pending.result(5)["report_sent"] == 1

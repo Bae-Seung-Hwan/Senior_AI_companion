@@ -1,7 +1,7 @@
 """하루 요약 수신 (명세 3, #48). A가 매일 요약 배치를 돌린 뒤 어르신마다 한 번 부름.
 
 - `POST /guardian-reports/daily`: 요약을 저장하고 연결된 보호자마다 발송 예정 시각을 기록함
-- 사용자·날짜당 요약 하나. 아직 안 보냈으면 같은 날짜로 다시 올 때 덮어씀. 보냈으면(`sent_at`) 409 ALREADY_SENT
+- 사용자·날짜당 요약 하나. 보호자에게 공개하기 전에는 같은 날짜로 다시 올 때 덮어씀. 공개 후에는 409 ALREADY_SENT
 - `generated_at`이 저장된 요약보다 이르면 덮어쓰지 않고 지금 요약으로 202 (늦게 도착한 옛 판, 같으면 덮어씀)
 - 받은 `request_id`는 덮어쓴 뒤에도 모두 기억함(daily_report_requests). 예전 request_id로 재시도가 오면 새로 처리하지
   않고 지금 저장된 결과를 202로 돌려줌 (mock tools/mocks/report_mock.py와 같음)
@@ -139,19 +139,24 @@ class _SameRequest(Exception):
     pass
 
 
+# 보호자 앱 공개와 요약 원본 확정에 함께 적용. 실패한 기존 발송은 스냅샷 없이 기본 요약만 공개.
+REPORT_PUBLISHED = "d.report_shared_sections IS NOT NULL OR d.status IN ('sent', 'failed')"
+REPORT_AVAILABLE = f"({REPORT_PUBLISHED} OR d.opened_at IS NOT NULL)"
+
+
 def _upsert(conn, senior: User, v: dict) -> tuple[int, bool]:
     """(요약 id, 덮어썼는지). 같은 날짜가 동시에 와도 한 줄만 생기게 upsert.
 
-    이미 보낸 요약은 409. 저장된 것보다 generated_at이 이른 요약(늦게 도착한 옛 판)은 덮어쓰지 않음.
+    이미 공개한 요약은 409. 저장된 것보다 generated_at이 이른 요약(늦게 도착한 옛 판)은 덮어쓰지 않음.
     WHERE에 걸려도 ON CONFLICT가 줄을 잠그므로 뒤의 SELECT는 그대로 믿을 수 있음.
     """
-    claimed = conn.execute(
+    published = conn.execute(
         "SELECT 1 FROM daily_reports r JOIN notification_deliveries d ON d.subject_id = r.id"
         " WHERE r.user_id = %s AND r.date = %s AND d.subject_type = 'daily_report'"
-        " AND d.error_code = 'SEND_UNCONFIRMED' LIMIT 1", (senior.id, v["date"]),
+        f" AND d.kind = 'report' AND ({REPORT_PUBLISHED}) LIMIT 1", (senior.id, v["date"]),
     ).fetchone()
-    if claimed:
-        raise ApiError(409, "ALREADY_SENT", "보호자에게 발송을 시작한 요약입니다")
+    if published:
+        raise ApiError(409, "ALREADY_SENT", "이미 보호자 앱에 공개한 요약입니다")
     row = conn.execute(
         """
         INSERT INTO daily_reports (user_id, date, brief, section_schedule, section_health, section_mood, mood_level,
