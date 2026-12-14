@@ -9,6 +9,8 @@ export const NO_REPORTS = '아직 하루 요약이 없어요. AI와 이야기를
 export const REPORT_GONE = '이 요약을 찾지 못했어요.';
 /** 다시 불러오기가 실패해 공유 상태를 지금 값으로 확인하지 못했을 때 (예전 값을 지금처럼 말하지 않게) */
 export const SHARE_UNKNOWN = '가족에게 무엇이 보였는지는 지금 확인하지 못했어요.';
+/** 화면에 돌아와 다시 받는 중 (받기 전에는 예전 공유 상태를 보여 주거나 읽지 않음) */
+export const SHARE_CHECKING = '가족에게 무엇이 보였는지 확인하고 있어요.';
 
 
 const WEEKDAY = '일월화수목금토';
@@ -134,15 +136,15 @@ function sentence(text: string): string {
 
 /**
  * R1 읽어 주기: 날짜 → brief → 칸마다 "제목. 문장." → 공유 표시 묶음.
- * `shareUnknown`: 다시 불러오기가 실패해 공유 상태가 예전 값일 수 있음 → 공유 표시 대신 확인하지 못했다고
+ * `shareNote`: 공유 상태를 지금 값으로 모를 때(다시 받는 중 SHARE_CHECKING, 실패 SHARE_UNKNOWN) 공유 표시 대신 읽을 말
  */
-export function reportSpeech(r: SeniorReport, today: string, shareUnknown = false): string {
-  const sections = seniorSections(shareUnknown ? { ...r, shared: null } : r);
+export function reportSpeech(r: SeniorReport, today: string, shareNote: string | null = null): string {
+  const sections = seniorSections(shareNote ? { ...r, shared: null } : r);
   return [
     `${reportDayTitle(r.date, today)} 하루.`,
     sentence(r.brief),
     ...sections.filter((s) => s.lines.length > 0).map((s) => [`${s.title}.`, ...s.lines.map(sentence)].join(' ')),
-    shareUnknown ? SHARE_UNKNOWN : shareSpeech(sections, r),
+    shareNote ?? shareSpeech(sections, r),
   ]
     .filter(Boolean)
     .join(' ');

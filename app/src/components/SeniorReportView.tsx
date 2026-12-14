@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import type { SeniorReport } from '@/api/b';
 import { BigButton } from '@/components/BigButton';
 import { Txt } from '@/components/Txt';
-import { reportSpeech, SHARE_UNKNOWN, seniorSections } from '@/lib/seniorReport';
+import { reportSpeech, SHARE_CHECKING, SHARE_UNKNOWN, seniorSections } from '@/lib/seniorReport';
 import { todayIn } from '@/lib/speech';
 import { useReadAloud } from '@/lib/useReadAloud';
 
@@ -14,9 +14,19 @@ import { useReadAloud } from '@/lib/useReadAloud';
  *
  * `onRetry`가 있으면 다시 불러오기가 실패해 보이는 공유 상태가 예전 값일 수 있다는 뜻입니다. 본문은 그대로 두고,
  * 공유 표시는 빼고 "확인하지 못했어요" + 다시 불러오기를 보여 줍니다 (#120 B 리뷰).
+ * `checking`이면 화면에 돌아와 다시 받는 중이라, 받을 때까지 공유 표시를 빼고 "확인하고 있어요"만 보여 주고 읽습니다
+ * (예전 공유 상태를 지금처럼 읽지 않게, #120 B 재리뷰).
  */
-export function SeniorReportView({ report, onRetry }: { report: SeniorReport; onRetry?: () => void }) {
-  const shareUnknown = !!onRetry;
+export function SeniorReportView({
+  report,
+  onRetry,
+  checking = false,
+}: {
+  report: SeniorReport;
+  onRetry?: () => void;
+  checking?: boolean;
+}) {
+  const shareNote = onRetry ? SHARE_UNKNOWN : checking ? SHARE_CHECKING : null;
   const { reading, toggle } = useReadAloud();
   const today = todayIn();
   return (
@@ -24,16 +34,18 @@ export function SeniorReportView({ report, onRetry }: { report: SeniorReport; on
       <BigButton
         label={reading ? '그만 읽기' : '🔊 읽어 주기'}
         hint="이 하루 요약을 소리로 읽어 드립니다"
-        onPress={() => toggle(reportSpeech(report, today, shareUnknown))}
+        onPress={() => toggle(reportSpeech(report, today, shareNote))}
       />
-      {onRetry && (
+      {onRetry ? (
         <View style={{ gap: 16 }}>
           <Txt>{SHARE_UNKNOWN}</Txt>
           <BigButton label="다시 불러오기" onPress={onRetry} />
         </View>
+      ) : (
+        checking && <Txt variant="secondary">{SHARE_CHECKING}</Txt>
       )}
       <Txt variant="large">{report.brief}</Txt>
-      {seniorSections(shareUnknown ? { ...report, shared: null } : report).map((s) => (
+      {seniorSections(shareNote ? { ...report, shared: null } : report).map((s) => (
         <View key={s.key} style={{ gap: 4 }}>
           <Txt variant="secondary">{s.title}</Txt>
           {s.lines.map((line, i) => (

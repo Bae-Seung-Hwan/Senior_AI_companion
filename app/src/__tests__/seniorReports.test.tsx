@@ -14,6 +14,7 @@ import {
   reportDayTitle,
   reportSpeech,
   seniorSections,
+  SHARE_CHECKING,
   SHARE_UNKNOWN,
   shareSpeech,
 } from '@/lib/seniorReport';
@@ -175,7 +176,7 @@ describe('규칙', () => {
   });
 
   it('공유 상태를 확인하지 못하면 읽어 주기에서 공유 표시 대신 확인하지 못했다고', () => {
-    expect(reportSpeech(dec8, TODAY, true)).toBe(
+    expect(reportSpeech(dec8, TODAY, SHARE_UNKNOWN)).toBe(
       `12월 8일 화요일 하루. ${dec8.brief} 한 일. ${SCHEDULE} 끝낸 할 일 2개. 몸. ${HEALTH} 기분. ${MOOD} ${SHARE_UNKNOWN}`,
     );
   });
@@ -263,7 +264,17 @@ describe('R1 가장 최근 하루', () => {
     await fireEvent.press(screen.getByLabelText('다시 불러오기'));
     expect(retry).toHaveBeenCalled();
     await fireEvent.press(screen.getByLabelText('🔊 읽어 주기'));
-    expect(mockSpeak).toHaveBeenCalledWith(reportSpeech(dec8, TODAY, true), SPEECH_RATE);
+    expect(mockSpeak).toHaveBeenCalledWith(reportSpeech(dec8, TODAY, SHARE_UNKNOWN), SPEECH_RATE);
+  });
+
+  it('다시 받는 중에는 예전 공유 표시를 보여 주거나 읽지 않고 확인하고 있다고', async () => {
+    await render(<SeniorReportView report={dec8} checking />);
+    for (const t of [dec8.brief, SCHEDULE, HEALTH, MOOD, SHARE_CHECKING]) expect(screen.getByText(t)).toBeTruthy();
+    expect(screen.queryByText(/보였어요|나만 봐요|갈 거예요/)).toBeNull();
+    expect(screen.queryByLabelText('다시 불러오기')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('🔊 읽어 주기'));
+    expect(mockSpeak).toHaveBeenCalledWith(reportSpeech(dec8, TODAY, SHARE_CHECKING), SPEECH_RATE);
+    expect(reportSpeech(dec8, TODAY, SHARE_CHECKING)).toMatch(new RegExp(`${SHARE_CHECKING}$`));
   });
 
   it('불러오기 실패 → 다시 불러오기', async () => {
