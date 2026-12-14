@@ -862,7 +862,7 @@ class TodoCardSessionTest(unittest.TestCase):
         # 자체 리뷰: 다시 여쭐 때 같은 말의 새 할 일("모레 은행도")을 버리면 안 됨
         from tests.test_flow import BANK, DENTIST
 
-        s, api, _ = todo_session(DENTIST, later=[[BANK]])
+        s, _api, _ = todo_session(DENTIST, later=[[BANK]])
         s.handle("내일 치과 가", "m_1")
         again = s.handle("모레 은행 가야 해", "m_2", seen_card=None)
         self.assertEqual((again.todo_card["card_id"], again.todo_card["more"]), ("tc_1", True))
