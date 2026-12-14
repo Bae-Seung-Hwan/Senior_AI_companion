@@ -238,7 +238,7 @@ def _response(conn, report_id: int, senior: User) -> dict:
     # 그 사이 연결이 끊긴 보호자의 줄은 남아 있지만 보내지 않으므로 A에게 알리지 않음 (#110 A 리뷰)
     linked = [g.id for g in _guardians(conn, senior.id)]
     deliveries = conn.execute(
-        "SELECT recipient_id, channel, kind, priority, status, scheduled_at FROM notification_deliveries"
+        "SELECT recipient_id, channel, kind, priority, status, scheduled_at, error_code FROM notification_deliveries"
         " WHERE subject_type = 'daily_report' AND subject_id = %s AND recipient_id = ANY(%s) ORDER BY id",
         (report_id, linked),
     ).fetchall()
@@ -247,7 +247,8 @@ def _response(conn, report_id: int, senior: User) -> dict:
         "shared_sections": [n for n in SECTIONS if n in granted],
         "deliveries": [
             {"guardian_id": to_ref("u", d["recipient_id"]), "channel": d["channel"], "kind": d["kind"],
-             "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz)}
+             "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz),
+             **({"push_result": "unconfirmed"} if d["error_code"] == report_delivery.UNCONFIRMED else {})}
             for d in deliveries
         ],
     }
