@@ -127,6 +127,28 @@ def test_delivery_snapshots_match_g3_for_each_guardian(client, db, db_url):
     assert db.execute("SELECT count(*) FROM notification_deliveries WHERE opened_at IS NOT NULL").fetchone() == (0,)
 
 
+def test_no_push_token_still_shares_the_same_sections_as_g3(client, db, db_url):
+    class TokenRequiredSender(Sender):
+        needs_tokens = True
+
+    paid(db)
+    consent(db, "schedule")
+    rid = send(client, date="2026-12-03").json()["report_id"]
+    assert detail(client, rid).json()["shared"] == {**PRIVATE, "schedule": "pending"}
+
+    sender = TokenRequiredSender()
+    assert tick(db_url, sender, 3, 21)["report_failed"] == 1
+    assert sender.pushes == []
+    assert db.execute("SELECT error_code, opened_at FROM notification_deliveries").fetchone() == ("NO_PUSH_TOKEN", None)
+
+    consent(db, "health")
+    assert detail(client, rid).json()["shared"] == {**PRIVATE, "schedule": "delivered"}
+    assert set(guardian_detail(client, rid).json()["sections"]) == {"schedule"}
+    consent(db, "schedule", "revoke")
+    assert detail(client, rid).json()["shared"] == PRIVATE
+    assert guardian_detail(client, rid).json()["sections"] == {}
+
+
 @pytest.mark.parametrize("status", [None, "failed", "canceled", "sent"])
 def test_missing_delivery_or_snapshot_does_not_imply_sharing(client, db, status):
     rid = report(db, status=status, scope=None)

@@ -150,11 +150,11 @@ R2 목록은 한 번에 최근 60개를 반환합니다. `limit`은 1~100이고 
 ```
 
 - `sections`는 내용이 있는 칸만 (빈 칸은 키가 없음). 공유 범위로 거르지 **않습니다**
-- `shared`: 칸마다 `delivered`(보호자가 받음) / `pending`(받을 예정: `queued`·`scheduled`) / `private`(공유 안 함). 연결된 보호자가 없으면 `shared`는 `null`. 기준은 보호자 G3과 같은 함수로 셉니다 (B `guardian_reports`의 공유 판단을 같이 씀)
+- `shared`: 칸마다 `delivered`(푸시 결과에 관계없이 보호자 앱에서 볼 수 있음) / `pending`(공유 예정: `queued`·`scheduled`) / `private`(공유 안 함). 연결된 보호자가 없으면 `shared`는 `null`. 보호자 G3과 같은 공유 범위 판단을 사용합니다 (B `guardian_reports`)
 - `guardian_label`: 위 "공유 표시"의 "따님" 규칙대로 B가 만든 말. 보호자가 없으면 `null`
 - `mood_level`은 주지 않습니다 (R1에서 안 씀. 주면 앱이 언젠가 보여 주게 됨)
 - 어르신 계정만 (`403 NOT_SENIOR`), 남의 요약은 `404 NOT_FOUND`. 로그인(#4) 전이라 다른 앱 API처럼 `CONNECT_ENV=dev`에서만 열림
-- #120의 report mock(`tools/mocks/report_mock.py`)과 같은 경로와 응답 형식을 씁니다
+- #120의 report mock(`tools/mocks/report_mock.py`)과 같은 경로와 요약 필드를 씁니다. B의 목록은 더 오래된 요약이 있을 때 위의 커서 필드가 추가됩니다
 
 ## 정할 것
 

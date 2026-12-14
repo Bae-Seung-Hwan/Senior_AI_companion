@@ -49,7 +49,7 @@ def senior_detail(conn, senior: User, report_ref: str) -> dict:
 
 
 def _sharing(conn, report_id: int, senior_id: int, guardian_ids: list[int]) -> dict[str, str]:
-    # 가족 중 한 명이라도 받은 칸은 이미 보였다는 사실을 먼저 표시함.
+    # 가족 중 한 명이라도 앱에서 볼 수 있는 칸은 푸시 결과와 관계없이 공유로 표시함.
     delivered = set()
     for guardian_id in guardian_ids:
         delivered.update(guardian_reports.shared_with_guardian(conn, report_id, senior_id, guardian_id))
