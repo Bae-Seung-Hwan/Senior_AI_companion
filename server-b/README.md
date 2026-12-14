@@ -118,7 +118,9 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - `PUT /guardian/push-token`은 `user_id`, `platform` (`ios`/`android`), Expo `token`을 받고 `{"registered": true}`를 돌려줍니다. 같은 토큰을 다시 등록하면 마지막에 등록한 보호자 계정에 연결됩니다. 앱 로그인 연동 전에는 다른 앱 API와 마찬가지로 `CONNECT_ENV=dev`에서만 호출할 수 있습니다.
 - 기존 B DB에는 `004_expo_push_receipts.sql`을 적용하고 서버를 `B_NOTIFIER=expo`로 실행합니다. Expo 프로젝트에서 Push Security를 켰다면 서버 환경 변수 `EXPO_ACCESS_TOKEN`을 설정합니다. 앱 설정은 [앱 README](../app/README.md)를 참고하세요.
-- `notification_deliveries.status = 'sent'`는 Expo가 한 기기 이상에 대한 발송 요청을 접수한 상태입니다. `expo_push_receipts`에는 기기별 Expo ticket과 APNs·FCM 처리 결과를 저장합니다. 첫 조회는 접수 15분 뒤에 합니다. `DeviceNotRegistered`를 받은 토큰은 발송 대상에서 제외합니다. 발송 뒤 같은 기기가 다시 등록하면 이전 영수증으로 새 등록을 해제하지 않습니다.
+- `notification_deliveries.status = 'sent'`는 Expo가 한 기기 이상에 대한 발송 요청을 접수했다는 뜻입니다. 실제 단말 수신이나 열람을 보장하지 않습니다. `expo_push_receipts`에는 기기별 Expo ticket과 APNs·FCM 처리 결과를 저장합니다. 첫 조회는 접수 15분 뒤에 합니다. 긴급 알림의 모든 ticket이 영수증에서 실패하면 해당 발송을 `failed`(`EXPO_RECEIPTS_FAILED`)로 바꿉니다. 처음 A 요청에 반환한 응답에는 이후의 영수증 결과가 소급 적용되지 않습니다. `DeviceNotRegistered` 토큰은 발송 대상에서 제외하고, 발송 뒤 새로 등록된 토큰은 유지합니다.
+- 보호자 토큰 등록만 제공하므로 Expo 모드에서 어르신 할 일 푸시는 현재 비활성입니다. 어르신 토큰이 없으면 등록 응답은 `reminder: false`, 발송 기록은 `NO_PUSH_TOKEN`입니다.
+- 긴급 알림 푸시의 Expo 유효 시간은 30분입니다. 기기가 그보다 오래 오프라인이면 푸시가 만료될 수 있습니다. 오래된 알림이 뒤늦게 울리는 것을 피하기 위한 설정이며, 보호자 앱의 알림 기록은 남습니다.
 - 발송 API가 `429`나 `5xx`를 반환하면 한 번 재시도합니다. 타임아웃처럼 접수 여부를 확인할 수 없으면 같은 푸시를 다시 보내지 않습니다. 푸시 영수증 조회는 24시간 동안 재시도합니다.
 
 ### mock과 다른 점
@@ -155,7 +157,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - **같은 `request_id`**: 4-1·4-2 모두 새로 만들거나 보내지 않고 **지금 상태**를 같은 모양으로 돌려줌 (그 사이 4-2로 severity가 바뀌었으면 바뀐 값). 다른 사용자·다른 알림에 쓴 `request_id`면 `400`
 - **보낸다고 하지 않음** (#90과 같은 원칙): 폰에 실제로 보내는 발송기(Expo 푸시, #50)가 없으면 `alert` 줄이 모두 `failed` + `NO_PUSH_SENDER`. A는 응급인데 `alert` 줄이 전부 `failed`(또는 보호자가 없어 `deliveries: []`)면 어르신께 119를 직접 안내
 - **처음 푸시는 요청 안에서** 보내고 커밋함 (트랜잭션 안에서 보내므로 커밋이 실패하면 두 번 갈 수 있음. 긴급 알림은 안 가는 것보다 두 번이 나아서 이 순서)
-- **잠금 화면**에는 긴급 알림의 유형과 감지 시각을 표시합니다. 후속 푸시는 ‘이전 알림에 안심 소식이 있어요’와 감지 시각을 표시합니다. 상세 사유, 근거 발화, 어르신의 실제 응답은 G5에서 확인합니다. 푸시 `data`는 `{"type": "guardian_alert", "alert_id", "senior_id", "kind"}`입니다.
+- **잠금 화면**에는 어르신 호칭, 알림 유형, 감지 시각을 표시합니다. 후속 푸시는 호칭과 함께 사기는 ‘이전 알림에 어르신 응답이 있어요’, 응급은 ‘이전 알림에 안심 소식이 있어요’를 표시합니다. 상세 사유, 근거 발화, 어르신의 실제 응답은 G5에서 확인합니다. 푸시 `data`는 `{"type": "guardian_alert", "alert_id", "senior_id", "kind"}`입니다.
 - **기다리던 줄** (할 일 알림과 같은 스레드): 재알림은 한 번. 보낼 때 **연결이 끊긴 보호자**(`UNLINKED`), **이미 `medium`으로 내려간 알림의 재알림**(`SEVERITY_LOWERED`), **30분 넘게 늦은 줄**(`STALE`, 서버가 꺼져 있었음)은 `canceled`
 - **G5 상세**: 근거 발화(`evidence`)는 어르신이 **긴급 알림 동의**(`consent_events`의 `emergency_alert`)를 했을 때만. 그 보호자의 발송 줄(`deliveries`)도 줌
 - **열어 본 기록**: 보호자 화면 문서의 "열어 본 기록" 규칙 그대로 (한 트랜잭션에서 그 보호자의 줄을 잠그고 → 안 보낸 줄 취소 → `opened_at`이 빈 보낸 줄에 지금 시각). 다시 열어도 처음 시각은 그대로. **G5 GET과 나눔**: 화면 데이터를 다시 불러오는 것(새로고침·재시도)이 열어 본 것으로 세지지 않게, 앱이 화면을 보여 준 뒤 한 번 부름 (mock과 같음)

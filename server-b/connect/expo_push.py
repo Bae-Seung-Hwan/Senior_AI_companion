@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .errors import invalid
-from .push import ExpoAttempt, Push, SendResult
+from .push import ExpoAttempt, Push, Sender, SendResult
 
 _API = "https://exp.host/--/api/v2/push/"
 _TOKEN = re.compile(r"Expo(?:nent)?PushToken\[[A-Za-z0-9_-]{1,192}\]")
@@ -67,8 +67,8 @@ class ExpoSender:
                 # 타임아웃 후에는 요청을 받았는지 알 수 없어 같은 푸시를 다시 보내지 않는다.
                 raise ExpoRequestError("EXPO_UNCONFIRMED") from None
 
-    def send(self, push: Push) -> SendResult:
-        started_at = datetime.now(UTC)
+    def send(self, push: Push, *, started_at: datetime | None = None) -> SendResult:
+        started_at = started_at if started_at is not None else datetime.now(UTC)
         tickets: list[tuple[str, str]] = []
         invalid_tokens: list[str] = []
         failure = "NO_PUSH_TOKEN"
@@ -117,7 +117,7 @@ class ExpoSender:
                 (now, now),
             )
             pending = conn.execute(
-                """SELECT ticket_id, push_token_id, sent_at FROM expo_push_receipts
+                """SELECT ticket_id, delivery_id, push_token_id, sent_at FROM expo_push_receipts
                    WHERE checked_at IS NULL AND next_check_at <= %s
                    ORDER BY next_check_at, ticket_id LIMIT 300 FOR UPDATE SKIP LOCKED""",
                 (now,),
@@ -129,25 +129,55 @@ class ExpoSender:
                 "UPDATE expo_push_receipts SET next_check_at = %s + interval '5 minutes' WHERE ticket_id = ANY(%s)",
                 (now, ids),
             )
-            try:
-                receipts = self._post("getReceipts", {"ids": ids})
-            except ExpoRequestError:
-                return  # 조회만 다음 차례에 재시도한다.
-            if not isinstance(receipts, dict):
-                return
+        try:
+            receipts = self._post("getReceipts", {"ids": ids})
+        except ExpoRequestError:
+            return  # 조회만 다음 차례에 재시도한다.
+        if not isinstance(receipts, dict):
+            return
+
+        delivery_ids = sorted({row["delivery_id"] for row in pending})
+        with conn.transaction():
+            # 한 발송의 티켓을 서로 다른 워커가 나눠 조회해도 마지막 결과가 전체 상태를 확정한다.
+            conn.execute(
+                "SELECT id FROM notification_deliveries WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                (delivery_ids,),
+            ).fetchall()
             for row in pending:
                 item = receipts.get(row["ticket_id"])
                 if not isinstance(item, dict) or item.get("status") not in ("ok", "error"):
                     continue
                 error = _error(item, "EXPO_RECEIPT_ERROR") if item["status"] == "error" else None
-                conn.execute("UPDATE expo_push_receipts SET checked_at = %s, error_code = %s WHERE ticket_id = %s",
-                             (now, error, row["ticket_id"]))
-                if error == _INVALID:
+                updated = conn.execute(
+                    """UPDATE expo_push_receipts SET checked_at = %s, error_code = %s
+                       WHERE ticket_id = %s AND checked_at IS NULL
+                         AND next_check_at = %s + interval '5 minutes'""",
+                    (now, error, row["ticket_id"], now),
+                )
+                if updated.rowcount and error == _INVALID:
                     conn.execute(
                         """UPDATE push_tokens SET revoked_at = %s WHERE id = %s
                            AND revoked_at IS NULL AND last_seen_at <= %s""",
                         (now, row["push_token_id"], row["sent_at"]),
                     )
+            conn.execute(
+                """UPDATE notification_deliveries d SET status = 'failed', error_code = 'EXPO_RECEIPTS_FAILED'
+                   WHERE d.id = ANY(%s) AND d.subject_type = 'alert' AND d.status = 'sent'
+                     AND EXISTS (SELECT 1 FROM expo_push_receipts r WHERE r.delivery_id = d.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM expo_push_receipts r WHERE r.delivery_id = d.id
+                         AND (r.checked_at IS NULL OR r.error_code IS NULL OR r.error_code = 'EXPO_RECEIPT_EXPIRED')
+                     )""",
+                (delivery_ids,),
+            )
+
+
+def send_push(conn, sender: Sender, push: Push) -> SendResult:
+    if isinstance(sender, ExpoSender):
+        with conn.transaction():
+            started_at = conn.execute("SELECT clock_timestamp() AS started_at").fetchone()["started_at"]
+        return sender.send(push, started_at=started_at)
+    return sender.send(push)
 
 
 def record_attempt(conn, delivery_id: int, result: SendResult) -> None:
@@ -158,7 +188,7 @@ def record_attempt(conn, delivery_id: int, result: SendResult) -> None:
         conn.execute(
             """INSERT INTO expo_push_receipts (ticket_id, delivery_id, push_token_id, sent_at, next_check_at)
                SELECT %s, d.id, p.id, %s, %s + interval '15 minutes'
-               FROM notification_deliveries d JOIN push_tokens p ON p.user_id = d.recipient_id
+               FROM notification_deliveries d CROSS JOIN push_tokens p
                WHERE d.id = %s AND p.token = %s ON CONFLICT (ticket_id) DO NOTHING""",
             (ticket, attempt.started_at, attempt.started_at, delivery_id, token),
         )

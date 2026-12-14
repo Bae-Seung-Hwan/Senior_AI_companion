@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from . import profile, reports
 from .alerts import _senior_name, quiet_until
 from .errors import invalid
-from .expo_push import record_attempt
+from .expo_push import record_attempt, send_push
 from .ids import to_ref
 from .push import Push, Sender, SendResult
 from .users import User, load_user
@@ -206,11 +206,11 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
     return Push(guardian_id, tokens, title, body, data), ids, [r["report_id"] for r in rows]
 
 
-def _send(sender: Sender, push: Push) -> SendResult:
+def _send(conn, sender: Sender, push: Push) -> SendResult:
     if sender.needs_tokens and not push.tokens:
         return SendResult(False, "NO_PUSH_TOKEN")
     try:
-        return sender.send(push)
+        return send_push(conn, sender, push)
     except Exception as e:  # noqa: BLE001 - 예외에 요약 본문이 섞이지 않게 종류만 남김
         log.warning("요약 푸시 결과 확인 실패 (%s)", type(e).__name__)
         return SendResult(False, UNCONFIRMED)
@@ -237,7 +237,7 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
                 counts[outcome] += count
                 continue
             push, ids, report_ids = claim
-            result = _send(sender, push)
+            result = _send(conn, sender, push)
             status = "sent" if result.ok else "failed"
             with conn.transaction():
                 record_attempt(conn, ids[0], result)

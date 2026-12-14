@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from psycopg import errors as pg_errors
 
 from .errors import ApiError, invalid
-from .expo_push import record_attempt
+from .expo_push import record_attempt, send_push
 from .ids import from_ref, to_ref
 from .push import Push, Sender, SendResult
 from .speech import korean_time
@@ -325,19 +325,20 @@ def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priori
         return SendResult(ok=False, error_code="NO_PUSH_TOKEN")
     title = TITLES[alert["type"]]
     if kind == "follow_up":
-        title = "이전 알림에 안심 소식이 있어요"
+        title = ("이전 알림에 어르신 응답이 있어요" if alert["type"] == "fraud"
+                 else "이전 알림에 안심 소식이 있어요")
     elif again:
         title = f"{title} · 다시 알림"
     detected = alert["detected_at"].astimezone(_tz_of(conn, alert["user_id"]))
     body = f"감지 시각 {detected.month}월 {detected.day}일 {korean_time(detected.time())}"
-    push = Push(guardian_id, tokens, title, body, {
+    push = Push(guardian_id, tokens, f"{_senior_name(conn, alert['user_id'])} · {title}", body, {
         "type": "guardian_alert",  # 앱이 G5를 엶
         "alert_id": to_ref("al", alert["id"]),
         "senior_id": to_ref("u", alert["user_id"]),
         "kind": kind,
     }, urgent=priority == "urgent")
     try:
-        return sender.send(push)
+        return send_push(conn, sender, push)
     except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
         log.warning("긴급 알림 보내기 실패: alert=al_%s guardian=u_%s (%s)", alert["id"], guardian_id,
                     type(e).__name__)

@@ -4,6 +4,7 @@ from io import BytesIO
 from urllib.error import HTTPError, URLError
 
 import psycopg
+import pytest
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from test_alerts import created
@@ -97,6 +98,7 @@ def test_retry_http_rate_limit_and_do_not_repeat_uncertain_request(monkeypatch):
     assert request.full_url.endswith("/send") and timeout == 3
     assert request.get_header("Authorization") == "Bearer bearer-token"
     [message] = json.loads(request.data)
+    assert message["ttl"] == 30 * 60
     assert (message["to"], message["channelId"], message["priority"], message["interruptionLevel"]) == (
         TOKEN, "urgent", "high", "time-sensitive",
     )
@@ -104,7 +106,18 @@ def test_retry_http_rate_limit_and_do_not_repeat_uncertain_request(monkeypatch):
     assert len(requests) == 3
 
 
-def test_alert_persists_each_ticket_and_receipts_revoke_only_current_registration(db, db_url, clock, monkeypatch):
+@pytest.mark.parametrize("second_succeeds", [False, True])
+def test_alert_persists_each_ticket_and_receipts_revoke_only_current_registration(
+    db, db_url, clock, monkeypatch, second_succeeds,
+):
+    class FastAppClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(hours=2)
+
+    monkeypatch.setattr(expo_push, "datetime", FastAppClock)
+    receipt_time = datetime.now(UTC) + timedelta(minutes=16)
+
     def post(_, path, payload):
         if path == "send":
             assert [item["to"] for item in payload] == [TOKEN, OTHER, EXPIRED]
@@ -115,7 +128,12 @@ def test_alert_persists_each_ticket_and_receipts_revoke_only_current_registratio
             ]
         assert path == "getReceipts"
         assert payload == {"ids": ["first", "second"]}
-        return {ticket: {"status": "error", "details": {"error": "DeviceNotRegistered"}} for ticket in payload["ids"]}
+        # 다른 연결에서도 HTTP 호출 전에 선점 변경이 커밋된 것이 보인다.
+        assert db.execute("SELECT min(next_check_at) FROM expo_push_receipts").fetchone()[0] == (
+            receipt_time + timedelta(minutes=5)
+        )
+        failure = {"status": "error", "details": {"error": "DeviceNotRegistered"}}
+        return {"first": failure, "second": {"status": "ok"} if second_succeeds else failure}
 
     monkeypatch.setattr(expo_push.ExpoSender, "_post", post)
     app = create_app(Settings(database_url=db_url, dev=True, server_key=SERVER_KEY, notifier="expo"))
@@ -127,10 +145,13 @@ def test_alert_persists_each_ticket_and_receipts_revoke_only_current_registratio
         assert register(client).status_code == 200  # 첫 기기는 발송 뒤 새로 등록함
 
     with psycopg.connect(db_url, row_factory=dict_row) as conn:
-        expo_push.ExpoSender().check_receipts(conn, datetime.now(UTC) + timedelta(minutes=16))
+        expo_push.ExpoSender().check_receipts(conn, receipt_time)
     assert db.execute("SELECT ticket_id, error_code FROM expo_push_receipts ORDER BY ticket_id").fetchall() == [
-        ("first", "DeviceNotRegistered"), ("second", "DeviceNotRegistered"),
+        ("first", "DeviceNotRegistered"), ("second", None if second_succeeds else "DeviceNotRegistered"),
     ]
     assert db.execute("SELECT token, revoked_at IS NOT NULL FROM push_tokens ORDER BY id").fetchall() == [
-        (TOKEN, False), (OTHER, True), (EXPIRED, True),
+        (TOKEN, False), (OTHER, not second_succeeds), (EXPIRED, True),
     ]
+    assert db.execute("SELECT status, error_code FROM notification_deliveries WHERE kind = 'alert'").fetchone() == (
+        ("sent", None) if second_succeeds else ("failed", "EXPO_RECEIPTS_FAILED")
+    )

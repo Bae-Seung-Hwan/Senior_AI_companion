@@ -31,7 +31,7 @@ from psycopg.rows import dict_row
 
 from . import alerts, reminders, report_delivery
 from .errors import ApiError
-from .expo_push import ExpoSender, record_attempt
+from .expo_push import ExpoSender, record_attempt, send_push
 from .ids import to_ref
 from .occurrences import clock_of
 from .push import LogSender, Push, Sender, SendResult
@@ -149,7 +149,10 @@ class Notifier:
                     if n:
                         counts[f"report_{k}"] = n
             if not conn.broken and isinstance(self.sender, ExpoSender):
-                self.sender.check_receipts(conn, now)
+                try:
+                    self.sender.check_receipts(conn, now)
+                except psycopg.Error as e:
+                    log.error("푸시 영수증 처리 실패 (%s)", _fail(e))
         if any(counts.values()):
             log.info("알림: %s", counts)
         return counts
@@ -203,7 +206,7 @@ class Notifier:
     def _send(self, conn, row: dict, claim: Claim, now: datetime) -> str:
         """커밋한 뒤 보내고 결과를 적음. 여기서 나는 오류는 이 줄에서 끝냄 (줄은 이미 `sent`라 다시 고르지 않음)."""
         try:
-            result = self.sender.send(claim.push)
+            result = send_push(conn, self.sender, claim.push)
         except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
             log.warning("할 일 알림 보내기 실패: reminder=r_%s (%s)", row["id"], _fail(e))
             result = SendResult(ok=False, error_code="SEND_ERROR")
