@@ -22,6 +22,7 @@ it('A에 말 한 마디를 보내고 답을 앱 모양으로', async () => {
     action: null,
     warning: null,
     todoCard: null,
+    todoCardId: null,
     todoResult: null,
   });
   const [url, init] = fetch.mock.calls[0];
@@ -123,7 +124,12 @@ it('할 일 확인 카드(T5)와 끝난 카드 결과를 앱 모양으로, 모�
     todoResult: { cardId: 'tc_0', result: 'already', existingTodoId: 't_7', todoId: null, reminder: false },
   });
   respond({ ...base, todo_card: { ...card, stage: 'other' }, todo_result: { card_id: 'tc_0', result: 'maybe' } });
-  await expect(sendTurn('u_123', '…', 'm_2', null)).resolves.toMatchObject({ todoCard: null, todoResult: null });
+  // 모르는 단계면 카드는 그리지 않지만 card_id는 둠 (다음 말에 실어 보내 말로는 대답할 수 있게)
+  await expect(sendTurn('u_123', '…', 'm_2', null)).resolves.toMatchObject({
+    todoCard: null,
+    todoCardId: 'tc_1',
+    todoResult: null,
+  });
 });
 
 it('카드 버튼은 todo-answer로 보내고, 지난 카드면(409 CARD_GONE) null', async () => {

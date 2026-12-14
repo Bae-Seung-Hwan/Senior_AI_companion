@@ -657,8 +657,6 @@ class SeventhReviewTest(unittest.TestCase):
         self.assertEqual(c.handle("그거 말고 일곱 시 말고"), "혈압약은 몇 시로 알려 드릴까요?")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 def carded(extractor, api=None):
@@ -756,3 +754,7 @@ class CardTest(unittest.TestCase):
         c.handle("글쎄")
         self.assertEqual(c.closed, {"card_id": "tc_1", "result": "not_registered"})
         self.assertIsNone(c.card())
+
+
+if __name__ == "__main__":
+    unittest.main()

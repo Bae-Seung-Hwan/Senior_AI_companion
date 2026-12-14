@@ -61,6 +61,11 @@ export type TurnReply = {
   action: CallAction | null;
   warning: Warning | null;
   todoCard: TodoCard | null;
+  /**
+   * A가 대답을 기다리는 카드의 card_id. 앱이 모르는 단계라 카드를 그리지 않아도(todoCard null) 있음 →
+   * 다음 말에 실어 보내서 말로는 대답할 수 있게 (없으면 A가 그 카드를 못 보신 것으로 보고 같은 질문을 되풀이)
+   */
+  todoCardId?: string | null;
   todoResult: TodoResult | null;
 };
 
@@ -107,7 +112,7 @@ type RawTodoResult = {
 
 const RESULTS: readonly string[] = ['registered', 'already', 'declined', 'not_registered', 'failed'];
 
-/** 모르는 단계면 카드를 띄우지 않음 (말로는 대답할 수 있음) */
+/** 모르는 단계면 카드를 띄우지 않음 (말로는 대답할 수 있음: card_id는 todoCardId로 따로 둠) */
 function toTodoCard(raw: RawTodoCard | null | undefined): TodoCard | null {
   if (!raw || (raw.stage !== 'confirm' && raw.stage !== 'ask_time')) return null;
   return {
@@ -149,6 +154,7 @@ function toReply(data: RawReply): TurnReply {
     action: data.action && ACTIONS.includes(data.action) ? (data.action as CallAction) : null,
     warning: toWarning(data.warning),
     todoCard: toTodoCard(data.todo_card),
+    todoCardId: typeof data.todo_card?.card_id === 'string' ? data.todo_card.card_id : null,
     todoResult: toTodoResult(data.todo_result),
   };
 }

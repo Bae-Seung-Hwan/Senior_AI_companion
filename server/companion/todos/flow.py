@@ -111,13 +111,12 @@ class TodoConversation:
 
     def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> str | None:
         """seen_card: 앱이 이 말을 들을 때 보여 주던 카드의 card_id (없으면 None). 주지 않으면(UNSEEN) 확인하지 않는다."""
-        # 앱이 아직 앞 카드를 보여 주고 있으면 그 카드의 결과를 못 받은 것 → 이번 답에 다시 실어 보냄 (결과 줄을 그리게)
-        missed = self.last_closed if (
-            seen_card is not UNSEEN and self.last_closed is not None and seen_card == self.last_closed["card_id"]
-        ) else None
+        missed = self.missed(seen_card)
         self.closed = None
         if seen_card is not UNSEEN and self.stage is not None and seen_card != self.card_id:
-            # 어르신은 지금 카드를 못 보셨다 (앞 카드가 남았거나 카드가 없음) → 대답으로 읽지 않고 지금 카드를 다시 여쭘
+            # 어르신은 지금 카드를 못 보셨다 (앞 카드가 남았거나 카드가 없음) → 대답으로 읽지 않고 지금 카드를 다시 여쭘.
+            # 같은 말에 새 할 일이 있으면("모레 은행도 가야 해") 뒤에 줄 세움 (버리지 않게)
+            self._collect(text, message_id, skip=self.current)
             self.recent.append(text)
             self.closed = missed
             return self._question()
@@ -132,6 +131,12 @@ class TodoConversation:
             self._refresh_card()
             if self.closed is None:
                 self.closed = missed
+
+    def missed(self, seen_card=UNSEEN) -> dict | None:
+        """앱이 아직 마지막으로 끝난 카드를 보여 주고 있으면 그 결과 (응답을 못 받음 → 다음 답에 다시 실어 결과 줄을 그리게)."""
+        if seen_card is UNSEEN or self.last_closed is None or seen_card != self.last_closed["card_id"]:
+            return None
+        return self.last_closed
 
     def accepts(self, card_id: str, button: str) -> bool:
         """지금 카드의 그 단계 버튼인지 (answer()가 처리할지)."""

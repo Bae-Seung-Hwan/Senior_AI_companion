@@ -101,20 +101,23 @@ class TurnRouter:
         warning = self.safety.warning()
         # 할 일 카드는 다른 흐름이 답해도 그대로 기다림 → 답마다 지금 카드를 실어 보냄 (앱이 카드를 계속 보이게)
         card = self.todos.card() if self.todos is not None else None
+        # 할 일 흐름이 이 말을 받지 않아도, 앱이 못 받은 앞 카드의 결과는 실어 보냄 (결과 줄이 영영 빠지지 않게)
+        missed = self.todos.missed(seen_card) if self.todos is not None and seen_card is not UNSEEN else None
         if said is not None:
             # 사기·응급 경고와 그 대답은 횟수에 세지 않는다 (명세 6 "세지 않는 것")
             self._overheard(text)
-            return Turn(said, SAFETY, conv.conversation_id, action, warning, card)
+            return Turn(said, SAFETY, conv.conversation_id, action, warning, card, missed)
 
         admission = self.usage.admit(conv)
         if admission in (NO_ACCOUNT, CLOSED):
             self._overheard(text)
+        # 오늘 대화를 마무리했으면 할 일 카드도 내린다 (말로는 대답할 수 없는데 버튼만 받으면 안 되므로)
         if admission == NO_ACCOUNT:
-            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning, card)
+            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning, None, missed)
         if admission == CLOSED:
             line = usage_speech.closing_again() if conv.closing_said else usage_speech.closing()
             conv.closing_said = True
-            return Turn(line, USAGE, conv.conversation_id, action, warning, card)
+            return Turn(line, USAGE, conv.conversation_id, action, warning, None, missed)
 
         if self.interests is not None:
             self.interests.hear(text, message_id)  # 모으기만 함 (네트워크 없음)
@@ -145,6 +148,8 @@ class TurnRouter:
                 return None
             if not todos.accepts(card_id, button):
                 return None
+            if conv.admission in (CLOSED, NO_ACCOUNT):
+                return None  # 오늘 대화를 마무리함: 말로 한 대답처럼 버튼도 받지 않음 (등록하지 않고, 대화를 늘리지 않음)
             conv.last_at = now
         said = todos.answer(card_id, button, message_id)
         if said is None:

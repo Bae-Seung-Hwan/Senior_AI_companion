@@ -793,18 +793,19 @@ class ApiServerFlushTest(unittest.TestCase):
             self.assertTrue(calls.wait(2))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
-def todo_session(*drafts, api=None, clock=None):
-    """실제 할 일 흐름(TodoConversation)에 가짜 추출기·B를 붙인 세션."""
+def todo_session(*drafts, api=None, clock=None, later=(), safety=None):
+    """실제 할 일 흐름(TodoConversation)에 가짜 추출기·B를 붙인 세션.
+
+    drafts: 첫 말에서 뽑힐 할 일. later: 그 뒤 말마다 뽑힐 할 일 목록들. safety: 사기·응급 흐름 (기본은 답하지 않음)
+    """
     from tests.test_flow import FakeApi, FakeExtractor, carded
     from tests.test_usage import FakeSafety
 
     api, clock = api or FakeApi(), clock or Clock(NOW)
-    r = TurnRouter(usage=gate(FakeUsageApi(), clock), make_safety=lambda cid: FakeSafety(),
-                   make_todos=lambda cid: carded(FakeExtractor(list(drafts)), api), run_later=lambda job: job())
+    r = TurnRouter(usage=gate(FakeUsageApi(), clock), make_safety=lambda cid: safety or FakeSafety(),
+                   make_todos=lambda cid: carded(FakeExtractor(list(drafts), *later), api), run_later=lambda job: job())
     log = ConversationLog("u_123")
     s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=log, users=FakeUsers(), clock=clock)
     return s, api, log
@@ -856,6 +857,37 @@ class TodoCardSessionTest(unittest.TestCase):
                          ("chat", None, "registered"))
         self.assertIsNone(s.handle("고마워요", "m_4", seen_card=None).todo_result)  # 이미 받았으면 다시 보내지 않음
         self.assertEqual(len(api.bodies), 1)
+
+    def test_지난_카드를_보고_한_말의_새_할_일은_줄_세움(self):
+        # 자체 리뷰: 다시 여쭐 때 같은 말의 새 할 일("모레 은행도")을 버리면 안 됨
+        from tests.test_flow import BANK, DENTIST
+
+        s, api, _ = todo_session(DENTIST, later=[[BANK]])
+        s.handle("내일 치과 가", "m_1")
+        again = s.handle("모레 은행 가야 해", "m_2", seen_card=None)
+        self.assertEqual((again.todo_card["card_id"], again.todo_card["more"]), ("tc_1", True))
+        self.assertEqual(s.answer_todo("tc_1", "yes", "m_3").todo_card["title"], "은행 가기")
+
+    def test_경고가_답해도_못_받은_결과는_실어_보냄(self):
+        # 자체 리뷰: 다음 말을 사기·응급 흐름이 받으면 결과 줄이 영영 빠졌음
+        from tests.test_flow import DENTIST, PILL
+        from tests.test_usage import FakeSafety
+
+        s, _, _ = todo_session(DENTIST, PILL, safety=FakeSafety({"돈 보내래요": "잠깐만요."}))
+        s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
+        s.answer_todo("tc_1", "yes", "m_2")  # 앱은 이 응답을 못 받음
+        warned = s.handle("돈 보내래요", "m_3", seen_card="tc_1")
+        self.assertEqual((warned.text, warned.todo_result["card_id"], warned.todo_card["card_id"]),
+                         ("잠깐만요.", "tc_1", "tc_2"))
+
+    def test_오늘_대화를_마무리했으면_카드_버튼도_받지_않음(self):
+        from tests.test_flow import DENTIST
+
+        s, api, _ = todo_session(DENTIST)
+        s.handle("내일 치과 가", "m_1")
+        s.router.conversation.admission = "closed"  # 오늘 횟수를 다 씀
+        self.assertIsNone(s.answer_todo("tc_1", "yes", "m_2"))
+        self.assertEqual(api.bodies, [])
 
     def test_지난_카드의_버튼은_대화를_이어_가지_않음(self):
         # 리뷰 P3: 받지 않는 버튼 요청이 마지막으로 말한 때를 바꾸면 대화가 끝없이 이어짐
@@ -942,3 +974,7 @@ class ApiServerTodoCardTest(unittest.TestCase):
                      {"user_id": "u_123", "card_id": "tc_1", "answer": "yes"}):
             status, resp = self.post("/conversation/todo-answer", body)
             self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
+
+
+if __name__ == "__main__":
+    unittest.main()

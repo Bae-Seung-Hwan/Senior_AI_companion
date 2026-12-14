@@ -38,24 +38,24 @@ it('결과 한 줄: 알림 시각·알림 없음·준비 중, 이미 있음은 �
   expect(cardOutcome(card, result({ nextAt: at, reminder: true }), '2026-11-28')).toEqual({
     head: '✔ 등록해 두었어요',
     detail: '오후 3시 반에 알려 드려요',
-    link: { label: '할 일 보기 ›', todoId: 't_1' }, // 내일 할 일은 오늘 할 일에 없어서 그 할 일로
+    link: { label: '할 일 보기', todoId: 't_1' }, // 내일 할 일은 오늘 할 일에 없어서 그 할 일로
   });
   expect(cardOutcome(card, result({ nextAt: at }), '2026-11-29')?.detail).toBe('알림은 아직 준비 중이에요');
   expect(cardOutcome(card, result({}), '2026-11-29')).toMatchObject({
     detail: '알림 없음',
-    link: { label: '오늘 할 일 보기 ›' },
+    link: { label: '오늘 할 일 보기' },
   });
   const repeating = (repeatPhrase: string) => ({ ...card, date: null, datePhrase: null, repeatPhrase });
-  expect(cardOutcome(repeating('매일'), result({}), '2026-11-28')?.link?.label).toBe('오늘 할 일 보기 ›');
+  expect(cardOutcome(repeating('매일'), result({}), '2026-11-28')?.link?.label).toBe('오늘 할 일 보기');
   expect(cardOutcome(repeating('매주 월요일'), result({}), '2026-11-28')?.link).toEqual({
-    label: '할 일 보기 ›',
+    label: '할 일 보기',
     todoId: 't_1',
   });
   expect(cardOutcome(card, result({ todoId: null }), '2026-11-28')?.link).toBeNull(); // 열 할 일을 모르면 링크 없음
   expect(cardOutcome(card, result({ result: 'already', existingTodoId: 't_7' }), '2026-11-28')).toEqual({
     head: '이미 등록돼 있어요',
     detail: null,
-    link: { label: '보기 ›', todoId: 't_7' },
+    link: { label: '보기', todoId: 't_7' },
   });
   expect(cardOutcome(card, result({ result: 'not_registered' }), '2026-11-28')?.head).toBe('등록하지 않음');
   expect(cardOutcome(card, result({ result: 'failed' }), '2026-11-28')).toBeNull();

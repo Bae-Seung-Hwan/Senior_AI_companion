@@ -503,7 +503,7 @@ describe('말로 등록 확인 카드 (T5)', () => {
     }
     expect(screen.queryByRole('button', { name: '네' })).toBeNull(); // 지난 카드에는 버튼이 없음
     // 내일 할 일은 오늘 할 일에 없으므로 그 할 일을 바로 엶
-    await fireEvent.press(screen.getByRole('button', { name: '할 일 보기 ›' }));
+    await fireEvent.press(screen.getByRole('button', { name: '할 일 보기' }));
     expect(mockPush).toHaveBeenCalledWith({ pathname: '/senior/todos/[id]', params: { id: 't_1' } });
   });
 
@@ -513,6 +513,7 @@ describe('말로 등록 확인 카드 (T5)', () => {
     await fireEvent.press(screen.getByRole('button', { name: '아니요' }));
     expect(screen.queryByText('등록해 드릴까요?')).toBeNull();
     expect(screen.queryByText('등록하지 않음')).toBeNull();
+    expect(screen.queryByText('아니요')).toBeNull(); // 받지 않은 버튼을 대화에 남기지 않음
   });
 
   it('응답을 못 받으면 같은 버튼을 다시 누를 때 같은 message_id로', async () => {

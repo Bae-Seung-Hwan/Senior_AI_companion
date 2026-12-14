@@ -68,15 +68,15 @@ export function cardOutcome(card: TodoCard, result: TodoResult, today: string): 
       // 오늘 할 일에 바로 보이는 것(오늘 날짜, 매일)만 "오늘 할 일 보기"(T1). 내일 이후·매주(오늘이 그 요일인지 모름)는
       // 오늘 할 일에 없을 수 있어서 그 할 일(T2)을 바로 엶
       const shownToday = card.repeatPhrase ? card.repeatPhrase === '매일' : card.date === today;
-      if (shownToday) return { head: '✔ 등록해 두었어요', detail, link: { label: '오늘 할 일 보기 ›', todoId: null } };
-      const link = result.todoId ? { label: '할 일 보기 ›', todoId: result.todoId } : null;
+      if (shownToday) return { head: '✔ 등록해 두었어요', detail, link: { label: '오늘 할 일 보기', todoId: null } };
+      const link = result.todoId ? { label: '할 일 보기', todoId: result.todoId } : null;
       return { head: '✔ 등록해 두었어요', detail, link };
     }
     case 'already':
       return {
         head: '이미 등록돼 있어요',
         detail: null,
-        link: result.existingTodoId ? { label: '보기 ›', todoId: result.existingTodoId } : null,
+        link: result.existingTodoId ? { label: '보기', todoId: result.existingTodoId } : null,
       };
     case 'declined':
     case 'not_registered':
