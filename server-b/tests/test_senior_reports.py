@@ -39,6 +39,39 @@ def test_role_and_dev_gate(client, db_url, clock):
             assert error(prod.get(path, params={"user_id": "u_123"})) == (401, "UNAUTHORIZED")
 
 
+def test_list_cursor_uses_exclusive_date_and_only_own_reports(client, db):
+    old = report(db, day="2026-12-01", status=None)
+    middle = report(db, day="2026-12-02", status=None)
+    recent = report(db, day="2026-12-04", status=None)
+    db.execute("INSERT INTO users (id, role, name) OVERRIDING SYSTEM VALUE VALUES (124, 'senior', '다른 어르신')")
+    db.execute(
+        "INSERT INTO daily_reports (user_id, date, brief, mood_level, generated_at)"
+        " VALUES (124, '2026-12-03', '다른 요약', 'good', now())",
+    )
+    params = {"user_id": "u_123", "limit": 2}
+    page = client.get(PATH, params=params).json()
+    assert [r["report_id"] for r in page["reports"]] == [recent, middle]
+    assert page["next_before"] == "2026-12-02"
+    last_page = client.get(PATH, params={**params, "before": page["next_before"]}).json()
+    assert [r["report_id"] for r in last_page["reports"]] == [old]
+    assert "next_before" not in last_page
+
+
+def test_list_default_window_is_bounded(client, db):
+    db.execute(
+        "INSERT INTO daily_reports (user_id, date, brief, mood_level, generated_at)"
+        " SELECT 123, DATE '2026-01-01' + n, '요약', 'good', now() FROM generate_series(0, 60) AS n",
+    )
+    page = client.get(PATH, params={"user_id": "u_123"}).json()
+    assert len(page["reports"]) == 60
+    assert page["reports"][-1]["date"] == page["next_before"] == "2026-01-02"
+
+
+@pytest.mark.parametrize("query", [{"limit": 0}, {"limit": 101}, {"before": "2026-02-30"}])
+def test_list_rejects_invalid_page_parameters(client, query):
+    assert error(client.get(PATH, params={"user_id": "u_123", **query})) == (400, "INVALID_REQUEST")
+
+
 @pytest.mark.parametrize("status", ["queued", "scheduled"])
 def test_pending_details_and_read_only(client, db, status):
     rid = report(db, status=status, brief="하루 요약")

@@ -1,5 +1,7 @@
 """어르신 앱 하루 요약 목록·상세 (#121, R2·R1)."""
 
+from datetime import date
+
 from . import guardian_reports, guardians, reports
 from .errors import ApiError
 from .ids import from_ref, to_ref
@@ -10,12 +12,17 @@ def _summary(row: dict) -> dict:
     return {"report_id": to_ref("r", row["id"]), "date": row["date"].isoformat(), "brief": row["brief"]}
 
 
-def senior_list(conn, senior: User) -> dict:
+def senior_list(conn, senior: User, *, limit: int, before: date | None) -> dict:
     rows = conn.execute(
-        "SELECT id, date, brief FROM daily_reports WHERE user_id = %s ORDER BY date DESC",
-        (senior.id,),
+        "SELECT id, date, brief FROM daily_reports"
+        " WHERE user_id = %s AND date < COALESCE(%s::date, 'infinity'::date)"
+        " ORDER BY date DESC LIMIT %s",
+        (senior.id, before, limit + 1),
     ).fetchall()
-    return {"reports": [_summary(row) for row in rows]}
+    result = {"reports": [_summary(row) for row in rows[:limit]]}
+    if len(rows) > limit:
+        result["next_before"] = rows[limit - 1]["date"].isoformat()
+    return result
 
 
 def senior_detail(conn, senior: User, report_ref: str) -> dict:

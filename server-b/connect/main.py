@@ -16,7 +16,7 @@
     POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
     PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
     POST   /guardian-reports/daily                         명세 3 하루 요약 저장·예약 (A → B, 서버 키)
-    GET    /senior/reports?user_id=…                       내 하루 요약 목록, 최근 날짜부터 (R2, 앱)
+    GET    /senior/reports?user_id=…&limit=…&before=…     내 하루 요약 목록, 최근 날짜부터 (R2, 앱)
     GET    /senior/reports/{report_id}?user_id=…           내 하루 요약 상세와 칸별 공유 상태 (R1, 앱)
     GET    /guardian/seniors?user_id=…                     연결된 어르신의 호칭·번호 (G1, 앱)
     GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
@@ -42,11 +42,11 @@ import json
 import logging
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any
 
 import psycopg
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
@@ -272,9 +272,15 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         return JSONResponse(resp, status_code=status)
 
     @app.get("/senior/reports")
-    def list_senior_reports(conn: Db, settings: Conf, user_id: str | None = None):
+    def list_senior_reports(
+        conn: Db,
+        settings: Conf,
+        user_id: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 60,
+        before: date | None = None,
+    ):
         user = reports.require_senior(load_user(conn, app_user_ref(user_id, settings)))
-        return senior_reports.senior_list(conn, user)
+        return senior_reports.senior_list(conn, user, limit=limit, before=before)
 
     @app.get("/senior/reports/{report_id}")
     def senior_report_detail(report_id: str, conn: Db, settings: Conf, user_id: str | None = None):

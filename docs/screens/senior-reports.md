@@ -135,6 +135,8 @@ A의 요약은 **보호자에게 쓰는 글**이지만 주어 없이 "~하셨어
 | `GET /senior/reports?user_id=` | R2 | `{"reports": [...]}`. 보호자에게 아직 안 간 요약을 포함해 최근 날짜부터. `report_id`, `date`, `brief` |
 | `GET /senior/reports/{report_id}?user_id=` | R1 | 모든 칸 + `completed_todos` + 칸마다 공유 표시. 아래 모양 |
 
+R2 목록은 한 번에 최근 60개를 반환합니다. `limit`은 1~100이고 `before=YYYY-MM-DD`를 지정하면 그날보다 앞선 요약만 반환합니다. 더 오래된 요약이 있으면 응답에 `next_before`가 있으며, 다음 요청의 `before`에 이 값을 넣습니다.
+
 ```json
 {
   "report_id": "r_1",
