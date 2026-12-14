@@ -26,7 +26,7 @@ npm start          # = expo start --go. QR 코드 → 폰의 Expo Go, 또는 i /
 npm run dev        # = expo start --dev-client. development build를 설치한 폰·에뮬레이터용
 ```
 
-`expo-dev-client`가 들어 있어서 `--go` 없이 `npx expo start`를 하면 Expo Go가 아니라 development build를 엽니다. Expo Go로 볼 때는 `npm start`(또는 `npx expo start --go`)를 씁니다. `npx expo prebuild`/`run:android`를 돌리면 `package.json`의 `android`·`ios` 스크립트가 `expo run:*`로 바뀌니, 그 뒤 Expo Go는 `npm start`로 엽니다.
+`expo-dev-client`가 들어 있어서 `--go` 없이 `npx expo start`를 하면 Expo Go가 아니라 development build를 엽니다. Expo Go로 볼 때는 `npm start`(또는 `npx expo start --go`)를 씁니다. `npx expo prebuild`/`run:android`를 돌려도 `package.json` 스크립트는 그대로입니다 (`--go`가 붙어 있으면 Expo CLI가 바꾸지 않음). 기기에 빌드해 설치할 때는 `npx expo run:android`를 직접 씁니다.
 
 mock은 데이터가 비어 있게 시작합니다. 화면에 뭔가 보이게 하려면 `tools/mocks/README.md`의 `curl` 예시로 할 일·요약·알림을 하나씩 넣어 주세요 (사용자는 `u_123`).
 
@@ -63,6 +63,7 @@ EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 Android SDK(`ANDROID_HOME`)와 JDK 17 이상이 있어야 합니다. 폰은 개발자 옵션에서 **USB 디버깅**을 켜고 연결한 뒤 `adb devices`에 보이는지 확인합니다.
 
 mock·서버를 컴퓨터에 띄운 채로, 폰의 `127.0.0.1:포트`를 컴퓨터로 돌립니다 (IP를 안 바꿔도 됨. 다시 꽂으면 또 해야 함).
+실기기와 에뮬레이터가 함께 연결돼 있으면 아래 "기기가 여럿일 때"처럼 기기를 골라야 합니다.
 
 ```powershell
 # PowerShell
@@ -76,6 +77,21 @@ for p in 8040 8042 8045 8048 8049 8100; do adb reverse tcp:$p tcp:$p; done
 
 ```bash
 npx expo run:android   # 처음엔 몇 분 걸림. 설치 뒤 Metro에 붙어서 열림
+```
+
+**기기가 여럿일 때** (실기기 + 에뮬레이터): `adb reverse`가 `more than one device/emulator`로 실패하고, Expo CLI가 다른 기기에 설치할 수 있습니다. `adb devices`로 일련번호를 보고 같은 기기를 고릅니다.
+
+```powershell
+adb devices                                   # 예: R3CN90ABCDE  device / emulator-5554  device
+$s = "R3CN90ABCDE"
+8040,8042,8045,8048,8049,8100 | ForEach-Object { adb -s $s reverse "tcp:$_" "tcp:$_" }
+npx expo run:android --device $s
+```
+
+```bash
+s=R3CN90ABCDE
+for p in 8040 8042 8045 8048 8049 8100; do adb -s $s reverse tcp:$p tcp:$p; done
+npx expo run:android --device $s
 ```
 
 **Windows에서 `Filename longer than 260 characters`로 빌드가 깨지면**: SDK 기본 CMake 3.22.1의 ninja가 긴 경로를 못 다뤄서입니다 (reanimated·gesture-handler의 C++ 경로가 깊음). Windows 긴 경로(`LongPathsEnabled=1`)를 켜고, Android Studio SDK Manager → SDK Tools → "Show Package Details"에서 **CMake 3.31.6**(ninja 1.12)을 설치한 뒤 `android/local.properties`에 넣습니다. `subst`로 짧은 드라이브를 만드는 방법은 빌드가 실제 경로로 되돌려서 안 됩니다.
@@ -99,6 +115,12 @@ npx eas-cli@latest device:create          # 폰을 등록 (폰에서 링크를 �
 npx eas-cli@latest build --profile development --platform ios
 npm run dev                               # = expo start --dev-client. 설치한 앱을 열고 이 서버에 붙임
 ```
+
+빌드가 끝나면 설치 순서:
+
+1. 빌드가 끝날 때 터미널에 나오는 **설치 링크·QR**(또는 expo.dev의 그 빌드 페이지)을 iPhone 카메라로 열어 앱을 설치합니다. `device:create`로 등록한 폰에만 설치됩니다
+2. **iOS 16 이상은 개발자 모드를 켜야 앱이 열립니다**: 설정 → 개인정보 보호 및 보안 → 개발자 모드 → 켬 → 재시동 → 켜겠냐는 창에서 "켬". 메뉴가 안 보이면 설치한 앱을 한 번 눌러 열려고 하면 나타납니다 ([Expo 안내](https://docs.expo.dev/guides/ios-developer-mode/))
+3. 컴퓨터에서 `npm run dev`를 띄우고, 폰에서 설치한 앱을 열어 같은 Wi‑Fi의 개발 서버를 고릅니다 (안 보이면 앱의 "Enter URL manually"에 `http://<컴퓨터 IP>:8081`)
 
 iPhone은 `adb reverse`가 없어서 폰의 `127.0.0.1`이 폰 자신입니다. 서버를 모두 LAN에 열고 `app/.env.local`에 컴퓨터 IP를 넣습니다. **A 대화 API를 빼먹으면 말하기 → 답변이 안 됩니다** (A도 기본은 컴퓨터 안에서만 받음).
 
