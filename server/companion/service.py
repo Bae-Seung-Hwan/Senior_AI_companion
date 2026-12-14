@@ -30,6 +30,7 @@ from .chat.store import AI, SENIOR, ConversationLog, DbConversationLog
 from .clock import KST
 from .conversation import TurnRouter
 from .safety.flow import CHOSEN
+from .todos.flow import UNSEEN
 from .users import UserApi, UserProfile
 
 log = logging.getLogger(__name__)
@@ -73,11 +74,12 @@ class CompanionSession:
         self.lock = threading.Lock()  # 한 분의 말은 차례로 처리 (흐름마다 상태가 있음)
         self.answered: OrderedDict[str, Reply] = OrderedDict()  # 앱이 준 message_id → 그때 한 답
 
-    def handle(self, text: str, message_id: str | None = None) -> Reply:
+    def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> Reply:
+        """seen_card: 앱이 이 말을 들을 때 보여 주던 할 일 카드의 card_id (없으면 None). todos/flow.py handle 참고."""
         with self.lock:  # 다시 보낸 요청이 처리 중에 와도 앞 요청이 끝난 뒤 아래에서 걸러짐
             if message_id is not None and message_id in self.answered:
                 return self.answered[message_id]  # 다시 처리하지도, 다시 기록하지도 않음
-            reply = self._handle(text, message_id)
+            reply = self._handle(text, message_id, seen_card)
             if message_id is not None:
                 self.answered[message_id] = reply
                 if len(self.answered) > REMEMBER_REPLIES:
@@ -115,10 +117,13 @@ class CompanionSession:
                 self.answered.popitem(last=False)
             return CHOSEN, reply
 
-    def _handle(self, text: str, message_id: str | None) -> Reply:
+    def _handle(self, text: str, message_id: str | None, seen_card=UNSEEN) -> Reply:
         message_id = message_id or self.new_message_id()
         heard_at = self.clock()
-        turn = self.router.handle(text, message_id)  # 여기서 예외면 아직 한 일이 없을 수 있어 기억하지 않음
+        if seen_card is UNSEEN:
+            turn = self.router.handle(text, message_id)
+        else:
+            turn = self.router.handle(text, message_id, seen_card=seen_card)  # 여기서 예외면 아직 한 일이 없을 수 있어 기억하지 않음
         conv = self.router.conversation
         try:
             return self._answer(text, turn, conv, heard_at)

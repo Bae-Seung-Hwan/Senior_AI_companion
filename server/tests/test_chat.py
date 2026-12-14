@@ -844,6 +844,40 @@ class TodoCardSessionTest(unittest.TestCase):
         s.flush()
         self.assertIsNone(s.answer_todo("tc_x", "yes", "m_4"))
 
+    def test_지난_카드의_버튼은_대화를_이어_가지_않음(self):
+        # 리뷰 P3: 받지 않는 버튼 요청이 마지막으로 말한 때를 바꾸면 대화가 끝없이 이어짐
+        from tests.test_flow import DENTIST
+
+        clock = Clock(NOW)
+        s, api, _ = todo_session(DENTIST, clock=clock)
+        s.handle("내일 치과 가", "m_1")
+        clock.advance(minutes=9)
+        self.assertIsNone(s.answer_todo("tc_9", "yes", "m_2"))  # 지난 카드
+        self.assertIsNone(s.answer_todo("tc_1", "morning", "m_3"))  # 이 단계의 버튼이 아님
+        clock.advance(minutes=2)  # 말한 지 11분
+        s.flush()
+        self.assertIsNone(s.answer_todo("tc_1", "yes", "m_4"))
+        self.assertEqual(api.bodies, [])
+
+    def test_앞_카드를_보고_한_말은_다음_카드의_대답이_아님(self):
+        # 리뷰 P1: 버튼("네")은 처리됐는데 앱이 응답을 못 받아 앞 카드가 남은 채 "네"라고 하시면
+        # 그 말이 다음 할 일 등록이 되면 안 됨 → 지금 카드를 다시 여쭘
+        from tests.test_flow import DENTIST, PILL
+
+        s, api, _ = todo_session(DENTIST, PILL)
+        s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
+        nxt = s.answer_todo("tc_1", "yes", "m_2").todo_card  # 앱은 이 응답을 못 받음
+        stale = s.handle("네", "m_3", seen_card="tc_1")
+        self.assertEqual((stale.handled_by, stale.todo_card, stale.todo_result), ("todos", nxt, None))
+        self.assertIn("혈압약", stale.text)
+        self.assertEqual(len(api.bodies), 1)
+        # 카드가 없는 화면에서 한 말도 마찬가지 (카드를 못 보셨음)
+        self.assertEqual(s.handle("네", "m_4", seen_card=None).todo_card, nxt)
+        self.assertEqual(len(api.bodies), 1)
+        # 지금 카드를 보고 하신 말은 대답으로 받음
+        done = s.handle("네", "m_5", seen_card=nxt["card_id"])
+        self.assertEqual((done.todo_result["result"], len(api.bodies)), ("registered", 2))
+
 
 class ApiServerTodoCardTest(unittest.TestCase):
     def setUp(self):
@@ -872,6 +906,18 @@ class ApiServerTodoCardTest(unittest.TestCase):
         status, body = self.post("/conversation/todo-answer",
                                  {"user_id": "u_123", "card_id": "tc_1", "answer": "no", "message_id": "m_3"})
         self.assertEqual((status, body["error"]["code"]), (409, "CARD_GONE"))
+
+    def test_말에도_보고_있던_카드를_실어_보냄(self):
+        self.post("/conversation/turns", {"user_id": "u_123", "text": "내일 치과 가", "message_id": "m_1"})
+        status, body = self.post("/conversation/turns",
+                                 {"user_id": "u_123", "text": "네", "message_id": "m_2", "card_id": None})
+        self.assertEqual((status, body["todo_card"]["card_id"], body["todo_result"]), (200, "tc_1", None))
+        status, body = self.post("/conversation/turns",
+                                 {"user_id": "u_123", "text": "네", "message_id": "m_3", "card_id": "tc_1"})
+        self.assertEqual((status, body["todo_result"]["result"]), (200, "registered"))
+        status, body = self.post("/conversation/turns",
+                                 {"user_id": "u_123", "text": "네", "message_id": "m_4", "card_id": "tc 1"})
+        self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"))
 
     def test_잘못된_대답(self):
         for body in ({"user_id": "u_123", "card_id": "tc_1", "answer": "maybe", "message_id": "m_1"},

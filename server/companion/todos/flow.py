@@ -14,6 +14,8 @@ handle()이 None을 돌려주면 할 일과 상관없는 말이므로 일반 대
 - closed: 이번 마디에서 끝난 카드와 그 결과 (등록함·이미 있음·거절·등록하지 않음·실패). 다음 마디에서 지움
 - answer(): 카드 버튼. **말로 대답한 것과 똑같이** handle()에 넘긴다. 지금 카드의 card_id가 아니면 아무것도 하지
   않는다 (앞 카드를 보고 누른 "네"가 늦게 와서 다음 할 일에 동의한 것이 되지 않게)
+- handle(seen_card=…): 말도 앱이 보고 있던 카드를 함께 받는다. 지금 카드가 아니면 대답으로 읽지 않고 지금 카드를
+  다시 여쭌다 (버튼 응답을 못 받아 앱에 앞 카드가 남은 채 "네"라고 하시면, 그 "네"가 다음 할 일 등록이 되지 않게)
 """
 
 from __future__ import annotations
@@ -64,6 +66,9 @@ DECLINED = "declined"
 NOT_REGISTERED = "not_registered"  # 두 번 알아듣지 못해 접음
 FAILED = "failed"              # B가 거절하거나 장애. 앱은 카드를 닫음
 
+# handle(seen_card=)의 기본값: 앱이 보고 있는 카드를 알려 주지 않음 (확인하지 않음)
+UNSEEN = object()
+
 
 class TodoConversation:
     def __init__(
@@ -102,8 +107,13 @@ class TodoConversation:
     def today(self) -> dt.date:
         return self.clock().date()
 
-    def handle(self, text: str, message_id: str | None = None) -> str | None:
+    def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> str | None:
+        """seen_card: 앱이 이 말을 들을 때 보여 주던 카드의 card_id (없으면 None). 주지 않으면(UNSEEN) 확인하지 않는다."""
         self.closed = None
+        if seen_card is not UNSEEN and self.stage is not None and seen_card != self.card_id:
+            # 어르신은 지금 카드를 못 보셨다 (앞 카드가 남았거나 카드가 없음) → 대답으로 읽지 않고 지금 카드를 다시 여쭘
+            self.recent.append(text)
+            return self._question()
         try:
             if self.stage == CONFIRM:
                 return self._on_confirm_answer(text, message_id)
@@ -114,11 +124,21 @@ class TodoConversation:
             self.recent.append(text)
             self._refresh_card()
 
+    def accepts(self, card_id: str, button: str) -> bool:
+        """지금 카드의 그 단계 버튼인지 (answer()가 처리할지)."""
+        return self.stage is not None and card_id == self.card_id and button in STAGE_BUTTONS[self.stage]
+
     def answer(self, card_id: str, button: str, message_id: str | None = None) -> str | None:
         """카드 버튼. 말로 대답한 것과 같이 처리한다. 지금 카드가 아니거나 그 단계의 버튼이 아니면 None (한 일 없음)."""
-        if self.stage is None or card_id != self.card_id or button not in STAGE_BUTTONS[self.stage]:
+        if not self.accepts(card_id, button):
             return None
         return self.handle(BUTTON_SAID[button], message_id)
+
+    def _question(self) -> str:
+        """지금 카드의 질문 (소리로 다시 여쭐 때)."""
+        if self.stage == ASK_TIME:
+            return speech.ask_time_question(self.current)
+        return speech.confirm_question(self.current, self.today)
 
     def card(self) -> dict | None:
         """지금 대답을 기다리는 카드. 글은 소리로 한 말과 같은 내용 (날짜는 A가 읽은 그대로 + 실제 날짜)."""

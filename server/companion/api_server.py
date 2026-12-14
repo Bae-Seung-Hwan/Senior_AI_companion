@@ -21,6 +21,9 @@ API 문서는 --docs(또는 COMPANION_DOCS=1)로 켠 뒤 /docs 에서 본다.
 - warning: 대답을 기다리는 사기·응급 경고 {"type": "fraud" | "emergency", "choices": [명세 4 user_response, ...]},
   없으면 null. 앱은 이것이 있는 동안 경고 화면(#27)을 띄우고 choices를 버튼으로 보여 준다
 
+- 요청의 card_id(선택): 앱이 이 말을 들을 때 보여 주던 할 일 카드 (없으면 null). 대답을 기다리는 카드와 다르면
+  그 말을 카드의 대답으로 읽지 않고 지금 카드를 다시 여쭌다 (handled_by todos)
+
 - todo_card: 대답을 기다리는 할 일 확인 카드 (앱 T5, docs/screens/senior-todos.md). 없으면 null
   {"card_id": "tc_…", "stage": "confirm" | "ask_time", "title": "치과 예약", "date": "2026-11-29" | null,
    "date_phrase": "내일" | null, "time_phrase": "오후 3시 반" | "아침" | null, "repeat_phrase": "매일" | null,
@@ -159,11 +162,20 @@ class TurnRequest(BaseModel):
     user_id: str
     text: str
     message_id: str
+    # 앱이 이 말을 들을 때 보여 주던 할 일 카드 (없으면 null). 보내지 않으면 확인하지 않음
+    card_id: str | None = None
 
     @field_validator("user_id")
     @classmethod
     def _user_id(cls, v: str) -> str:
         if not _USER_ID.fullmatch(v):
+            raise ValueError("format")
+        return v
+
+    @field_validator("card_id")
+    @classmethod
+    def _card_id(cls, v: str | None) -> str | None:
+        if v is not None and not _MESSAGE_ID.fullmatch(v):
             raise ValueError("format")
         return v
 
@@ -387,7 +399,11 @@ def create_app(sessions: Sessions, *, flush_every: float | None = FLUSH_EVERY, d
 
     def _handle(req: TurnRequest) -> JSONResponse:
         try:
-            reply = sessions.get(req.user_id).handle(req.text, req.message_id)
+            session = sessions.get(req.user_id)
+            if "card_id" in req.model_fields_set:  # 앱이 보여 주던 카드를 알려 줌 (카드가 없었으면 null)
+                reply = session.handle(req.text, req.message_id, seen_card=req.card_id)
+            else:
+                reply = session.handle(req.text, req.message_id)
             body = _response(reply)
         except Exception as e:  # noqa: BLE001 - 맨 바깥 처리. 앱이 "다시 말씀해 주세요"라도 들려 드릴 수 있게 JSON으로
             _log_failure("대화 처리 실패", e)

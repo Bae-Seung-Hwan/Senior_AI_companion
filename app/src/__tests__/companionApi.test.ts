@@ -15,7 +15,7 @@ function respond(body: unknown) {
 
 it('A에 말 한 마디를 보내고 답을 앱 모양으로', async () => {
   const fetch = respond({ reply: '좋으셨겠어요.', handled_by: 'chat', conversation_id: 'c_1', action: null });
-  await expect(sendTurn('u_123', '손주가 왔어요', 'm_1')).resolves.toEqual({
+  await expect(sendTurn('u_123', '손주가 왔어요', 'm_1', 'tc_1')).resolves.toEqual({
     reply: '좋으셨겠어요.',
     handledBy: 'chat',
     conversationId: 'c_1',
@@ -27,14 +27,14 @@ it('A에 말 한 마디를 보내고 답을 앱 모양으로', async () => {
   const [url, init] = fetch.mock.calls[0];
   expect(url).toBe(`${Api.companion}/conversation/turns`);
   expect(init.method).toBe('POST');
-  expect(JSON.parse(init.body)).toEqual({ user_id: 'u_123', text: '손주가 왔어요', message_id: 'm_1' });
+  expect(JSON.parse(init.body)).toEqual({ user_id: 'u_123', text: '손주가 왔어요', message_id: 'm_1', card_id: 'tc_1' });
 });
 
 it('아는 전화 요청만 action으로 (모르는 값은 null: 엉뚱한 번호를 열지 않게)', async () => {
   respond({ reply: '119에 연결해 드릴게요.', handled_by: 'safety', conversation_id: 'c_1', action: 'call_119' });
-  await expect(sendTurn('u_123', '119', 'm_2')).resolves.toMatchObject({ action: 'call_119' });
+  await expect(sendTurn('u_123', '119', 'm_2', null)).resolves.toMatchObject({ action: 'call_119' });
   respond({ reply: '…', handled_by: 'safety', conversation_id: 'c_1', action: 'call_112' });
-  await expect(sendTurn('u_123', '…', 'm_3')).resolves.toMatchObject({ action: null });
+  await expect(sendTurn('u_123', '…', 'm_3', null)).resolves.toMatchObject({ action: null });
 });
 
 it('message_id는 A 규칙(영문·숫자·_·- 64자까지)에 맞고 매번 다름', () => {
@@ -52,15 +52,15 @@ it('119·109는 번호가 있고, 보호자는 아직 번호를 모름', () => {
 it('경고(warning)는 아는 종류·버튼만 (모르는 버튼은 빼고, 하나도 없으면 경고 화면을 띄우지 않음)', async () => {
   const base = { reply: '잠깐만요.', handled_by: 'safety', conversation_id: 'c_1', action: null };
   respond({ ...base, warning: { type: 'fraud', choices: ['guardian_check_requested', 'pay_now', 'dismissed'] } });
-  await expect(sendTurn('u_123', '…', 'm_4')).resolves.toMatchObject({
+  await expect(sendTurn('u_123', '…', 'm_4', null)).resolves.toMatchObject({
     warning: { type: 'fraud', choices: ['guardian_check_requested', 'dismissed'] },
   });
   respond({ ...base, warning: { type: 'fraud', choices: ['pay_now'] } });
-  await expect(sendTurn('u_123', '…', 'm_5')).resolves.toMatchObject({ warning: null });
+  await expect(sendTurn('u_123', '…', 'm_5', null)).resolves.toMatchObject({ warning: null });
   respond({ ...base, warning: { type: 'other', choices: ['dismissed'] } });
-  await expect(sendTurn('u_123', '…', 'm_6')).resolves.toMatchObject({ warning: null });
+  await expect(sendTurn('u_123', '…', 'm_6', null)).resolves.toMatchObject({ warning: null });
   respond(base); // 예전 A (warning 칸 없음)
-  await expect(sendTurn('u_123', '…', 'm_7')).resolves.toMatchObject({ warning: null });
+  await expect(sendTurn('u_123', '…', 'm_7', null)).resolves.toMatchObject({ warning: null });
 });
 
 it('경고 화면 버튼은 safety-choice로 보내고, 기다리는 경고가 없으면(409) null', async () => {
@@ -109,7 +109,7 @@ it('할 일 확인 카드(T5)와 끝난 카드 결과를 앱 모양으로, 모�
     todo_card: card,
     todo_result: { card_id: 'tc_0', result: 'already', existing_todo_id: 't_7' },
   });
-  await expect(sendTurn('u_123', '…', 'm_1')).resolves.toMatchObject({
+  await expect(sendTurn('u_123', '…', 'm_1', null)).resolves.toMatchObject({
     todoCard: {
       cardId: 'tc_1',
       stage: 'confirm',
@@ -123,7 +123,7 @@ it('할 일 확인 카드(T5)와 끝난 카드 결과를 앱 모양으로, 모�
     todoResult: { cardId: 'tc_0', result: 'already', existingTodoId: 't_7', todoId: null, reminder: false },
   });
   respond({ ...base, todo_card: { ...card, stage: 'other' }, todo_result: { card_id: 'tc_0', result: 'maybe' } });
-  await expect(sendTurn('u_123', '…', 'm_2')).resolves.toMatchObject({ todoCard: null, todoResult: null });
+  await expect(sendTurn('u_123', '…', 'm_2', null)).resolves.toMatchObject({ todoCard: null, todoResult: null });
 });
 
 it('카드 버튼은 todo-answer로 보내고, 지난 카드면(409 CARD_GONE) null', async () => {

@@ -50,11 +50,12 @@ jest.mock('@/voice/speaker', () => ({
   stopSpeaking: () => mockStopSpeaking(),
 }));
 
-const mockSendTurn = jest.fn<Promise<TurnReply>, [string, string, string]>();
+const mockSendTurn = jest.fn<Promise<TurnReply>, [string, string, string, string | null]>();
 const mockSendChoice = jest.fn<Promise<TurnReply | null>, [string, SafetyChoice, string]>();
 const mockSendTodoAnswer = jest.fn<Promise<TurnReply | null>, [string, string, TodoAnswer, string]>();
 jest.mock('@/api/companion', () => ({
-  sendTurn: (userId: string, text: string, messageId: string) => mockSendTurn(userId, text, messageId),
+  sendTurn: (userId: string, text: string, messageId: string, cardId: string | null) =>
+    mockSendTurn(userId, text, messageId, cardId),
   sendChoice: (userId: string, choice: SafetyChoice, messageId: string) => mockSendChoice(userId, choice, messageId),
   sendTodoAnswer: (userId: string, cardId: string, answer: TodoAnswer, messageId: string) =>
     mockSendTodoAnswer(userId, cardId, answer, messageId),
@@ -109,7 +110,7 @@ it('말하기 → 들은 글자를 A에 보내고 → 답을 글자로 보여 �
   expect(screen.getByText('오늘 손주가')).toBeTruthy(); // 말하는 중에 바로 보임
   await act(async () => mockListens[0].finish({ kind: 'text', text: '오늘 손주가 다녀갔어요' }));
 
-  expect(mockSendTurn).toHaveBeenCalledWith('u_123', '오늘 손주가 다녀갔어요', expect.stringMatching(/^m_/));
+  expect(mockSendTurn).toHaveBeenCalledWith('u_123', '오늘 손주가 다녀갔어요', expect.stringMatching(/^m_/), null);
   expect(screen.getByText('오늘 손주가 다녀갔어요')).toBeTruthy();
   expect(screen.getByText('손주가 와서 좋으셨겠어요.')).toBeTruthy();
   expect(mockSpeak).toHaveBeenCalledWith('손주가 와서 좋으셨겠어요.', SPEECH_RATE);
@@ -501,8 +502,9 @@ describe('말로 등록 확인 카드 (T5)', () => {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
     expect(screen.queryByRole('button', { name: '네' })).toBeNull(); // 지난 카드에는 버튼이 없음
+    // 내일 할 일은 오늘 할 일에 없으므로 그 할 일을 바로 엶
     await fireEvent.press(screen.getByRole('button', { name: '할 일 보기 ›' }));
-    expect(mockPush).toHaveBeenCalledWith('/senior');
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/senior/todos/[id]', params: { id: 't_1' } });
   });
 
   it('지난 카드면(이미 말로 대답함) 카드만 닫음', async () => {
@@ -541,6 +543,8 @@ describe('말로 등록 확인 카드 (T5)', () => {
       }),
     );
     await talk({ kind: 'text', text: '아니 됐어요' });
+    // 말에도 보고 있던 카드를 실어 보냄 (A가 지난 카드에 대한 말을 다음 카드의 대답으로 읽지 않게)
+    expect(mockSendTurn).toHaveBeenLastCalledWith('u_123', '아니 됐어요', expect.stringMatching(/^m_/), 'tc_1');
     expect(screen.getByText('등록하지 않음')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '네' })).toBeNull();
     expect(mockSendTodoAnswer).not.toHaveBeenCalled();

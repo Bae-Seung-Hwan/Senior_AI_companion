@@ -161,13 +161,20 @@ const TURN_TIMEOUT_MS = 20_000;
 
 /**
  * 한 마디 보내기. messageId는 말 한 마디마다 새로 만들고, 답을 못 받아 다시 보낼 때만 같은 값을 씁니다
- * (A가 처리하지 않고 같은 답을 돌려줌. 응급 알림이 두 번 가지 않게). 실패하면 ApiError
+ * (A가 처리하지 않고 같은 답을 돌려줌. 응급 알림이 두 번 가지 않게). 실패하면 ApiError.
+ * cardId: 이 말을 들을 때 보여 드리던 할 일 확인 카드 (없으면 null). A의 카드와 다르면 A가 이 말을 카드의 대답으로
+ * 읽지 않고 지금 카드를 다시 여쭘 (버튼 응답을 못 받아 앞 카드가 남은 채 "네"라고 하셔도 다음 할 일이 등록되지 않게)
  */
-export async function sendTurn(userId: string, text: string, messageId: string): Promise<TurnReply> {
+export async function sendTurn(
+  userId: string,
+  text: string,
+  messageId: string,
+  cardId: string | null,
+): Promise<TurnReply> {
   const data = await sendJson<RawReply>(
     'POST',
     `${Api.companion}/conversation/turns`,
-    { user_id: userId, text, message_id: messageId },
+    { user_id: userId, text, message_id: messageId, card_id: cardId },
     TURN_TIMEOUT_MS,
   );
   return toReply(data);

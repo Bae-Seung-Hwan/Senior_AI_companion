@@ -26,6 +26,7 @@ import traceback
 from dataclasses import dataclass
 
 from .safety.flow import CHOSEN, NO_WARNING
+from .todos.flow import UNSEEN
 from .usage import speech as usage_speech
 from .usage.gate import CLOSED, NO_ACCOUNT, Conversation, UsageGate
 
@@ -88,7 +89,8 @@ class TurnRouter:
         # 둘이 동시에 대화를 바꾸지 않게 한다 (LLM·B 호출은 이 잠금 밖, 뒤에서)
         self._boundary_lock = threading.Lock()
 
-    def handle(self, text: str, message_id: str | None = None) -> Turn:
+    def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> Turn:
+        """seen_card: 앱이 보여 주던 할 일 카드의 card_id (없으면 None, 모르면 UNSEEN). todos/flow.py handle 참고."""
         with self._boundary_lock:
             conv, is_new = self.usage.next_turn()  # 네트워크 없음: 안전 감지가 사용량 확인을 기다리지 않게
             if is_new:
@@ -117,7 +119,10 @@ class TurnRouter:
         if self.interests is not None:
             self.interests.hear(text, message_id)  # 모으기만 함 (네트워크 없음)
         if self.todos is not None:
-            said = self.todos.handle(text, message_id)
+            if seen_card is UNSEEN:
+                said = self.todos.handle(text, message_id)
+            else:
+                said = self.todos.handle(text, message_id, seen_card=seen_card)
             card = self.todos.card()
             if said is not None:
                 return Turn(said, TODOS, conv.conversation_id, action, warning, card, self.todos.closed)
@@ -129,12 +134,15 @@ class TurnRouter:
         안전 감지·사용량은 거치지 않는다: 버튼은 새로 한 말이 아니라 카드에 대한 대답이고, 경고를 기다리는 중에
         "네"가 경고의 대답으로 읽히면 안 되기 때문. 말이 없어 대화가 끝났으면(10분) 카드도 지난 것으로 본다.
         버튼도 어르신이 대화를 이어 가는 것이라 마지막으로 말한 때를 지금으로 바꾼다 (안 그러면 버튼으로만 대답하는
-        동안 말한 지 10분이 지나 대화가 끝나고, 기다리던 다음 할 일 카드가 사라짐)
+        동안 말한 지 10분이 지나 대화가 끝나고, 기다리던 다음 할 일 카드가 사라짐). 지난 카드의 버튼은 대화를 이어 가지
+        않는다 (받지 않는 요청이 대화를 끝없이 늘리지 않게)
         """
         with self._boundary_lock:
             todos, safety, conv = self.todos, self.safety, self.conversation
             now = self.usage.clock()
             if todos is None or conv is None or not self._open or self.usage.is_over(conv, now):
+                return None
+            if not todos.accepts(card_id, button):
                 return None
             conv.last_at = now
         said = todos.answer(card_id, button, message_id)

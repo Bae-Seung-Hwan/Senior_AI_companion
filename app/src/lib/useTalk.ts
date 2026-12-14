@@ -165,7 +165,7 @@ export function useTalk(userId: string) {
       setUnsent(null);
       let answer;
       try {
-        answer = await sendTurn(userId, text, messageId);
+        answer = await sendTurn(userId, text, messageId, activeCard.current?.cardId ?? null);
       } catch (e) {
         busy.current = false;
         if (!alive.current) return;
