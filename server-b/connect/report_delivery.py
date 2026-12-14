@@ -83,12 +83,17 @@ def plan(conn, senior: User, guardian: User, day: date, now: datetime) -> tuple[
     current_day = max(day, now.astimezone(senior.tz).date())
     week = current_day + timedelta(days=6 - current_day.weekday())
     due = _scheduled_at(conn, senior, guardian, week, receive_time, weekly=True)
-    # 다음 날 아침 발송 전이라면 지난 일요일 요약도 아직 기다리는 묶음에 포함.
     previous_week = week - timedelta(days=7)
     if day <= previous_week:
-        previous_due = _scheduled_at(conn, senior, guardian, previous_week, receive_time, weekly=True)
-        if now <= previous_due:
-            week, due = previous_week, previous_due
+        pending = conn.execute(
+            """SELECT min(d.scheduled_at) AS due
+                 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
+                WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
+                  AND d.recipient_id = %s AND d.report_week = %s AND d.status = 'scheduled'""",
+            (senior.id, guardian.id, previous_week),
+        ).fetchone()
+        if pending["due"] is not None:
+            week, due = previous_week, pending["due"]
     attempted = conn.execute(
         """SELECT 1 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
             WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
@@ -122,7 +127,7 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
     sid = senior_row["id"]
     skip.append(sid)
     row = conn.execute(
-        f"SELECT d.id, d.recipient_id, d.report_week, d.scheduled_at, r.date, s.deleted_at {_DUE}"
+        f"SELECT d.id, d.recipient_id, d.report_week, r.date, s.deleted_at {_DUE}"
         " AND r.user_id = %(sid)s ORDER BY d.scheduled_at NULLS FIRST, d.id LIMIT 1", {**args, "sid": sid},
     ).fetchone()
     if row is None:
@@ -130,7 +135,7 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
     guardian_id = row["recipient_id"]
     lock_guardian(conn, guardian_id)
     # 설정이 바뀌는 동안 기다렸으면 바뀐 예정 시각을 다시 확인.
-    due_row = conn.execute(f"SELECT d.id {_DUE} AND d.id = %(id)s", {**args, "id": row["id"]}).fetchone()
+    due_row = conn.execute(f"SELECT d.scheduled_at {_DUE} AND d.id = %(id)s", {**args, "id": row["id"]}).fetchone()
     if due_row is None:
         return "deferred", 0
 
@@ -145,9 +150,17 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
         return "dropped", 1
 
     guardian = load_user(conn, to_ref("u", guardian_id))
-    if row["scheduled_at"] is None:  # #52 이전 DB의 대기 줄은 처음 처리할 때 예약
+    if due_row["scheduled_at"] is None:  # #52 이전 DB의 대기 줄은 처음 처리할 때 예약
         senior = load_user(conn, to_ref("u", sid))
         due, week = plan(conn, senior, guardian, row["date"], now)
+        if week is None and due < now:
+            conn.execute(
+                "UPDATE notification_deliveries SET status = 'canceled', error_code = 'LEGACY_REPORT_BACKLOG',"
+                " report_shared_sections = %s WHERE id = %s",
+                (sorted(reports.shared(conn, sid)), row["id"]),
+            )
+            return "dropped", 1
+
         conn.execute(
             "UPDATE notification_deliveries SET status = 'scheduled', scheduled_at = %s, report_week = %s WHERE id = %s",
             (due, week, row["id"]),
@@ -209,8 +222,9 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
     for _ in range(batch):
         if conn.broken:
             break
+        previous_skips = len(skip)
+        claim = None
         try:
-            previous_skips = len(skip)
             with conn.transaction():
                 claim = _claim(conn, now, skip)
             if claim is None:
@@ -238,4 +252,6 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
             counts[status] += len(ids)
         except Exception as e:  # noqa: BLE001 - 한 수신자의 오류가 다른 발송을 막지 않게
             log.error("요약 발송 처리 실패 (%s)", type(e).__name__)
+            if claim is None and len(skip) == previous_skips:
+                break
     return counts

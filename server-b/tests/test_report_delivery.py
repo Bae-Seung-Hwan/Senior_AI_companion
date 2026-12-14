@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Event
+from unittest.mock import MagicMock
 
 import pytest
 from test_guardian_reports import detail, listing, opened, report
@@ -9,6 +10,7 @@ from test_reports import body, consent, error, send
 from conftest import KST
 from connect.expo_push import ExpoSender
 from connect.notifier import LogSender, Notifier, SendResult
+from connect.report_delivery import run_due
 
 
 class Sender:
@@ -97,6 +99,30 @@ def test_무료_일요일에_한번만_묶어서_보내고_요금제_안내(db, 
     assert late["deliveries"][0]["scheduled_at"] == "2026-12-13T21:00:00+09:00"
 
 
+def test_방해금지로_미룬_주간_묶음에_지난주_요약_포함(db_url, client, clock):
+    set_time(client, "22:15")
+    send(client, date="2026-12-04")
+    sender = Sender()
+    assert tick(db_url, sender, 6, 22, 15)["report_deferred"] == 1
+    clock.set(2026, 12, 7, 6, 30)
+    late = send(client, date="2026-12-06").json()
+    assert late["deliveries"][0]["scheduled_at"] == "2026-12-07T07:00:00+09:00"
+    assert tick(db_url, sender, 7, 7)["report_sent"] == 2
+    assert len(sender.pushes) == 1
+
+
+def test_유료_플랜의_지난_미예약_요약은_푸시_없이_공개(db, db_url, client):
+    paid(db)
+    consent(db, "schedule")
+    rid = send(client, date="2026-12-03").json()["report_id"]
+    db.execute("UPDATE notification_deliveries SET status = 'queued', scheduled_at = NULL")
+    sender = Sender()
+    assert tick(db_url, sender, 4, 21)["report_dropped"] == 1
+    assert sender.pushes == []
+    assert set(detail(client, rid).json()["sections"]) == {"schedule"}
+    assert error(send(client, date="2026-12-03")) == (409, "ALREADY_SENT")
+
+
 def test_보호자별_발송_동의_스냅샷과_철회(db, db_url, client):
     paid(db)
     other = second_guardian(db)
@@ -161,6 +187,13 @@ def test_일간_요약_Expo에_brief로_보내고_ticket을_남김(db, db_url, c
     assert detail(client, rid).status_code == 200
 
 
+def test_대상_조회가_실패하면_현재_배치를_중단함():
+    conn = MagicMock(broken=False)
+    conn.execute.side_effect = RuntimeError("could not select a target")
+    run_due(conn, Sender(), datetime(2026, 12, 3, 21, tzinfo=KST), batch=3)
+    conn.execute.assert_called_once()
+
+
 @pytest.mark.parametrize("push_error", ["NO_PUSH_TOKEN", "PUSH_REJECTED", "SEND_UNCONFIRMED"])
 def test_푸시가_실패해도_공유한_요약을_앱에서_열수_있음(db, db_url, client, push_error):
     class FailingSender(Sender):
@@ -210,7 +243,8 @@ def test_기존_대기_요약도_예약한_뒤_발송함(db, db_url, client):
 
 
 def test_발송이_진행되는_동안_다른_워커가_같은_주간_푸시를_보내지_않음(db, db_url, client):
-    send(client, date="2026-12-03")
+    payload = body(date="2026-12-03")
+    send(client, **payload)
     entered, release = Event(), Event()
 
     class BlockingSender(Sender):
@@ -224,6 +258,9 @@ def test_발송이_진행되는_동안_다른_워커가_같은_주간_푸시를_
         pending = pool.submit(tick, db_url, sender, 6, 21)
         try:
             assert entered.wait(5)
+            retry = send(client, **payload)
+            assert retry.status_code == 202
+            assert retry.json()["deliveries"][0]["push_result"] == "unconfirmed"
             assert error(send(client, date="2026-12-03")) == (409, "ALREADY_SENT")
             assert "report_sent" not in tick(db_url, sender, 6, 21)
             assert len(listing(client)) == 1
@@ -231,6 +268,7 @@ def test_발송이_진행되는_동안_다른_워커가_같은_주간_푸시를_
             release.set()
         assert pending.result(5)["report_sent"] == 1
     assert len(sender.pushes) == 1
+    assert "push_result" not in send(client, **payload).json()["deliveries"][0]
 
 
 def test_요약_시각_설정은_보호자만_가능하고_입력_형식을_검사(db, client):
