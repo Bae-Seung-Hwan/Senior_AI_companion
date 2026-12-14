@@ -41,7 +41,11 @@ export function useLoad<T>(
   const run = useCallback(() => {
     const id = ++latest.current;
     setState((s) => (s.status === 'ok' ? s : { status: 'loading' }));
-    if (shown.current) setChecking(true);
+    if (shown.current) {
+      // 다시 받는 중에는 "확인하지 못했어요"(지난 실패)가 아니라 "확인하고 있어요"
+      setChecking(true);
+      setStale(false);
+    }
     load().then(
       (data) => {
         if (id !== latest.current) return;
@@ -60,7 +64,10 @@ export function useLoad<T>(
     );
     return () => {
       // 화면을 떠나면 아직 오지 않은 결과는 버림
-      if (id === latest.current) latest.current++;
+      if (id === latest.current) {
+        latest.current++;
+        setChecking(false);
+      }
     };
   }, [load, onLoaded]);
   useFocusEffect(run);

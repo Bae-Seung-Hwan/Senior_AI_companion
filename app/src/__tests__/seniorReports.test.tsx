@@ -297,6 +297,8 @@ describe('R1 가장 최근 하루 (요약이 사이에 없어짐)', () => {
     await render(<SeniorLatestReport />);
     expect(await screen.findByText(REPORT_GONE)).toBeTruthy();
     expect(screen.queryByText(NO_REPORTS)).toBeNull();
+    await fireEvent.press(screen.getByLabelText('지난 요약 보기')); // 지난 요약으로는 갈 수 있음
+    expect(mockPush).toHaveBeenCalledWith('/senior/reports/past');
   });
 });
 
