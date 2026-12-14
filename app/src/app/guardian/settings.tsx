@@ -7,9 +7,11 @@ import { fetchReportTime, saveReportTime } from '@/api/reportPreferences';
 import { BigButton } from '@/components/BigButton';
 import { LinkButton } from '@/components/LinkButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
+import { OptionButton } from '@/components/OptionButton';
 import { Screen } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
 import { Colors, FontSize, MinTouch, Spacing } from '@/constants/theme';
+import { timePhrase } from '@/lib/speech';
 import { useLoad } from '@/lib/useLoad';
 
 export default function GuardianSettings() {
@@ -28,20 +30,36 @@ export default function GuardianSettings() {
 }
 
 function ReportTimeForm({ initialTime }: { initialTime: string | null }) {
-  const [value, setValue] = useState(initialTime?.replace(':', '') ?? '');
+  const [initialHour, initialMinute] = (initialTime ?? '21:00').split(':').map(Number);
+  const [useDefault, setUseDefault] = useState(initialTime === null);
+  const [pm, setPm] = useState(initialHour >= 12);
+  const [hour, setHour] = useState(String(initialHour % 12 || 12));
+  const [minute, setMinute] = useState(String(initialMinute));
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
 
+  const hour12 = Number(hour);
+  const minuteNumber = Number(minute);
+  const hour24 = (hour12 % 12) + (pm ? 12 : 0);
+  const timeValid = hour12 >= 1 && hour12 <= 12 && minute !== '' && minuteNumber <= 59;
+
+  function update(change: () => void) {
+    if (saving) return;
+    change();
+    setMessage('');
+  }
+
   async function save() {
-    if (value && !/^(?:[01][0-9]|2[0-3])[0-5][0-9]$/.test(value)) {
-      setMessage('00시부터 23시 사이의 시간을 숫자 네 자리로 적어 주세요.');
+    if (!useDefault && !timeValid) {
+      setMessage('시는 1부터 12까지, 분은 0부터 59까지 적어 주세요.');
       return;
     }
+    const time = useDefault ? null : [hour24, minuteNumber].map((part) => String(part).padStart(2, '0')).join(':');
     Keyboard.dismiss();
     setSaving(true);
     setMessage('');
     try {
-      await saveReportTime(Api.demoGuardianId, value ? `${value.slice(0, 2)}:${value.slice(2)}` : null);
+      await saveReportTime(Api.demoGuardianId, time);
       setMessage('저장했어요.');
     } catch {
       setMessage('저장하지 못했어요. 다시 눌러 주세요.');
@@ -52,19 +70,42 @@ function ReportTimeForm({ initialTime }: { initialTime: string | null }) {
 
   return (
     <>
-      <Txt>밤 9시 반은 2130으로 적어 주세요. 비워 두거나 기본 시간보다 이르게 적으면 기본 시간에 받아요.</Txt>
-      <TextInput
-        accessibilityLabel="요약 받는 시간, 숫자 네 자리"
-        style={styles.input}
-        keyboardType="number-pad"
-        maxLength={4}
-        value={value}
-        editable={!saving}
-        onChangeText={(text) => {
-          setValue(text.replace(/[^0-9]/g, ''));
-          setMessage('');
-        }}
-      />
+      <Txt>기본은 어르신 요약 시간이에요. 따로 정한 시간이 없으면 오후 9시예요.</Txt>
+      <Txt>무료 요약은 일요일 오후 9시 이후에 받아요.</Txt>
+      <OptionButton label="기본 시간에 받기" selected={useDefault} onPress={() => update(() => setUseDefault(true))} />
+      <OptionButton label="받는 시간 고르기" selected={!useDefault} onPress={() => update(() => setUseDefault(false))} />
+      {!useDefault && (
+        <>
+          <Txt>기본 시간보다 이른 시간을 고르면 다음 날 그 시간에 받아요.</Txt>
+          {timeValid && <Txt variant="large">{timePhrase(hour24, minuteNumber)}</Txt>}
+          <View style={styles.row}>
+            <OptionButton label="오전" selected={!pm} onPress={() => update(() => setPm(false))} />
+            <OptionButton label="오후" selected={pm} onPress={() => update(() => setPm(true))} />
+          </View>
+          <View style={styles.row}>
+            <TextInput
+              accessibilityLabel="시"
+              style={styles.input}
+              keyboardType="number-pad"
+              maxLength={2}
+              value={hour}
+              editable={!saving}
+              onChangeText={(text) => update(() => setHour(text.replace(/[^0-9]/g, '')))}
+            />
+            <Txt>시</Txt>
+            <TextInput
+              accessibilityLabel="분"
+              style={styles.input}
+              keyboardType="number-pad"
+              maxLength={2}
+              value={minute}
+              editable={!saving}
+              onChangeText={(text) => update(() => setMinute(text.replace(/[^0-9]/g, '')))}
+            />
+            <Txt>분</Txt>
+          </View>
+        </>
+      )}
       <BigButton label={saving ? '저장 중이에요' : '저장하기'} disabled={saving} onPress={save} />
       <View accessibilityLiveRegion="polite">{!!message && <Txt>{message}</Txt>}</View>
     </>
@@ -72,7 +113,9 @@ function ReportTimeForm({ initialTime }: { initialTime: string | null }) {
 }
 
 const styles = StyleSheet.create({
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.small },
   input: {
+    minWidth: MinTouch,
     minHeight: MinTouch,
     paddingHorizontal: Spacing.medium,
     borderColor: Colors.border,
