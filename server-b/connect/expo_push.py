@@ -8,7 +8,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .errors import ApiError, invalid
+from .errors import invalid
 from .push import ExpoAttempt, Push, SendResult
 
 _API = "https://exp.host/--/api/v2/push/"
@@ -21,17 +21,13 @@ def register(conn, user_id: int, platform, token) -> None:
         raise invalid("platform은 ios 또는 android여야 합니다")
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise invalid("Expo 푸시 토큰 형식이 아닙니다")
-    row = conn.execute(
+    conn.execute(
         """INSERT INTO push_tokens (user_id, platform, token, last_seen_at)
            VALUES (%s, %s, %s, clock_timestamp())
-           ON CONFLICT (token) DO UPDATE SET platform = EXCLUDED.platform,
-              last_seen_at = clock_timestamp(), revoked_at = NULL
-           WHERE push_tokens.user_id = EXCLUDED.user_id
-           RETURNING id""",
+           ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, platform = EXCLUDED.platform,
+              last_seen_at = clock_timestamp(), revoked_at = NULL""",
         (user_id, platform, token),
-    ).fetchone()
-    if row is None:
-        raise ApiError(409, "PUSH_TOKEN_IN_USE", "다른 계정에 등록된 기기입니다")
+    )
 
 
 class ExpoRequestError(Exception):

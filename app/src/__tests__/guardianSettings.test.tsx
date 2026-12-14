@@ -19,31 +19,31 @@ jest.mock('@/api/reportPreferences', () => ({
   saveReportTime: (id: string, time: string | null) => mockSave(id, time),
 }));
 
-const timeInput = '요약 받는 시간, 숫자 네 자리';
-
 beforeEach(() => {
   mockFetch.mockReset().mockResolvedValue('21:00');
   mockSave.mockReset().mockResolvedValue();
 });
 
-it('저장된 시각을 불러오고 입력한 네 자리를 HH:MM으로 저장함', async () => {
+it('저장된 시각을 말로 보여 주고 오전과 시·분을 HH:MM으로 저장함', async () => {
   await render(<GuardianSettings />);
-  const input = await screen.findByLabelText(timeInput);
-  expect(input.props.value).toBe('2100');
-  await fireEvent.changeText(input, '2130');
+  expect(await screen.findByText('오후 9시')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('오전'));
+  await fireEvent.changeText(screen.getByLabelText('시'), '8');
+  await fireEvent.changeText(screen.getByLabelText('분'), '7');
+  expect(screen.getByText('오전 8시 7분')).toBeTruthy();
   await fireEvent.press(screen.getByLabelText('저장하기'));
   expect(await screen.findByText('저장했어요.')).toBeTruthy();
-  expect(mockSave).toHaveBeenCalledWith('u_789', '21:30');
+  expect(mockSave).toHaveBeenCalledWith('u_789', '08:07');
 });
 
-it('유효하지 않은 시각은 막고 빈 입력은 기본 시각으로 저장함', async () => {
+it('유효하지 않은 시각은 막고 기본 모드를 null로 저장함', async () => {
   await render(<GuardianSettings />);
-  const input = await screen.findByLabelText(timeInput);
-  await fireEvent.changeText(input, '2400');
+  await fireEvent.changeText(await screen.findByLabelText('시'), '13');
   await fireEvent.press(screen.getByLabelText('저장하기'));
-  expect(screen.getByText('00시부터 23시 사이의 시간을 숫자 네 자리로 적어 주세요.')).toBeTruthy();
+  expect(screen.getByText('시는 1부터 12까지, 분은 0부터 59까지 적어 주세요.')).toBeTruthy();
   expect(mockSave).not.toHaveBeenCalled();
-  await fireEvent.changeText(input, '');
+  await fireEvent.press(screen.getByLabelText('기본 시간에 받기'));
+  expect(screen.queryByLabelText('시')).toBeNull();
   await fireEvent.press(screen.getByLabelText('저장하기'));
   expect(await screen.findByText('저장했어요.')).toBeTruthy();
   expect(mockSave).toHaveBeenCalledWith('u_789', null);

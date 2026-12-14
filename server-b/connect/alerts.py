@@ -16,7 +16,7 @@
 **요청 안에서 바로 보냄**: 커밋 전에 보내므로 커밋이 실패하면 A가 같은 request_id로 다시 보내고 푸시가 한 번 더 갈
 수 있음. 긴급 알림은 안 가는 것보다 두 번 가는 편이 나아서 이렇게 둠 (할 일 알림은 반대로 최대 한 번).
 
-푸시에는 알림 유형과 감지 시각을 넣음. 자세한 사유와 어르신 반응은 G5에 표시.
+푸시에는 감지 시각과 알림 유형 또는 후속 소식 안내를 넣음. 자세한 사유와 어르신 반응은 G5에 표시.
 """
 
 import logging
@@ -31,6 +31,7 @@ from .errors import ApiError, invalid
 from .expo_push import record_attempt
 from .ids import from_ref, to_ref
 from .push import Push, Sender, SendResult
+from .speech import korean_time
 from .users import User, load_user
 
 log = logging.getLogger(__name__)
@@ -196,7 +197,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     - 같은 request_id면 지금 상태를 그대로. 다른 알림에 쓴 request_id면 400 (mock과 같음)
     - 이미 최종 선택이 있으면 409 ALREADY_RESPONDED (선택은 한 번만)
     - severity를 올리면(medium → high) 아직 안 보낸 처음 알림을 취소하고 긴급 푸시를 다시 보냄. 그 보호자에게 처음
-      알림을 이미 보냈을 때만 "대답이 없으셔서 다시 알려 드려요."를 붙임. 내리면(high → medium) 안 보낸 재알림만 취소
+      알림을 이미 보냈을 때만 제목에 "다시 알림"을 붙임. 내리면(high → medium) 안 보낸 재알림만 취소
     - "괜찮아요"(dismissed)면 후속 푸시. 이미 보낸 알림은 취소하지 않음
     """
     rid = _uuid(body.get("request_id"))
@@ -324,11 +325,11 @@ def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priori
         return SendResult(ok=False, error_code="NO_PUSH_TOKEN")
     title = TITLES[alert["type"]]
     if kind == "follow_up":
-        title = f"{title} · 후속 알림"
+        title = "이전 알림에 안심 소식이 있어요"
     elif again:
         title = f"{title} · 다시 알림"
     detected = alert["detected_at"].astimezone(_tz_of(conn, alert["user_id"]))
-    body = f"감지 시각 {detected:%m월 %d일 %H:%M}"
+    body = f"감지 시각 {detected.month}월 {detected.day}일 {korean_time(detected.time())}"
     push = Push(guardian_id, tokens, title, body, {
         "type": "guardian_alert",  # 앱이 G5를 엶
         "alert_id": to_ref("al", alert["id"]),

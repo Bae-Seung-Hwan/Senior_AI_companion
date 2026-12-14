@@ -33,6 +33,48 @@ def test_registration_is_idempotent_and_dev_only(client, db, db_url):
     assert db.execute("SELECT user_id, platform, revoked_at FROM push_tokens").fetchall() == [(789, "android", None)]
 
 
+def test_registration_moves_token_and_old_receipt_cannot_revoke_it(db, db_url, clock, monkeypatch):
+    db.execute("INSERT INTO users (id, role, name) OVERRIDING SYSTEM VALUE VALUES (790, 'guardian', '박민수')")
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id) VALUES (123, 790)")
+    sent = []
+
+    def post(_, path, payload):
+        if path == "send":
+            [message] = payload
+            assert message["to"] == TOKEN
+            ticket = f"ticket-{len(sent)}"
+            sent.append(ticket)
+            return [{"id": ticket, "status": "ok"}]
+        assert path == "getReceipts"
+        assert payload == {"ids": sent}
+        return {
+            "ticket-0": {"status": "error", "details": {"error": "DeviceNotRegistered"}},
+            "ticket-1": {"status": "ok"},
+        }
+
+    monkeypatch.setattr(expo_push.ExpoSender, "_post", post)
+    app = create_app(Settings(database_url=db_url, dev=True, server_key=SERVER_KEY, notifier="expo"))
+    app.dependency_overrides[get_now] = lambda: clock.now
+    with TestClient(app) as client:
+        for guardian_id in ("u_789", "u_790"):
+            assert register(client, user_id=guardian_id).json() == {"registered": True}
+            deliveries = created(client)["deliveries"]
+            assert {d["guardian_id"]: d["status"] for d in deliveries if d["kind"] == "alert"} == {
+                "u_789": "sent" if guardian_id == "u_789" else "failed",
+                "u_790": "sent" if guardian_id == "u_790" else "failed",
+            }
+
+    with psycopg.connect(db_url, row_factory=dict_row) as conn:
+        expo_push.ExpoSender().check_receipts(conn, datetime.now(UTC) + timedelta(minutes=16))
+
+    assert db.execute("SELECT user_id, revoked_at FROM push_tokens").fetchall() == [(790, None)]
+    assert db.execute("""
+        SELECT receipt.ticket_id, delivery.recipient_id, receipt.error_code
+        FROM expo_push_receipts receipt JOIN notification_deliveries delivery ON delivery.id = receipt.delivery_id
+        ORDER BY receipt.ticket_id
+    """).fetchall() == [("ticket-0", 789, "DeviceNotRegistered"), ("ticket-1", 790, None)]
+
+
 def test_retry_http_rate_limit_and_do_not_repeat_uncertain_request(monkeypatch):
     requests = []
 
@@ -47,7 +89,7 @@ def test_retry_http_rate_limit_and_do_not_repeat_uncertain_request(monkeypatch):
     monkeypatch.setattr(expo_push, "urlopen", post)
     monkeypatch.setattr(expo_push.time, "sleep", lambda _seconds: None)
     sender = expo_push.ExpoSender("bearer-token")
-    push = Push(789, (TOKEN,), "사기 의심", "감지 시각 12월 03일 10:00", {"type": "guardian_alert"}, urgent=True)
+    push = Push(789, (TOKEN,), "사기 의심", "감지 시각 12월 3일 오전 10시", {"type": "guardian_alert"}, urgent=True)
 
     assert sender.send(push).provider_message_id == "ticket"
     assert len(requests) == 2
@@ -66,7 +108,7 @@ def test_alert_persists_each_ticket_and_receipts_revoke_only_current_registratio
     def post(_, path, payload):
         if path == "send":
             assert [item["to"] for item in payload] == [TOKEN, OTHER, EXPIRED]
-            assert all(item["body"] == "감지 시각 12월 03일 10:00" for item in payload)
+            assert all(item["body"] == "감지 시각 12월 3일 오전 10시" for item in payload)
             return [
                 {"id": "first", "status": "ok"}, {"id": "second", "status": "ok"},
                 {"status": "error", "details": {"error": "DeviceNotRegistered"}},

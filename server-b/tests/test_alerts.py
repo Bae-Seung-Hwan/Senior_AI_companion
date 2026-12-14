@@ -96,14 +96,16 @@ def test_high는_바로_긴급_푸시_그리고_5분_뒤_재알림(push_client, 
     assert kinds(r) == [("alert", "urgent", "sent"), ("re_alert", "urgent", "queued")]
     assert r["deliveries"][1]["scheduled_at"] == "2026-12-03T10:05:00+09:00"
     [p] = sender.pushes
-    assert (p.user_id, p.title, p.body) == (789, "사기 의심", "감지 시각 12월 03일 10:00")
+    assert (p.user_id, p.title, p.body) == (789, "사기 의심", "감지 시각 12월 3일 오전 10시")
     assert p.urgent and SCAM not in p.body
     assert p.data == {"type": "guardian_alert", "alert_id": r["alert_id"], "senior_id": "u_123", "kind": "alert"}
 
 
-def test_응급_푸시는_잠금_화면에_reason을_넣지_않음(push_client, sender):
-    created(push_client, type="emergency", reason="화장실에서 넘어지셨는데 견딜 만하다고 하심")
-    assert (sender.pushes[0].title, sender.pushes[0].body) == ("응급", "감지 시각 12월 03일 10:00")
+def test_응급_푸시는_잠금_화면에_감지시각만_읽는_형식으로_표시(push_client, sender, clock):
+    clock.set(2026, 12, 3, 14, 5)
+    created(push_client, type="emergency", reason="화장실에서 넘어지셨는데 견딜 만하다고 하심",
+            detected_at="2026-12-03T05:05:00+00:00")
+    assert (sender.pushes[0].title, sender.pushes[0].body) == ("응급", "감지 시각 12월 3일 오후 2시 5분")
 
 
 def test_high는_밤에도_바로_보냄(push_client, sender, clock):
@@ -180,7 +182,7 @@ def test_처음부터_선택을_알고_보내면_규칙을_먼저_적용(push_cl
     # 응급 + 무응답 → high (가장 위험한 상황). "다시"는 붙이지 않음 (보호자가 받은 적이 없어서)
     r = created(push_client, type="emergency", severity="medium", user_response="no_response")
     assert r["severity"] == "high" and kinds(r)[0] == ("alert", "urgent", "sent")
-    assert sender.pushes[0].body == "감지 시각 12월 03일 10:00"
+    assert sender.pushes[0].body == "감지 시각 12월 3일 오전 10시"
     assert error(patch(push_client, r["alert_id"], "dismissed")) == (409, "ALREADY_RESPONDED")
 
 
@@ -221,8 +223,12 @@ def test_사기에_괜찮아요면_medium으로_재알림_취소_후속_푸시(p
     assert body["severity"] == "medium"
     assert kinds(body) == [("alert", "urgent", "sent"), ("re_alert", "urgent", "canceled"),
                            ("follow_up", "normal", "sent")]
-    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("사기 의심 · 후속 알림", "감지 시각 12월 03일 10:00")
-    assert not sender.pushes[-1].urgent
+    follow_up = sender.pushes[-1]
+    assert (follow_up.title, follow_up.body) == ("이전 알림에 안심 소식이 있어요", "감지 시각 12월 3일 오전 10시")
+    assert follow_up.data == {
+        "type": "guardian_alert", "alert_id": r["alert_id"], "senior_id": "u_123", "kind": "follow_up",
+    }
+    assert not follow_up.urgent
 
 
 def test_응급에_괜찮아요는_낮추지_않음(push_client, sender):
@@ -231,7 +237,7 @@ def test_응급에_괜찮아요는_낮추지_않음(push_client, sender):
     assert body["severity"] == "high"
     assert kinds(body) == [("alert", "urgent", "sent"), ("re_alert", "urgent", "queued"),
                            ("follow_up", "normal", "sent")]
-    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급 · 후속 알림", "감지 시각 12월 03일 10:00")
+    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("이전 알림에 안심 소식이 있어요", "감지 시각 12월 3일 오전 10시")
 
 
 def test_응급_무응답이면_high로_올려_다시_보냄(push_client, sender):
@@ -239,7 +245,7 @@ def test_응급_무응답이면_high로_올려_다시_보냄(push_client, sender
     body = patch(push_client, r["alert_id"], "no_response").json()
     assert body["severity"] == "high"
     assert kinds(body) == [("alert", "normal", "sent"), ("alert", "urgent", "sent"), ("re_alert", "urgent", "queued")]
-    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급 · 다시 알림", "감지 시각 12월 03일 10:00")
+    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급 · 다시 알림", "감지 시각 12월 3일 오전 10시")
 
 
 def test_밤에_올리면_기다리던_처음_알림을_취소하고_다시를_붙이지_않음(push_client, sender, clock, db_url):
@@ -249,7 +255,7 @@ def test_밤에_올리면_기다리던_처음_알림을_취소하고_다시를_�
     body = patch(push_client, r["alert_id"], "no_response", responded_at="2026-12-03T23:00:30+09:00").json()
     assert kinds(body) == [("alert", "normal", "canceled"), ("alert", "urgent", "sent"),
                            ("re_alert", "urgent", "queued")]
-    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급", "감지 시각 12월 03일 23:00")
+    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급", "감지 시각 12월 3일 오후 11시")
     # 아침에 medium 푸시가 뒤늦게 가지 않음
     Notifier(db_url, sender).run_once(at(2026, 12, 4, 7, 0, 10))
     assert len(sender.pushes) == 1
@@ -297,7 +303,7 @@ def test_안_열어_보면_5분_뒤_재알림(push_client, sender, db_url):
     assert notifier.run_once(at(2026, 12, 3, 10, 4, 50))["alert_sent"] == 0
     assert notifier.run_once(at(2026, 12, 3, 10, 5, 10))["alert_sent"] == 1
     assert (sender.pushes[-1].data["kind"], sender.pushes[-1].body) == (
-        "re_alert", "감지 시각 12월 03일 10:00")
+        "re_alert", "감지 시각 12월 3일 오전 10시")
     assert notifier.run_once(at(2026, 12, 3, 10, 20))["alert_sent"] == 0  # 재알림은 한 번
 
 
@@ -305,7 +311,7 @@ def test_올린_뒤의_재알림도_다시_문구(push_client, sender, db_url):
     r = created(push_client, type="emergency", severity="medium")
     patch(push_client, r["alert_id"], "no_response")
     Notifier(db_url, sender).run_once(at(2026, 12, 3, 10, 5, 10))
-    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급 · 다시 알림", "감지 시각 12월 03일 10:00")
+    assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("응급 · 다시 알림", "감지 시각 12월 3일 오전 10시")
 
 
 def test_너무_늦은_재알림과_연결이_끊긴_보호자는_버림(push_client, sender, db_url, db):

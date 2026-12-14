@@ -1,4 +1,4 @@
-"""보호자별 하루 요약 예약, 주간 묶음 발송, 발송 시점의 공유 범위."""
+"""보호자별 하루 요약 예약, 주간 묶음 발송, 앱 공개 시점의 공유 범위."""
 
 import logging
 import re
@@ -70,7 +70,9 @@ def _scheduled_at(conn, senior: User, guardian: User, day: date, receive_time: t
         return earliest
     guardian_day = earliest.astimezone(guardian.tz).date()
     chosen = datetime.combine(guardian_day, receive_time, guardian.tz)
-    return max(earliest.astimezone(UTC), chosen.astimezone(UTC))
+    if chosen.astimezone(UTC) < earliest.astimezone(UTC):
+        chosen = datetime.combine(guardian_day + timedelta(days=1), receive_time, guardian.tz)
+    return chosen.astimezone(UTC)
 
 
 def plan(conn, senior: User, guardian: User, day: date, now: datetime) -> tuple[datetime, date | None]:
@@ -81,6 +83,12 @@ def plan(conn, senior: User, guardian: User, day: date, now: datetime) -> tuple[
     current_day = max(day, now.astimezone(senior.tz).date())
     week = current_day + timedelta(days=6 - current_day.weekday())
     due = _scheduled_at(conn, senior, guardian, week, receive_time, weekly=True)
+    # 다음 날 아침 발송 전이라면 지난 일요일 요약도 아직 기다리는 묶음에 포함.
+    previous_week = week - timedelta(days=7)
+    if day <= previous_week:
+        previous_due = _scheduled_at(conn, senior, guardian, previous_week, receive_time, weekly=True)
+        if now <= previous_due:
+            week, due = previous_week, previous_due
     attempted = conn.execute(
         """SELECT 1 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
             WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
@@ -177,10 +185,12 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
         body = rows[0]["brief"]
         data["report_id"] = to_ref("r", rows[0]["report_id"])
     scope = sorted(reports.shared(conn, sid))
-    # 외부 호출 결과를 모르는 상태에서 프로세스가 멈춰도 재발송하거나 G3에 노출하지 않음.
-    conn.execute("UPDATE notification_deliveries SET status = 'failed', error_code = %s WHERE id = ANY(%s)",
-                 (UNCONFIRMED, ids))
-    return Push(guardian_id, tokens, title, body, data), ids, [r["report_id"] for r in rows], scope
+    # 외부 호출 전에 앱에서 볼 수 있게 함. 중간에 멈춰도 공유 범위는 보존하고 푸시는 재발송하지 않음.
+    conn.execute(
+        "UPDATE notification_deliveries SET status = 'failed', error_code = %s, report_shared_sections = %s"
+        " WHERE id = ANY(%s)", (UNCONFIRMED, scope, ids),
+    )
+    return Push(guardian_id, tokens, title, body, data), ids, [r["report_id"] for r in rows]
 
 
 def _send(sender: Sender, push: Push) -> SendResult:
@@ -212,16 +222,15 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
                 outcome, count = claim
                 counts[outcome] += count
                 continue
-            push, ids, report_ids, scope = claim
+            push, ids, report_ids = claim
             result = _send(sender, push)
             status = "sent" if result.ok else "failed"
             with conn.transaction():
                 record_attempt(conn, ids[0], result)
                 conn.execute(
                     """UPDATE notification_deliveries SET status = %s, sent_at = %s, error_code = %s,
-                               provider_message_id = %s, report_shared_sections = %s WHERE id = ANY(%s)""",
-                    (status, now if result.ok else None, result.error_code, result.provider_message_id,
-                     scope if result.ok else None, ids),
+                               provider_message_id = %s WHERE id = ANY(%s)""",
+                    (status, now if result.ok else None, result.error_code, result.provider_message_id, ids),
                 )
                 if result.ok:
                     conn.execute("UPDATE daily_reports SET sent_at = COALESCE(sent_at, %s) WHERE id = ANY(%s)",

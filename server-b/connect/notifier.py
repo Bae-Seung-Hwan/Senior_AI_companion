@@ -143,7 +143,7 @@ class Notifier:
                         counts[f"alert_{k}"] = n
                 except Exception as e:  # noqa: BLE001 - 할 일 알림과 따로
                     log.error("긴급 알림 차례 실패 (%s)", _fail(e))
-            # 로그 발송기는 요약을 소비하지 않음. 받은 기록은 실제 Sender가 성공을 확인했을 때만.
+            # 로그 발송기는 예약을 소비하지 않음. 앱 공개는 실제 발송 작업에서 처리.
             if not conn.broken and not isinstance(self.sender, LogSender):
                 for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
                     if n:
