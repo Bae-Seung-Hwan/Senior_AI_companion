@@ -844,6 +844,19 @@ class TodoCardSessionTest(unittest.TestCase):
         s.flush()
         self.assertIsNone(s.answer_todo("tc_x", "yes", "m_4"))
 
+    def test_마지막_카드의_결과를_못_받았으면_말벗이_답해도_결과를_다시_실음(self):
+        # 할 일이 하나뿐이면 다음 카드가 없어 말벗이 답함. 그래도 앱에 남은 카드의 결과 줄을 그리게
+        from tests.test_flow import DENTIST
+
+        s, api, _ = todo_session(DENTIST)
+        s.handle("내일 치과 가", "m_1")
+        s.answer_todo("tc_1", "yes", "m_2")  # 앱은 이 응답을 못 받음
+        reply = s.handle("고마워요", "m_3", seen_card="tc_1")
+        self.assertEqual((reply.handled_by, reply.todo_card, reply.todo_result["result"]),
+                         ("chat", None, "registered"))
+        self.assertIsNone(s.handle("고마워요", "m_4", seen_card=None).todo_result)  # 이미 받았으면 다시 보내지 않음
+        self.assertEqual(len(api.bodies), 1)
+
     def test_지난_카드의_버튼은_대화를_이어_가지_않음(self):
         # 리뷰 P3: 받지 않는 버튼 요청이 마지막으로 말한 때를 바꾸면 대화가 끝없이 이어짐
         from tests.test_flow import DENTIST
@@ -868,11 +881,15 @@ class TodoCardSessionTest(unittest.TestCase):
         s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
         nxt = s.answer_todo("tc_1", "yes", "m_2").todo_card  # 앱은 이 응답을 못 받음
         stale = s.handle("네", "m_3", seen_card="tc_1")
-        self.assertEqual((stale.handled_by, stale.todo_card, stale.todo_result), ("todos", nxt, None))
+        self.assertEqual((stale.handled_by, stale.todo_card), ("todos", nxt))
+        # 앱이 못 받은 첫 카드의 결과도 다시 실어 보냄 (결과 줄과 상세 링크를 그리게, 리뷰 2차 P3)
+        self.assertEqual((stale.todo_result["card_id"], stale.todo_result["result"], stale.todo_result["todo_id"]),
+                         ("tc_1", "registered", "t_001"))
         self.assertIn("혈압약", stale.text)
         self.assertEqual(len(api.bodies), 1)
         # 카드가 없는 화면에서 한 말도 마찬가지 (카드를 못 보셨음)
-        self.assertEqual(s.handle("네", "m_4", seen_card=None).todo_card, nxt)
+        again = s.handle("네", "m_4", seen_card=None)
+        self.assertEqual((again.todo_card, again.todo_result), (nxt, None))
         self.assertEqual(len(api.bodies), 1)
         # 지금 카드를 보고 하신 말은 대답으로 받음
         done = s.handle("네", "m_5", seen_card=nxt["card_id"])

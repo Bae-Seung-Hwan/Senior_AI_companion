@@ -16,6 +16,7 @@ handle()이 None을 돌려주면 할 일과 상관없는 말이므로 일반 대
   않는다 (앞 카드를 보고 누른 "네"가 늦게 와서 다음 할 일에 동의한 것이 되지 않게)
 - handle(seen_card=…): 말도 앱이 보고 있던 카드를 함께 받는다. 지금 카드가 아니면 대답으로 읽지 않고 지금 카드를
   다시 여쭌다 (버튼 응답을 못 받아 앱에 앞 카드가 남은 채 "네"라고 하시면, 그 "네"가 다음 할 일 등록이 되지 않게)
+  앱이 보고 있던 카드가 마지막으로 끝난 카드면 그 결과(closed)도 다시 실어 보낸다 (앱이 결과 줄을 그리게)
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ class TodoConversation:
         self.card_id: str | None = None
         self._card_shape: tuple | None = None  # (단계, 할 일). 바뀌면 새 card_id
         self.closed: dict | None = None  # 이번 마디에서 끝난 카드 (card_id, result, …)
+        self.last_closed: dict | None = None  # 마지막으로 끝난 카드 (앱이 그 결과를 못 받았을 때 다시 보냄)
 
         self.queue: deque[TodoDraft] = deque()
         self.current: TodoDraft | None = None
@@ -109,10 +111,15 @@ class TodoConversation:
 
     def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> str | None:
         """seen_card: 앱이 이 말을 들을 때 보여 주던 카드의 card_id (없으면 None). 주지 않으면(UNSEEN) 확인하지 않는다."""
+        # 앱이 아직 앞 카드를 보여 주고 있으면 그 카드의 결과를 못 받은 것 → 이번 답에 다시 실어 보냄 (결과 줄을 그리게)
+        missed = self.last_closed if (
+            seen_card is not UNSEEN and self.last_closed is not None and seen_card == self.last_closed["card_id"]
+        ) else None
         self.closed = None
         if seen_card is not UNSEEN and self.stage is not None and seen_card != self.card_id:
             # 어르신은 지금 카드를 못 보셨다 (앞 카드가 남았거나 카드가 없음) → 대답으로 읽지 않고 지금 카드를 다시 여쭘
             self.recent.append(text)
+            self.closed = missed
             return self._question()
         try:
             if self.stage == CONFIRM:
@@ -123,6 +130,8 @@ class TodoConversation:
         finally:
             self.recent.append(text)
             self._refresh_card()
+            if self.closed is None:
+                self.closed = missed
 
     def accepts(self, card_id: str, button: str) -> bool:
         """지금 카드의 그 단계 버튼인지 (answer()가 처리할지)."""
@@ -168,7 +177,7 @@ class TodoConversation:
             self.card_id = self.new_card_id() if shape is not None else None
 
     def _close(self, result: str, **extra):
-        self.closed = {"card_id": self.card_id, "result": result, **extra}
+        self.closed = self.last_closed = {"card_id": self.card_id, "result": result, **extra}
 
     def overhear(self, text: str) -> None:
         """다른 흐름(사기·응급 감지, 사용량)이 답한 말도 바로 앞 말로 기억한다 (#94).

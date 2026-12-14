@@ -126,7 +126,8 @@ class TurnRouter:
             card = self.todos.card()
             if said is not None:
                 return Turn(said, TODOS, conv.conversation_id, action, warning, card, self.todos.closed)
-        return Turn(None, None, conv.conversation_id, action, warning, card)
+        closed = getattr(self.todos, "closed", None) if self.todos is not None else None
+        return Turn(None, None, conv.conversation_id, action, warning, card, closed)
 
     def answer_todo(self, card_id: str, button: str, message_id: str | None = None) -> Turn | None:
         """할 일 확인 카드(T5)의 버튼. 말로 대답한 것과 같이 할 일 흐름에 넘긴다. 카드가 지났으면 None.
