@@ -26,6 +26,8 @@ npm start          # = expo start --go. QR 코드 → 폰의 Expo Go, 또는 i /
 npm run dev        # = expo start --dev-client. development build를 설치한 폰·에뮬레이터용
 ```
 
+`npm run android`/`npm run ios`도 Expo Go로 엽니다 (`--go`). Expo Go에는 음성 인식이 없어서 대화 화면의 말하기는 아래 development build에서 봅니다.
+
 `expo-dev-client`가 들어 있어서 `--go` 없이 `npx expo start`를 하면 Expo Go가 아니라 development build를 엽니다. Expo Go로 볼 때는 `npm start`(또는 `npx expo start --go`)를 씁니다. `npx expo prebuild`/`run:android`를 돌려도 `package.json` 스크립트는 그대로입니다 (`--go`가 붙어 있으면 Expo CLI가 바꾸지 않음). 기기에 빌드해 설치할 때는 `npx expo run:android`를 직접 씁니다.
 
 mock은 데이터가 비어 있게 시작합니다. 화면에 뭔가 보이게 하려면 `tools/mocks/README.md`의 `curl` 예시로 할 일·요약·알림을 하나씩 넣어 주세요 (사용자는 `u_123`).
@@ -85,13 +87,13 @@ npx expo run:android   # 처음엔 몇 분 걸림. 설치 뒤 Metro에 붙어서
 adb devices                                   # 예: R3CN90ABCDE  device / emulator-5554  device
 $s = "R3CN90ABCDE"
 8040,8042,8045,8048,8049,8100 | ForEach-Object { adb -s $s reverse "tcp:$_" "tcp:$_" }
-npx expo run:android --device $s
+npx expo run:android --device   # 값 없이: 연결된 기기 목록에서 위 $s와 같은 기기를 고름
 ```
 
 ```bash
 s=R3CN90ABCDE
 for p in 8040 8042 8045 8048 8049 8100; do adb -s $s reverse tcp:$p tcp:$p; done
-npx expo run:android --device $s
+npx expo run:android --device   # 값 없이: 연결된 기기 목록에서 위 $s와 같은 기기를 고름
 ```
 
 **Windows에서 `Filename longer than 260 characters`로 빌드가 깨지면**: SDK 기본 CMake 3.22.1의 ninja가 긴 경로를 못 다뤄서입니다 (reanimated·gesture-handler의 C++ 경로가 깊음). Windows 긴 경로(`LongPathsEnabled=1`)를 켜고, Android Studio SDK Manager → SDK Tools → "Show Package Details"에서 **CMake 3.31.6**(ninja 1.12)을 설치한 뒤 `android/local.properties`에 넣습니다. `subst`로 짧은 드라이브를 만드는 방법은 빌드가 실제 경로로 되돌려서 안 됩니다.
@@ -101,7 +103,7 @@ npx expo run:android --device $s
 cmake.dir=C\:/Users/<사용자>/AppData/Local/Android/Sdk/cmake/3.31.6
 ```
 
-`prebuild`를 다시 돌리면 `android/`가 새로 만들어져 이 줄이 지워질 수 있습니다. 에뮬레이터만 쓸 때는 `-PreactNativeArchitectures=x86_64`로 빌드하면 훨씬 빠릅니다.
+`prebuild`를 다시 돌리면 `android/`가 새로 만들어져 이 줄이 지워질 수 있습니다. 에뮬레이터만 쓸 때는 `android/gradle.properties`의 `reactNativeArchitectures`를 `x86_64`로 바꾸면 훨씬 빠릅니다 (Gradle 속성이라 `expo run:android`의 옵션으로는 안 받음. prebuild를 다시 돌리면 되돌아감).
 
 **에뮬레이터**: Google Play가 들어 있는 이미지(`google_apis_playstore`)여야 음성 인식이 됩니다. 에뮬레이터 확장 설정 → Microphone에서 "Virtual microphone uses host audio input"을 켜면 컴퓨터 마이크로 말할 수 있습니다. C++ 빌드와 에뮬레이터를 같이 돌리면 에뮬레이터가 멈출 수 있으니 빌드가 끝난 뒤 켭니다.
 
@@ -111,6 +113,7 @@ Windows에서는 iOS를 빌드할 수 없어서 EAS로 빌드합니다. Expo 계
 
 ```bash
 npx eas-cli@latest login
+npx eas-cli@latest init                   # 처음 한 번: EAS 프로젝트를 만들고 app.json에 projectId를 넣음 (커밋해서 팀이 같은 프로젝트를 씀)
 npx eas-cli@latest device:create          # 폰을 등록 (폰에서 링크를 열어 프로필 설치)
 npx eas-cli@latest build --profile development --platform ios
 npm run dev                               # = expo start --dev-client. 설치한 앱을 열고 이 서버에 붙임
@@ -138,7 +141,7 @@ EXPO_PUBLIC_USER_URL=http://192.168.0.10:8100
 EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API
 ```
 
-mock에 붙일 때는 위 "폰에서 볼 때"의 변수를 씁니다. B도 `uvicorn ... --port 8100 --host 0.0.0.0`처럼 LAN에 띄워야 합니다 (`server-b/README.md` "로컬에서 띄우기"). `.env.local`을 바꾸면 Metro를 다시 띄웁니다.
+mock에 붙일 때는 위 "폰에서 볼 때"의 변수를 씁니다. **`--host 0.0.0.0`은 같은 Wi‑Fi의 누구나 인증 없이 부를 수 있으니** 집처럼 믿을 수 있는 네트워크에서만 쓰고, 끝나면 기본(127.0.0.1)으로 되돌립니다. B도 `uvicorn ... --port 8100 --host 0.0.0.0`처럼 LAN에 띄워야 합니다 (`server-b/README.md` "로컬에서 띄우기"). `.env.local`을 바꾸면 Metro를 다시 띄웁니다.
 
 ### 대화 화면 확인할 것 (#19·#20)
 
