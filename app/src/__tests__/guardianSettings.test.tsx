@@ -1,10 +1,16 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 import GuardianSettings from '@/app/guardian/settings';
 
 jest.mock('expo-router', () => {
   const React = jest.requireActual('react');
-  return { useFocusEffect: (run: () => void | (() => void)) => React.useEffect(run, [run]) };
+  return {
+    useFocusEffect: (run: () => void | (() => void)) => {
+      mockFocus.run = run;
+      React.useEffect(run, [run]);
+    },
+    router: { back: () => mockBack() },
+  };
 });
 
 jest.mock('react-native-safe-area-context', () => {
@@ -12,6 +18,8 @@ jest.mock('react-native-safe-area-context', () => {
   return { SafeAreaView: View };
 });
 
+const mockFocus: { run?: () => void | (() => void) } = {};
+const mockBack = jest.fn();
 const mockFetch = jest.fn<Promise<string | null>, [string]>();
 const mockSave = jest.fn<Promise<void>, [string, string | null]>();
 jest.mock('@/api/reportPreferences', () => ({
@@ -47,4 +55,31 @@ it('유효하지 않은 시각은 막고 기본 모드를 null로 저장함', as
   await fireEvent.press(screen.getByLabelText('저장하기'));
   expect(await screen.findByText('저장했어요.')).toBeTruthy();
   expect(mockSave).toHaveBeenCalledWith('u_789', null);
+});
+
+it('저장에 실패한 뒤 화면에 돌아오면 서버 값으로 돌아가고, 저장했으면 입력과 안내가 남음', async () => {
+  // #123 재리뷰: 폼이 처음 값에 고정돼 저장 못 한 값이 저장된 설정처럼 보였음
+  await render(<GuardianSettings />);
+  await fireEvent.changeText(await screen.findByLabelText('시'), '7');
+  mockSave.mockRejectedValueOnce(new Error('down'));
+  await fireEvent.press(screen.getByLabelText('저장하기'));
+  expect(await screen.findByText('저장하지 못했어요. 다시 눌러 주세요.')).toBeTruthy();
+  await act(async () => void mockFocus.run?.());
+  expect(await screen.findByText('오후 9시')).toBeTruthy();
+  expect(screen.queryByText('저장하지 못했어요. 다시 눌러 주세요.')).toBeNull();
+
+  await fireEvent.changeText(screen.getByLabelText('시'), '8');
+  await fireEvent.press(screen.getByLabelText('저장하기'));
+  expect(await screen.findByText('저장했어요.')).toBeTruthy();
+  mockFetch.mockResolvedValue('20:00');
+  await act(async () => void mockFocus.run?.());
+  expect(screen.getByText('저장했어요.')).toBeTruthy();
+  expect(screen.getByText('오후 8시')).toBeTruthy();
+});
+
+it('보호자 홈 버튼은 홈을 새로 쌓지 않고 뒤로 감', async () => {
+  await render(<GuardianSettings />);
+  await screen.findByText('오후 9시');
+  await fireEvent.press(screen.getByLabelText('보호자 홈'));
+  expect(mockBack).toHaveBeenCalled();
 });

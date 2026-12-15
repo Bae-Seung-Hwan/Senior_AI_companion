@@ -14,6 +14,7 @@ from .users import User, load_user
 
 log = logging.getLogger(__name__)
 DEFAULT_TIME = time(21)
+SENIOR_FAILURES = 3  # 한 차례에 같은 어르신 준비가 이만큼 실패하면 그 차례엔 건너뜀
 UNCONFIRMED = "SEND_UNCONFIRMED"
 
 
@@ -92,8 +93,10 @@ def plan(conn, senior: User, guardian: User, day: date, now: datetime) -> tuple[
                   AND d.recipient_id = %s AND d.report_week = %s AND d.status = 'scheduled'""",
             (senior.id, guardian.id, previous_week),
         ).fetchone()
-        if pending["due"] is not None:
-            week, due = previous_week, pending["due"]
+        # 대기 줄이 없어도 지난주 묶음 시각이 아직 안 왔으면 그 주로 (자정 넘어 온 일요일 요약, #123 재리뷰)
+        previous_due = pending["due"] or _scheduled_at(conn, senior, guardian, previous_week, receive_time, weekly=True)
+        if pending["due"] is not None or previous_due > now:
+            week, due = previous_week, previous_due
     attempted = conn.execute(
         """SELECT 1 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
             WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
@@ -223,6 +226,7 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
     counts = {"sent": 0, "failed": 0, "dropped": 0, "deferred": 0}
     skip: list[int] = []
     bad: list[int] = []
+    failures: dict[int, int] = {}
     for _ in range(batch):
         if conn.broken:
             break
@@ -264,8 +268,12 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
                 # 그 줄만 이번 차례에서 빼고 어르신은 다시 고름: 고장 난 줄 하나가 다른 보호자의 요약을 막지 않게.
                 # 줄은 그대로 두어 다음 차례에 다시 시도함 (일시 오류로 요약을 잃지 않게)
                 bad.append(current["id"])
+                # 어르신 쪽 오류(시간대 등)면 줄마다 실패하므로, 몇 번 실패하면 그 어르신은 이번 차례에 skip에 남김 (#123 재리뷰)
                 if len(skip) > previous_skips:
-                    skip.pop()
+                    sid = skip[-1]
+                    failures[sid] = failures.get(sid, 0) + 1
+                    if failures[sid] < SENIOR_FAILURES:
+                        skip.pop()
             elif claim is None and len(skip) == previous_skips:
                 break
     return counts

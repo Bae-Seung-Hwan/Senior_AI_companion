@@ -147,10 +147,13 @@ class Notifier:
             if not conn.broken and not isinstance(self.sender, LogSender):
                 # 앞 단계가 남긴 트랜잭션을 닫음: 열린 채면 요약 발송의 트랜잭션이 savepoint가 되어
                 # "푸시 전에 공개"가 커밋되지 않은 채 푸시가 나가고, 어르신 행 잠금도 끝까지 잡힘 (#123 리뷰)
-                conn.commit()
-                for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
-                    if n:
-                        counts[f"report_{k}"] = n
+                try:
+                    conn.commit()
+                    for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
+                        if n:
+                            counts[f"report_{k}"] = n
+                except Exception as e:  # noqa: BLE001 - 앞 단계의 집계 로그가 남게
+                    log.error("요약 발송 차례 실패 (%s)", _fail(e))
             if not conn.broken and isinstance(self.sender, ExpoSender):
                 conn.commit()  # 영수증 잠금을 커밋해 풀고 나서 Expo를 부르도록
                 try:
