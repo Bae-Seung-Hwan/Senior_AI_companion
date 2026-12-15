@@ -111,12 +111,14 @@ _DUE = """
  WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND d.channel = 'push'
    AND ((d.status IN ('queued', 'scheduled') AND d.scheduled_at <= %(now)s)
         OR (d.status = 'queued' AND d.scheduled_at IS NULL))
+   AND NOT (d.id = ANY(%(bad)s::bigint[]))
 """
 
 
-def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
+def _claim(conn, now: datetime, skip: list[int], bad: list[int], current: dict) -> tuple | None:
     # 한 어르신의 수신·묶음 준비를 직렬화. 보호자별 설정과는 보호자 행으로 순서를 맞춤.
-    args = {"now": now, "skip": skip}
+    # bad: 이번 차례에 준비하다 오류가 난 줄. current: 지금 다루는 줄 (오류가 나면 run_due가 bad에 넣음)
+    args = {"now": now, "skip": skip, "bad": bad}
     senior_row = conn.execute(
         f"SELECT s.id {_DUE} AND NOT (s.id = ANY(%(skip)s::bigint[]))"
         " ORDER BY d.scheduled_at NULLS FIRST, d.id LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED", args,
@@ -131,6 +133,7 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
     ).fetchone()
     if row is None:
         return "deferred", 0
+    current["id"] = row["id"]
     guardian_id = row["recipient_id"]
     lock_guardian(conn, guardian_id)
     # 설정이 바뀌는 동안 기다렸으면 바뀐 예정 시각을 다시 확인.
@@ -218,18 +221,22 @@ def _send(sender: Sender, push: Push) -> SendResult:
 def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
     counts = {"sent": 0, "failed": 0, "dropped": 0, "deferred": 0}
     skip: list[int] = []
+    bad: list[int] = []
     for _ in range(batch):
         if conn.broken:
             break
         previous_skips = len(skip)
         claim = None
+        current: dict = {}
         try:
             with conn.transaction():
-                claim = _claim(conn, now, skip)
+                claim = _claim(conn, now, skip, bad, current)
             if claim is None:
                 break
-            # 성공적으로 다룬 어르신에게 예약 줄이 더 있으면 같은 차례에도 처리함.
-            if len(skip) > previous_skips:
+            # 줄을 실제로 바꾼 어르신에게 예약 줄이 더 있으면 같은 차례에도 처리함.
+            # 바꾼 것이 없으면(짧은 경합) 이번 차례엔 건너뜀: 같은 어르신을 빈 트랜잭션으로 계속 돌지 않게
+            progressed = not isinstance(claim[0], str) or claim[1] > 0
+            if len(skip) > previous_skips and progressed:
                 skip.pop()
             if isinstance(claim[0], str):
                 outcome, count = claim
@@ -250,6 +257,12 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
             counts[status] += len(ids)
         except Exception as e:  # noqa: BLE001 - 한 수신자의 오류가 다른 발송을 막지 않게
             log.error("요약 발송 처리 실패 (%s)", type(e).__name__)
-            if claim is None and len(skip) == previous_skips:
+            if claim is None and "id" in current:
+                # 그 줄만 이번 차례에서 빼고 어르신은 다시 고름: 고장 난 줄 하나가 다른 보호자의 요약을 막지 않게.
+                # 줄은 그대로 두어 다음 차례에 다시 시도함 (일시 오류로 요약을 잃지 않게)
+                bad.append(current["id"])
+                if len(skip) > previous_skips:
+                    skip.pop()
+            elif claim is None and len(skip) == previous_skips:
                 break
     return counts

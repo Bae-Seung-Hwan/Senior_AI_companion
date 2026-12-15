@@ -251,3 +251,64 @@ def test_요약_시각_설정은_보호자만_가능하고_입력_형식을_검�
     assert error(set_time(client, "24:00")) == (400, "INVALID_REQUEST")
     assert error(set_time(client, True)) == (400, "INVALID_REQUEST")
     assert error(client.put("/guardian/preferences", json={"user_id": "u_789"})) == (400, "INVALID_REQUEST")
+
+
+def test_앞_단계가_트랜잭션을_열어도_공개를_커밋한_뒤_푸시함(db, db_url, client, monkeypatch):
+    # #123 리뷰: 긴급 알림 단계가 블록 밖에서 읽어 암묵적 트랜잭션을 열면 요약 공개가 커밋되지 않은 채 푸시가 나갔음
+    import psycopg
+
+    from connect import alerts
+
+    def opens_transaction(conn, sender, now):
+        conn.execute("SELECT 1")
+        return {}
+
+    monkeypatch.setattr(alerts, "run_due", opens_transaction)
+    paid(db)
+    send(client, date="2026-12-03")
+    seen = []
+
+    class Watching(Sender):
+        def send(self, push):
+            with psycopg.connect(db_url) as other:
+                seen.append(other.execute("SELECT status FROM notification_deliveries").fetchone()[0])
+            return super().send(push)
+
+    assert tick(db_url, Watching(), 3, 21)["report_sent"] == 1
+    assert seen == ["failed"]  # 다른 연결에서도 푸시 전에 공개(failed+UNCONFIRMED)가 보임
+
+
+def test_한_보호자의_줄이_고장나도_다른_보호자에게_보냄(db, db_url, client, monkeypatch):
+    # #123 리뷰: 가장 이른 줄의 준비가 매번 실패하면 같은 어르신의 다른 보호자 줄에 닿지 못했음
+    from connect import report_delivery
+
+    paid(db)
+    other = second_guardian(db)
+    set_time(client, "21:30", other)
+    send(client, date="2026-12-03")
+    real = report_delivery.load_user
+
+    def broken(conn, ref):
+        if ref == "u_789":
+            raise RuntimeError("broken guardian")
+        return real(conn, ref)
+
+    monkeypatch.setattr(report_delivery, "load_user", broken)
+    sender = Sender()
+    assert tick(db_url, sender, 3, 21, 30)["report_sent"] == 1
+    assert [str(p.user_id) for p in sender.pushes] == [other[2:]]
+    # 고장 난 줄은 그대로 남아 다음 차례에 다시 시도함
+    assert db.execute("SELECT status FROM notification_deliveries WHERE recipient_id = 789").fetchone() == ("scheduled",)
+
+
+def test_끊겨서_취소된_보호자가_다시_연결되면_새_버전을_받음(db, db_url, client):
+    # #123 리뷰: UNLINKED로 취소된 줄이 있으면 다시 연결된 보호자에게 새 줄을 만들지 않았음
+    paid(db)
+    send(client, date="2026-12-03")
+    db.execute("UPDATE guardian_links SET status = 'revoked', revoked_at = now()")
+    sender = Sender()
+    assert tick(db_url, sender, 3, 21)["report_dropped"] == 1
+    db.execute("UPDATE guardian_links SET status = 'active', revoked_at = NULL")
+    again = send(client, date="2026-12-03", request_id="00000000-0000-4000-8000-0000000000a2").json()
+    assert [d["status"] for d in again["deliveries"]] == ["canceled", "scheduled"]
+    assert tick(db_url, sender, 3, 21, 1)["report_sent"] == 1

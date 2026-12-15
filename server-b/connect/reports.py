@@ -215,7 +215,8 @@ def _queue(conn, report_id: int, senior: User, day: date, now: datetime) -> None
                                                  status, scheduled_at, report_week)
             SELECT %(g)s, 'push', 'daily_report', %(r)s, 'report', 'normal', 'scheduled', %(due)s, %(week)s
              WHERE NOT EXISTS (SELECT 1 FROM notification_deliveries
-                                WHERE subject_type = 'daily_report' AND subject_id = %(r)s AND recipient_id = %(g)s)
+                                WHERE subject_type = 'daily_report' AND subject_id = %(r)s AND recipient_id = %(g)s
+                                  AND error_code IS DISTINCT FROM 'UNLINKED')
             """,
             {"g": g.id, "r": report_id, "due": due, "week": week},
         )

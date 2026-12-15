@@ -23,7 +23,8 @@ export default function GuardianSettings() {
       <Txt variant="title">요약 받는 시간</Txt>
       {state.status === 'loading' && <Loading />}
       {state.status === 'error' && <LoadFailed onRetry={reload} />}
-      {state.status === 'ok' && <ReportTimeForm key={state.data ?? 'default'} initialTime={state.data} />}
+      {/* key를 두지 않음: 화면에 돌아와 다시 불러와도 폼을 다시 만들지 않아 입력과 "저장했어요."가 남음 (#123 리뷰) */}
+      {state.status === 'ok' && <ReportTimeForm initialTime={state.data} />}
       <LinkButton label="보호자 홈" onPress={() => router.replace('/guardian')} />
     </Screen>
   );
