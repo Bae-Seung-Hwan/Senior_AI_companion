@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import KST, SERVER_KEY
+from connect import alerts as alerts_module
 from connect import config as config_module
 from connect.config import Settings
 from connect.ids import from_ref
@@ -322,6 +323,20 @@ def test_너무_늦은_재알림과_연결이_끊긴_보호자는_버림(push_cl
     db.execute("UPDATE guardian_links SET status = 'revoked', revoked_at = now()")
     assert notifier.run_once(at(2026, 12, 3, 10, 5, 10))["alert_dropped"] == 1
     assert len(sender.pushes) == 2  # 처음 알림 두 개만
+
+
+def test_준비하다_오류가_난_줄은_failed로_남겨_되풀이하지_않음(push_client, sender, db_url, db, monkeypatch):
+    created(push_client)
+    notifier = Notifier(db_url, sender)
+
+    def broken(*_args):
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(alerts_module, "_build", broken)
+    assert notifier.run_once(at(2026, 12, 3, 10, 5, 10))["alert_failed"] == 1
+    assert db.execute("SELECT status, error_code FROM notification_deliveries WHERE kind = 're_alert'").fetchone() == (
+        "failed", "PREPARE_ERROR")
+    assert notifier.run_once(at(2026, 12, 3, 10, 5, 40))["alert_failed"] == 0
 
 
 # ─── 보호자 앱 (G4·G5) ───────────────────

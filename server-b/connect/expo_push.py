@@ -14,6 +14,14 @@ from .push import ExpoAttempt, Push, Sender, SendResult
 _API = "https://exp.host/--/api/v2/push/"
 _TOKEN = re.compile(r"Expo(?:nent)?PushToken\[[A-Za-z0-9_-]{1,192}\]")
 _INVALID = "DeviceNotRegistered"
+QUICK_TIMEOUT = 1.5  # 요청 안 긴급 푸시의 호출당 마감 (A의 safety 타임아웃 5초 안에 응답하려고)
+
+
+def retry_later(result: SendResult) -> bool:
+    """알림 스레드가 다시 보내면 될 실패: 마감 초과·응답 불확실·429·5xx."""
+    code = result.error_code or ""
+    return not result.ok and (code in ("EXPO_DEADLINE", "EXPO_UNCONFIRMED", "EXPO_HTTP_429")
+                              or re.fullmatch(r"EXPO_HTTP_5\d\d", code) is not None)
 
 
 def register(conn, user_id: int, platform, token) -> None:
@@ -48,11 +56,11 @@ class ExpoSender:
         if access_token:
             self.headers["Authorization"] = f"Bearer {access_token}"
 
-    def _post(self, path: str, payload):
+    def _post(self, path: str, payload, *, timeout: float = 3, retry: bool = True):
         request = Request(_API + path, json.dumps(payload, ensure_ascii=False).encode(), self.headers, method="POST")
-        for attempt in range(2):
+        for attempt in range(2 if retry else 1):
             try:
-                with urlopen(request, timeout=3) as response:
+                with urlopen(request, timeout=timeout) as response:
                     result = json.load(response)
                 if not isinstance(result, dict) or "data" not in result:
                     raise ExpoRequestError("EXPO_BAD_RESPONSE")
@@ -60,14 +68,15 @@ class ExpoSender:
             except HTTPError as exc:
                 status = exc.code
                 exc.close()
-                if attempt or not (status == 429 or 500 <= status < 600):
+                if attempt or not retry or not (status == 429 or 500 <= status < 600):
                     raise ExpoRequestError(f"EXPO_HTTP_{status}") from None
                 time.sleep(0.5)
             except (URLError, OSError, HTTPException, ValueError):
                 # 타임아웃 후에는 요청을 받았는지 알 수 없어 같은 푸시를 다시 보내지 않는다.
                 raise ExpoRequestError("EXPO_UNCONFIRMED") from None
 
-    def send(self, push: Push, *, started_at: datetime | None = None) -> SendResult:
+    def send(self, push: Push, *, started_at: datetime | None = None, deadline: float | None = None) -> SendResult:
+        """deadline(time.monotonic 기준)이 있으면 요청 안의 발송: 호출마다 최대 QUICK_TIMEOUT, 재시도 없음."""
         started_at = started_at if started_at is not None else datetime.now(UTC)
         tickets: list[tuple[str, str]] = []
         invalid_tokens: list[str] = []
@@ -87,7 +96,14 @@ class ExpoSender:
         for offset in range(0, len(push.tokens), 100):
             tokens = push.tokens[offset:offset + 100]
             try:
-                items = self._post("send", [{**message, "to": token} for token in tokens])
+                if deadline is None:
+                    items = self._post("send", [{**message, "to": token} for token in tokens])
+                else:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise ExpoRequestError("EXPO_DEADLINE")
+                    items = self._post("send", [{**message, "to": token} for token in tokens],
+                                       timeout=min(QUICK_TIMEOUT, left), retry=False)
                 if not isinstance(items, list) or len(items) != len(tokens):
                     raise ExpoRequestError("EXPO_BAD_TICKETS")
             except ExpoRequestError as exc:
@@ -172,11 +188,11 @@ class ExpoSender:
             )
 
 
-def send_push(conn, sender: Sender, push: Push) -> SendResult:
+def send_push(conn, sender: Sender, push: Push, deadline: float | None = None) -> SendResult:
     if isinstance(sender, ExpoSender):
         with conn.transaction():
             started_at = conn.execute("SELECT clock_timestamp() AS started_at").fetchone()["started_at"]
-        return sender.send(push, started_at=started_at)
+        return sender.send(push, started_at=started_at, deadline=deadline)
     return sender.send(push)
 
 

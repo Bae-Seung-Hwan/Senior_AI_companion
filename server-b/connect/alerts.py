@@ -6,20 +6,26 @@
 - 기다리는 줄(5분 뒤 재알림, 방해 금지로 미룬 medium 알림·후속 푸시)은 알림 스레드가 보냄 (run_due, notifier.py)
 
 **발송 방식** (명세 4 "severity별 발송 방식"):
-- `high`: 긴급 채널(`urgent`), 방해 금지 무시, 보내지면 5분 뒤 재알림(`re_alert`)을 `queued`로 걸어 둠
+- `high`: 긴급 채널(`urgent`), 방해 금지 무시, 보내지면 5분 뒤 재알림(`re_alert`)을 `queued`로 걸어 둠.
+  재알림은 보내기 단계 성공(Expo 티켓)만 보고 거므로, 첫 알림이 나중에 영수증에서 `failed`(`EXPO_RECEIPTS_FAILED`,
+  최대 15분 뒤)로 바뀌어도 재알림은 그대로 `sent`일 수 있음. 의도한 동작: 재알림은 보호자를 한 번 더 깨우려는 것이고
+  영수증을 기다리면 5분 재알림이 늦어짐. G4·G5에 실패한 첫 알림 옆에 보낸 재알림이 같이 보일 수 있음
 - `medium`·후속 푸시: 일반(`normal`), 보호자의 방해 금지 시간이면 그 시간이 끝날 때까지 `queued`
 
 **폰에 실제로 보내는 발송기가 없으면** 보내지 않고 줄을 `failed`
 (`NO_PUSH_SENDER`)로 적음. A는 `kind: "alert"`가 전부 `failed`면 응급일 때 어르신께 119에 직접 전화하시라고
 다시 안내하므로(명세 4-1), 보호자 폰이 안 울리는데 "보냈다"고 하면 그 안내가 빠짐 (#90 reminder와 같은 이유).
 
-**요청 안에서 바로 보냄**: 커밋 전에 보내므로 커밋이 실패하면 A가 같은 request_id로 다시 보내고 푸시가 한 번 더 갈
+**요청 안에서 바로 보냄**: A의 safety 타임아웃(5초) 안에 끝나도록 요청 전체에 REQUEST_BUDGET 마감을 두고
+Expo 호출마다 최대 1.5초, 요청 안에서는 재시도하지 않음. 마감을 넘기거나 429·5xx·응답 불확실이면 그 줄은
+`queued`(지금 시각)로 남겨 응답을 먼저 돌려주고 알림 스레드(run_due)가 다시 보냄. 커밋 전에 보내므로 커밋이 실패하면 A가 같은 request_id로 다시 보내고 푸시가 한 번 더 갈
 수 있음. 긴급 알림은 안 가는 것보다 두 번 가는 편이 나아서 이렇게 둠 (할 일 알림은 반대로 최대 한 번).
 
 푸시에는 감지 시각과 알림 유형 또는 후속 소식 안내를 넣음. 자세한 사유와 어르신 반응은 G5에 표시.
 """
 
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -28,7 +34,7 @@ from zoneinfo import ZoneInfo
 from psycopg import errors as pg_errors
 
 from .errors import ApiError, invalid
-from .expo_push import record_attempt, send_push
+from .expo_push import record_attempt, retry_later, send_push
 from .ids import from_ref, to_ref
 from .push import Push, Sender, SendResult
 from .speech import korean_time
@@ -46,6 +52,7 @@ RESPONSES = ("pending", *FINAL_RESPONSES)
 STAGES = {"fraud": ("received", "about_to_act", "already_acted"), "emergency": ("acute", "mild", "recent")}
 
 RE_ALERT_AFTER = timedelta(minutes=5)
+REQUEST_BUDGET = 3.0  # 초. 요청 안 긴급 푸시 전체 마감 (A의 safety 타임아웃 5초보다 짧게)
 # 기다리던 줄을 이보다 늦게 보내게 되면(서버가 꺼져 있었음) 버림. 보호자는 앱(G4·G5)에서 여전히 볼 수 있음
 STALE_AFTER = timedelta(minutes=30)
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -172,8 +179,9 @@ def create(conn, senior: User, body: dict, now: datetime, delivery: Delivery) ->
     ).fetchone()
     if row is None:  # 같은 request_id가 동시에 와서 다른 요청이 먼저 넣음 (그 요청이 커밋된 뒤라 보임)
         return _same_request(conn, _by_request_id(conn, rid), senior)
+    deadline = time.monotonic() + REQUEST_BUDGET
     for guardian in _guardians(conn, senior.id):
-        _deliver(conn, delivery, row, guardian, "alert", _priority(severity), now)
+        _deliver(conn, delivery, row, guardian, "alert", _priority(severity), now, deadline=deadline)
     return 202, _response(conn, row, senior.tz)
 
 
@@ -231,16 +239,17 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
         raise invalid("request_id가 이미 다른 알림에 쓰였습니다") from None
 
     guardians = _guardians(conn, alert["user_id"])
+    deadline = time.monotonic() + REQUEST_BUDGET
     if before == "medium" and after == "high":
         _cancel_unsent(conn, alert["id"], kinds=("alert",))
         for g in guardians:
             again = _sent_alerts(conn, alert["id"], g.id) > 0
-            _deliver(conn, delivery, alert, g, "alert", "urgent", now, again=again)
+            _deliver(conn, delivery, alert, g, "alert", "urgent", now, again=again, deadline=deadline)
     elif before == "high" and after == "medium":
         _cancel_unsent(conn, alert["id"], kinds=("re_alert",))
     if choice == "dismissed":
         for g in guardians:
-            _deliver(conn, delivery, alert, g, "follow_up", "normal", now)
+            _deliver(conn, delivery, alert, g, "follow_up", "normal", now, deadline=deadline)
     return _response(conn, alert, _tz_of(conn, alert["user_id"]))
 
 
@@ -300,7 +309,7 @@ def quiet_until(guardian: User, now: datetime) -> datetime | None:
 
 
 def _deliver(conn, delivery: Delivery, alert: dict, guardian: User, kind: str, priority: str,
-             now: datetime, *, again: bool = False) -> None:
+             now: datetime, *, again: bool = False, deadline: float | None = None) -> None:
     if not delivery.delivers or delivery.sender is None:
         log.warning("긴급 알림을 폰에 보내는 발송기가 없음: alert=al_%s guardian=u_%s kind=%s", alert["id"],
                     guardian.id, kind)
@@ -312,14 +321,21 @@ def _deliver(conn, delivery: Delivery, alert: dict, guardian: User, kind: str, p
             _insert(conn, guardian.id, alert["id"], kind, priority, "queued", scheduled_at=wait)
             return
     delivery_id = _insert(conn, guardian.id, alert["id"], kind, priority, "queued")
-    result = _push(conn, delivery.sender, alert, guardian.id, kind, priority, again)
+    result = _push(conn, delivery.sender, alert, guardian.id, kind, priority, again, deadline)
+    if retry_later(result):  # 알림 스레드가 다시 보냄 (응답을 먼저 돌려주려고)
+        record_attempt(conn, delivery_id, result)
+        conn.execute("UPDATE notification_deliveries SET scheduled_at = %s, error_code = %s WHERE id = %s",
+                     (now, result.error_code, delivery_id))
+        return
     _finish(conn, delivery_id, result, now)
     if result.ok and kind == "alert" and priority == "urgent":
         _insert(conn, guardian.id, alert["id"], "re_alert", "urgent", "queued", scheduled_at=now + RE_ALERT_AFTER)
 
 
-def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priority: str, again: bool) -> SendResult:
-    return _send(conn, sender, alert, guardian_id, _build(conn, sender, alert, guardian_id, kind, priority, again))
+def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priority: str, again: bool,
+          deadline: float | None) -> SendResult:
+    push = _build(conn, sender, alert, guardian_id, kind, priority, again)
+    return _send(conn, sender, alert, guardian_id, push, deadline)
 
 
 def _build(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priority: str, again: bool) -> Push | SendResult:
@@ -344,11 +360,12 @@ def _build(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, prior
     }, urgent=priority == "urgent")
 
 
-def _send(conn, sender: Sender, alert: dict, guardian_id: int, push: Push | SendResult) -> SendResult:
+def _send(conn, sender: Sender, alert: dict, guardian_id: int, push: Push | SendResult,
+          deadline: float | None = None) -> SendResult:
     if isinstance(push, SendResult):
         return push
     try:
-        return send_push(conn, sender, push)
+        return send_push(conn, sender, push, deadline)
     except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
         log.warning("긴급 알림 보내기 실패: alert=al_%s guardian=u_%s (%s)", alert["id"], guardian_id,
                     type(e).__name__)
@@ -584,6 +601,7 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
     for _ in range(batch):
         if conn.broken:
             break
+        row = None
         try:
             with conn.transaction():
                 row = conn.execute(_DUE, (now, skip)).fetchone()
@@ -604,6 +622,9 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
                 push = _build(conn, sender, alert, row["recipient_id"], row["kind"], row["priority"], again)
         except Exception as e:  # noqa: BLE001 - 한 줄의 오류가 다른 알림을 막지 않게
             log.error("긴급 알림 줄 준비 실패 (%s)", type(e).__name__)
+            if row is not None:
+                _give_up(conn, row["id"])
+                counts["failed"] += 1
             continue
         result = _send(conn, sender, alert, row["recipient_id"], push)
         try:
@@ -616,6 +637,16 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
             log.error("긴급 알림 보낸 뒤 기록 실패: delivery=%s (%s)", row["id"], type(e).__name__)
         counts["sent" if result.ok else "failed"] += 1
     return counts
+
+
+def _give_up(conn, delivery_id: int) -> None:
+    """준비하다 오류가 난 줄은 보내지 않았으니 `failed`로 (30초마다 같은 오류를 되풀이하지 않게, 할 일 쪽과 같음)."""
+    try:
+        with conn.transaction():
+            conn.execute("UPDATE notification_deliveries SET status = 'failed', error_code = 'PREPARE_ERROR'"
+                         " WHERE id = %s AND status = 'queued'", (delivery_id,))
+    except Exception as e:  # noqa: BLE001
+        log.error("긴급 알림 실패 기록도 실패: delivery=%s (%s)", delivery_id, type(e).__name__)
 
 
 def _drop_reason(row: dict, now: datetime) -> str | None:
