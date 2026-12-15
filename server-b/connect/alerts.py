@@ -319,6 +319,11 @@ def _deliver(conn, delivery: Delivery, alert: dict, guardian: User, kind: str, p
 
 
 def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priority: str, again: bool) -> SendResult:
+    return _send(conn, sender, alert, guardian_id, _build(conn, sender, alert, guardian_id, kind, priority, again))
+
+
+def _build(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priority: str, again: bool) -> Push | SendResult:
+    """보낼 푸시를 DB에서 만듦. run_due는 준비 트랜잭션 안에서 불러 조회 오류가 `sent`로 남지 않게 함."""
     tokens = tuple(r["token"] for r in conn.execute(
         "SELECT token FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL ORDER BY id", (guardian_id,)))
     if not tokens and sender.needs_tokens:
@@ -329,14 +334,19 @@ def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priori
                  else "이전 알림에 안심 소식이 있어요")
     elif again:
         title = f"{title} · 다시 알림"
-    detected = alert["detected_at"].astimezone(_tz_of(conn, alert["user_id"]))
+    detected = alert["detected_at"].astimezone(_tz_of(conn, guardian_id))  # 받는 보호자의 현지 시각
     body = f"감지 시각 {detected.month}월 {detected.day}일 {korean_time(detected.time())}"
-    push = Push(guardian_id, tokens, f"{_senior_name(conn, alert['user_id'])} · {title}", body, {
+    return Push(guardian_id, tokens, f"{_senior_name(conn, alert['user_id'])} · {title}", body, {
         "type": "guardian_alert",  # 앱이 G5를 엶
         "alert_id": to_ref("al", alert["id"]),
         "senior_id": to_ref("u", alert["user_id"]),
         "kind": kind,
     }, urgent=priority == "urgent")
+
+
+def _send(conn, sender: Sender, alert: dict, guardian_id: int, push: Push | SendResult) -> SendResult:
+    if isinstance(push, SendResult):
+        return push
     try:
         return send_push(conn, sender, push)
     except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
@@ -591,10 +601,11 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
                 again = row["kind"] == "re_alert" and _sent_alerts(conn, row["alert_id"], row["recipient_id"]) > 1
                 alert = {"id": row["alert_id"], "user_id": row["user_id"], "type": row["type"],
                          "detected_at": row["detected_at"]}
+                push = _build(conn, sender, alert, row["recipient_id"], row["kind"], row["priority"], again)
         except Exception as e:  # noqa: BLE001 - 한 줄의 오류가 다른 알림을 막지 않게
             log.error("긴급 알림 줄 준비 실패 (%s)", type(e).__name__)
             continue
-        result = _push(conn, sender, alert, row["recipient_id"], row["kind"], row["priority"], again)
+        result = _send(conn, sender, alert, row["recipient_id"], push)
         try:
             with conn.transaction():
                 _finish(conn, row["id"], result, now)

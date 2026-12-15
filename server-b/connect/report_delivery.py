@@ -240,6 +240,7 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
             result = _send(conn, sender, push)
             status = "sent" if result.ok else "failed"
             with conn.transaction():
+                # 티켓 하나가 묶음 전체를 대표함: ticket_id가 기본키라 줄마다 남길 수 없어 첫 줄에 연결 (오류 코드는 ids 전체에 기록)
                 record_attempt(conn, ids[0], result)
                 conn.execute(
                     """UPDATE notification_deliveries SET status = %s, sent_at = %s, error_code = %s,

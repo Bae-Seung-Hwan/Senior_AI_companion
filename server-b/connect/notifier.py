@@ -144,11 +144,15 @@ class Notifier:
                 except Exception as e:  # noqa: BLE001 - 할 일 알림과 따로
                     log.error("긴급 알림 차례 실패 (%s)", _fail(e))
             # 로그 발송기는 예약을 소비하지 않음. 앱 공개는 실제 발송 작업에서 처리.
+            # 앞 단계의 SELECT가 연 암묵적 트랜잭션을 닫아야 뒤의 conn.transaction()이 savepoint가 아닌 진짜 커밋이 됨
+            if not conn.broken:
+                conn.commit()
             if not conn.broken and not isinstance(self.sender, LogSender):
                 for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
                     if n:
                         counts[f"report_{k}"] = n
             if not conn.broken and isinstance(self.sender, ExpoSender):
+                conn.commit()  # 영수증 잠금을 커밋해 풀고 나서 Expo를 부르도록
                 try:
                     self.sender.check_receipts(conn, now)
                 except psycopg.Error as e:
