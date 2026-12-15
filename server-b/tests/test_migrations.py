@@ -22,8 +22,8 @@ ALTER TABLE alerts ADD CONSTRAINT alerts_user_response_check CHECK (user_respons
     'pending', 'call_119_requested', 'guardian_call_requested', 'guardian_check_requested', 'dismissed', 'no_response'));
 """
 
-# 003 전 docs/db/schema.sql (auth_identities.provider에 supabase가 없음)
-BEFORE_003 = """
+# 005 전 docs/db/schema.sql (auth_identities.provider에 supabase가 없음)
+BEFORE_005 = """
 ALTER TABLE auth_identities DROP CONSTRAINT auth_identities_provider_check;
 ALTER TABLE auth_identities ADD CONSTRAINT auth_identities_provider_check CHECK (provider IN ('kakao', 'apple', 'google', 'phone'));
 """
@@ -72,11 +72,11 @@ def test_002_옛_DB에_넣으면_새로_만든_DB와_같은_CHECK(db):
     assert checks(db, "alerts") == fresh
 
 
-def test_003_옛_DB에_넣으면_새로_만든_DB와_같은_CHECK(db):
+def test_005_옛_DB에_넣으면_새로_만든_DB와_같은_CHECK(db):
     fresh = checks(db, "auth_identities")
-    db.execute(BEFORE_003)
+    db.execute(BEFORE_005)
     assert checks(db, "auth_identities") != fresh
-    migrate(db, "003_auth_identities_supabase.sql")
+    migrate(db, "005_auth_identities_supabase.sql")
     assert checks(db, "auth_identities") == fresh
-    migrate(db, "003_auth_identities_supabase.sql")  # 두 번 넣어도 같음
+    migrate(db, "005_auth_identities_supabase.sql")  # 두 번 넣어도 같음
     assert checks(db, "auth_identities") == fresh

@@ -5,15 +5,33 @@ import uuid
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from conftest import make_client
+from connect import auth
 
-SECRET = "test-jwt-secret-at-least-32-bytes-long!!"
+JWKS_URL = "https://auth.test/.well-known/jwks.json"
+KEY = ec.generate_private_key(ec.SECP256R1())
+OTHER = ec.generate_private_key(ec.SECP256R1())
 
 
-def token(sub="sb-123", *, secret=SECRET, aud="authenticated", exp=None, **extra):
-    claims = {"sub": sub, "aud": aud, "exp": exp or int(time.time()) + 3600, **extra}
-    return jwt.encode(claims, secret, algorithm="HS256")
+def jwk(private, kid):
+    return {**jwt.algorithms.ECAlgorithm.to_jwk(private.public_key(), as_dict=True), "kid": kid, "alg": "ES256"}
+
+
+def token(sub="sb-123", *, key=KEY, kid="k1", aud="authenticated", exp=None, alg="ES256"):
+    claims = {"sub": sub, "aud": aud, "exp": exp or int(time.time()) + 3600}
+    return jwt.encode(claims, key, algorithm=alg, headers={"kid": kid})
+
+
+@pytest.fixture(autouse=True)
+def fake_jwks(monkeypatch):
+    """Auth 서버의 JWKS 대신 테스트 키. 진짜 PyJWKClient가 kid로 키를 고르는 길은 그대로 탐."""
+    auth.jwks.cache_clear()
+    keys = {"keys": [jwk(KEY, "k1")]}
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: keys)
+    yield keys
+    auth.jwks.cache_clear()
 
 
 def bearer(t):
@@ -28,7 +46,7 @@ def error(res):
 def prod(db, db_url, clock):
     db.execute("INSERT INTO auth_identities (user_id, provider, provider_uid) VALUES "
                "(123, 'supabase', 'sb-123'), (789, 'supabase', 'sb-789')")
-    with make_client(db_url, clock, dev=False, auth_jwt_secret=SECRET) as c:
+    with make_client(db_url, clock, dev=False, auth_jwks_url=JWKS_URL) as c:
         yield c
 
 
@@ -51,10 +69,14 @@ def test_POST_본문의_user_id도_무시(prod):
 
 
 @pytest.mark.parametrize("bad", [
-    token(secret="other-secret-at-least-32-bytes-long!!!"),
+    token(key=OTHER),  # 다른 키로 서명
+    token(kid="k-unknown"),  # JWKS에 없는 키
     token(exp=int(time.time()) - 10),
     token(aud="anon"),
-    jwt.encode({"aud": "authenticated", "exp": int(time.time()) + 60}, SECRET, algorithm="HS256"),  # sub 없음
+    jwt.encode({"aud": "authenticated", "exp": int(time.time()) + 60}, KEY, algorithm="ES256",
+               headers={"kid": "k1"}),  # sub 없음
+    jwt.encode({"sub": "sb-123", "aud": "authenticated", "exp": int(time.time()) + 60}, "x" * 32,
+               algorithm="HS256", headers={"kid": "k1"}),  # ES256만 받음
     token(sub="sb-unknown"),  # 가입(auth_identities) 안 됨
     "not-a-jwt",
 ])
@@ -63,7 +85,8 @@ def test_틀린_토큰은_401(prod, bad):
 
 
 def test_alg_none은_401(prod):
-    t = jwt.encode({"sub": "sb-123", "aud": "authenticated", "exp": int(time.time()) + 60}, None, algorithm="none")
+    t = jwt.encode({"sub": "sb-123", "aud": "authenticated", "exp": int(time.time()) + 60}, None, algorithm="none",
+                   headers={"kid": "k1"})
     assert error(prod.get("/senior/todos", headers=bearer(t))) == (401, "UNAUTHORIZED")
 
 
@@ -71,7 +94,7 @@ def test_배포에서_토큰_없이_user_id만이면_401(prod):
     assert error(prod.get("/senior/todos", params={"user_id": "u_123"})) == (401, "UNAUTHORIZED")
 
 
-def test_비밀값이_없으면_토큰도_401(db, db_url, clock):
+def test_JWKS_주소가_없으면_토큰도_401(db, db_url, clock):
     with make_client(db_url, clock, dev=False) as c:
         assert error(c.get("/senior/todos", headers=bearer(token()))) == (401, "UNAUTHORIZED")
 
@@ -83,3 +106,16 @@ def test_dev에서는_여전히_user_id를_믿음(client):
 def test_탈퇴한_사용자의_토큰은_404(prod, db):
     db.execute("UPDATE users SET deleted_at = now() WHERE id = 123")
     assert error(prod.get("/senior/todos", headers=bearer(token()))) == (404, "USER_NOT_FOUND")
+
+
+def test_키를_바꾸면_새_kid로_다시_받음(prod, fake_jwks):
+    new = ec.generate_private_key(ec.SECP256R1())
+    fake_jwks["keys"].append(jwk(new, "k2"))  # 캐시에 없는 kid → 한 번 더 받아서 찾음
+    assert prod.get("/senior/todos", headers=bearer(token(key=new, kid="k2"))).status_code == 200
+
+
+def test_Auth_서버에_닿지_않으면_503(prod, monkeypatch):
+    def down(self):
+        raise jwt.PyJWKClientConnectionError("down")
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", down)
+    assert error(prod.get("/senior/todos", headers=bearer(token()))) == (503, "AUTH_UNAVAILABLE")
