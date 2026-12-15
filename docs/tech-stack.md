@@ -73,11 +73,11 @@ b-stack.md 0장 비교 그대로입니다.
 
 | 할 일 | 동아 클라우드에서 |
 | --- | --- |
-| A 서버, B 서버 | **VM 두 대 (S)**. VM 한 대에 웹 포트가 하나라서 서버마다 VM 하나 → 주소 둘 (`…-a…apps.dauai.org`, `…-b…apps.dauai.org`). 한 대에 Caddy를 두고 경로로 나눌 수도 있지만 명세 경로를 바꿔야 해서 하지 않습니다 |
+| A 서버, B 서버 | **VM 한 대 (S)**에 A(8000)·B(8100)와 **Caddy**를 함께 둡니다. VM의 웹 포트는 하나라 Caddy가 받아서 경로 앞부분으로 나눕니다: `https://<VM>.apps.dauai.org/a/…` → A, `/b/…` → B. Caddy가 `/a`·`/b`를 떼고 넘겨서(`handle_path`) **서버 코드와 명세 경로는 그대로**이고, 앱은 서버 주소 환경 변수에 `/a`·`/b`까지 넣습니다. A가 B를 부를 때는 같은 VM이라 `http://localhost:8100` |
 | 켜 두기·다시 켜기 | **systemd 서비스** (`Restart=always`). 안내서의 `nohup`은 VM을 다시 켜면 사라져서 쓰지 않습니다 |
 | 복약·할 일 알림, 긴급 알림 재알림, 요약 보내기 | 지금처럼 **B 서버 안의 스레드** (`B_NOTIFIER`) |
 | A의 못 보낸 알림 다시 보내기 (30초마다) | A 서버 안의 스레드 그대로 (#79). 큐는 `companion` 스키마 (2장) |
-| 하루 요약 만들기 | A VM의 **systemd timer**(또는 cron). 같은 VM이라 Render Cron Job처럼 따로 뜨는 컴퓨터 문제가 없지만, 대화 기록은 이미 `companion` 스키마에 있으니 그대로 DB에서 읽습니다 |
+| 하루 요약 만들기 | 같은 VM의 **systemd timer**(또는 cron). Render Cron Job처럼 따로 뜨는 컴퓨터가 아니지만, 대화 기록은 이미 `companion` 스키마에 있으니 그대로 DB에서 읽습니다 |
 | 배포 | **자동 배포가 없습니다.** `main` 머지 뒤 VM에서 `git pull` → `pip install -r requirements.txt` → `systemctl restart`. 시연 전에는 손으로, 자주 바뀌면 GitHub Actions에서 SSH로 같은 명령을 부르는 것을 붙입니다 |
 | 비밀값 (`DATABASE_URL`, `AUTH_JWKS_URL`, 서버 사이 키) | VM의 `.env` (systemd `EnvironmentFile`). 저장소에 올리지 않습니다 |
 
@@ -87,6 +87,7 @@ b-stack.md 0장 비교 그대로입니다.
   - **서버가 국내**: Render는 서울 리전이 없어 싱가포르였습니다. VM은 학교(국내)라 서버 쪽 국외 이전이 빠집니다. Claude API(미국)는 그대로 국외 이전으로 적어야 합니다
   - **DB와 가까움**: Supabase가 서울이라 A의 왕복(싱가포르–서울 70~80ms)이 줄어듭니다 (재어 보지 않음)
 - **대신 생기는 일**: OS 업데이트·디스크·로그를 우리가 봅니다. 자동 배포가 없습니다. 학교 서비스라 점검·종료 일정에 따릅니다
+- **VM 한 대로 하는 대가**: S(2 vCPU·4GB)에 두 서버가 같이 돌아서 한쪽이 메모리를 다 쓰면 다른 쪽도 느려집니다 (시연 규모면 충분하다고 봄). 두 사람이 같은 VM에 들어가므로 VM 사용자 계정을 하나 더 만들거나 SSH 키를 나눕니다. Caddy가 앞부분을 떼면 서버가 만드는 리다이렉트와 `/docs` 주소에서 앞부분이 빠질 수 있습니다 (앱 API는 리다이렉트를 쓰지 않음, 확인 전)
 - **확인한 것**: `apps.dauai.org` 주소는 학교 밖에서도 열립니다 (2026-12-15 B 확인). VM 사용 기간·점검 일정과 학교 정책은 시연·베타에 문제없다고 보고 따로 확인하지 않습니다
 - **아직 확인하지 않은 것** (VM을 만들고 확인)
   1. 요청 크기·시간 제한 (WebSocket은 지금 필요 없음)
@@ -122,8 +123,8 @@ b-stack.md 0장 비교 그대로입니다.
 | 1 | B | Supabase 프로젝트(서울) 만들고 `schema.sql` 넣기, 두 사람 초대 |
 | 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. **같은 PR에서 CI 경로 필터에 `server-b/**`와 검사 더하기** (2장) |
 | 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 `companion` 스키마로** (2장) |
-| 4 | A·B | 동아 클라우드 VM 두 대에 서버 올리기 (systemd, 웹 포트 연결), 서버 사이 키 (3장) |
-| 5 | A | 3번 뒤에 A VM에서 하루 요약 timer 켜기 (스키마 → timer 순서, 3장) |
+| 4 | A·B | 동아 클라우드 VM 한 대에 A·B 서버와 Caddy 올리기 (systemd, 웹 포트를 Caddy에 연결), 서버 사이 키 (3장) |
+| 5 | A | 3번 뒤에 VM에서 하루 요약 timer 켜기 (스키마 → timer 순서, 3장) |
 | 6 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험. 카카오 비즈 앱 여부·"Allow users without an email"·OpenID Connect 확인 (5장 위험) |
 | 7 | A | 기기 STT → `POST /conversation/turns` → TTS를 앱에 붙이기 |
 
