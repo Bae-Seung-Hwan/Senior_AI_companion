@@ -201,6 +201,31 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(status, 201)
 
 
+class SeniorSharingTest(unittest.TestCase):
+    """어르신 공유 범위 (#41). 실제 B GET/PATCH /senior/sharing과 같은 모양."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    def test_켜고_끄기(self):
+        _, body = self.store.set_senior_sharing({"user_id": "u_9", "sharing": {"share_mood": True,
+                                                                               "emergency_alert": True}})
+        self.assertEqual(body["sharing"]["share_mood"], {"granted": True, "decided_at": NOW.isoformat()})
+        self.assertTrue(body["sharing"]["emergency_alert"]["granted"])
+        self.assertFalse(body["sharing"]["share_health"]["granted"])
+        _, body = self.store.set_senior_sharing({"user_id": "u_9", "sharing": {"share_mood": False}})
+        self.assertFalse(self.store.senior_sharing("u_9")[1]["sharing"]["share_mood"]["granted"])
+        self.assertFalse(self.store.get_user("u_9")[1]["sharing"]["mood"]["granted"])  # 명세 7에도 반영
+
+    def test_보호자와_잘못된_값(self):
+        with self.assertRaises(ApiError) as e:
+            self.store.senior_sharing("u_789")
+        self.assertEqual(e.exception.status, 403)
+        for bad in ({}, {"location": True}, {"share_mood": 1}):
+            with self.assertRaises(ApiError):
+                self.store.set_senior_sharing({"user_id": "u_123", "sharing": bad})
+
+
 class SeniorGuardiansTest(unittest.TestCase):
     """어르신 앱 보호자 번호 (#103). 실제 B GET /senior/guardians와 같은 모양."""
 
