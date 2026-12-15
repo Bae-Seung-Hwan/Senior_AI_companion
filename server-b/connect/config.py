@@ -6,6 +6,8 @@
 | `CONNECT_ENV` | `dev`면 로컬 개발: A 키 없이도 받고, 앱 API가 `user_id`를 그대로 믿음. 그 밖의 값(기본 `prod`)은 아래 둘을 지킴 |
 | `B_SERVER_KEY` | A → B 호출의 서버끼리 키 (`Authorization: Bearer …`, docs/tech-stack.md 2장). `prod`에서는 필수 |
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본은 Expo 웹 개발 주소 |
+| `AUTH_JWT_SECRET` | 앱 로그인 토큰(JWT, HS256)을 확인하는 비밀값 (#4, Supabase Auth의 JWT secret). 없으면 토큰을 받지 않아서 배포에서는 앱 API가 401 |
+| `AUTH_JWT_AUDIENCE` | 토큰의 `aud`. 기본 `authenticated` (Supabase가 로그인한 사용자 토큰에 넣는 값) |
 | `B_NOTIFIER` | 할 일 알림 스레드 (#47). `log`: 보낼 때가 되면 로그만 남김 (`dev`의 기본), `off`: 켜지 않음 (그 밖의 기본). Expo 푸시는 계정이 생기면. **`log`·`off`는 폰에 보내지 않아서** 등록 응답의 `reminder`는 늘 false |
 """
 
@@ -29,6 +31,8 @@ class Settings:
     dev: bool = False
     server_key: str | None = None
     cors_origins: tuple[str, ...] = DEFAULT_CORS
+    auth_jwt_secret: str | None = None
+    auth_jwt_audience: str = "authenticated"
     notifier: str = "off"  # 테스트에서 create_app(Settings(...))으로 만들 때는 스레드를 켜지 않음
 
     def __post_init__(self):
@@ -53,6 +57,8 @@ def load_settings(env=os.environ) -> Settings:
         database_url=env.get("DATABASE_URL", ""),
         dev=dev,
         server_key=env.get("B_SERVER_KEY") or None,
+        auth_jwt_secret=env.get("AUTH_JWT_SECRET") or None,
+        auth_jwt_audience=env.get("AUTH_JWT_AUDIENCE") or "authenticated",
         cors_origins=tuple(o.strip() for o in origins.split(",") if o.strip()) if origins else DEFAULT_CORS,
         # 배포에서는 기본으로 끔: log는 보내지 않고 줄을 "보냄"으로 적어서, 켜 두면 기록만 보냄이 되고 폰은 안 울림
         notifier=env.get("B_NOTIFIER") or ("log" if dev else "off"),

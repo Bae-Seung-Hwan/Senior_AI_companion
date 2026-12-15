@@ -39,7 +39,7 @@ CREATE TABLE users (
 CREATE TABLE auth_identities (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id       bigint      NOT NULL REFERENCES users(id),
-    provider      text        NOT NULL CHECK (provider IN ('kakao', 'apple', 'google', 'phone')),
+    provider      text        NOT NULL CHECK (provider IN ('kakao', 'apple', 'google', 'phone', 'supabase')),
     provider_uid  text        NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (provider, provider_uid)

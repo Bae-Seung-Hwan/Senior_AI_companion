@@ -199,11 +199,13 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL 주소. 필수 |
 | `CONNECT_ENV` | `dev`면 로컬 개발. 기본(`prod`)은 아래 두 줄을 지킴 |
+| `AUTH_JWT_SECRET` | 앱 로그인 토큰(JWT, HS256) 비밀값 (Supabase Auth JWT secret, #4). 없으면 배포에서 앱 API가 401 |
+| `AUTH_JWT_AUDIENCE` | 토큰의 `aud`. 기본 `authenticated` |
 | `B_SERVER_KEY` | A → B 서버끼리 키 (`Authorization: Bearer …`). `prod`에서는 없으면 켜지지 않음 |
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
 | `B_NOTIFIER` | 알림 스레드 (할 일 알림·긴급 알림의 미룬 줄과 재알림). `log`(로그만, `dev` 기본) / `off`(배포 기본) |
 
-**로그인(#4) 전이라 앱 API는 `CONNECT_ENV=dev`에서만 열립니다.** 지금은 `user_id`를 그대로 믿어서, 배포한 서버에서 열면 누구나 남의 할 일을 보고 끝낼 수 있기 때문입니다. `prod`에서는 `401 UNAUTHORIZED`이고, Supabase Auth 토큰 확인을 붙이면 엽니다 (`connect/main.py` `app_user_ref`).
+**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). 토큰이 없으면 `CONNECT_ENV=dev`에서만 `user_id`를 그대로 믿고, 배포에서는 `401 UNAUTHORIZED`입니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(#39)이 만듭니다. 옛 DB에는 `migrations/003_auth_identities_supabase.sql`을 넣습니다.
 
 ## 로컬에서 띄우기
 
@@ -276,7 +278,7 @@ server-b/
 
 ## 다음에 할 것
 
-- [ ] 로그인(#4): Supabase Auth 토큰 확인 → 앱 API를 배포에서도 열기
+- [x] 로그인(#4): 앱 토큰(JWT) 확인 → 앱 API를 배포에서도 열기 (가입 #39 전이라 auth_identities는 손으로 넣음)
 - [x] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
 - [ ] 앱 T2~T4 화면 (#46)
 - [x] 알림 예약·보내기 (#47): `reminders` 줄, 서버 안 스레드, T6 버튼
