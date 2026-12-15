@@ -8,6 +8,15 @@
 4. **"네"라고 했을 때만** B에 등록하고 결과를 말한다 (명세 1: 동의한 뒤에만 호출)
 
 handle()이 None을 돌려주면 할 일과 상관없는 말이므로 일반 대화가 답하면 된다.
+
+**확인 카드 (앱 T5, docs/screens/senior-todos.md)**: 소리로 묻는 것과 같은 내용을 대화 화면에 카드로 띄운다.
+- card(): 지금 대답을 기다리는 카드 (시각을 묻는 중 / 등록할지 묻는 중). 내용이 바뀌면 새 card_id
+- closed: 이번 마디에서 끝난 카드와 그 결과 (등록함·이미 있음·거절·등록하지 않음·실패). 다음 마디에서 지움
+- answer(): 카드 버튼. **말로 대답한 것과 똑같이** handle()에 넘긴다. 지금 카드의 card_id가 아니면 아무것도 하지
+  않는다 (앞 카드를 보고 누른 "네"가 늦게 와서 다음 할 일에 동의한 것이 되지 않게)
+- handle(seen_card=…): 말도 앱이 보고 있던 카드를 함께 받는다. 지금 카드가 아니면 대답으로 읽지 않고 지금 카드를
+  다시 여쭌다 (버튼 응답을 못 받아 앱에 앞 카드가 남은 채 "네"라고 하시면, 그 "네"가 다음 할 일 등록이 되지 않게)
+  앱이 보고 있던 카드가 마지막으로 끝난 카드면 그 결과(closed)도 다시 실어 보낸다 (앱이 결과 줄을 그리게)
 """
 
 from __future__ import annotations
@@ -44,6 +53,23 @@ log = logging.getLogger(__name__)
 ASK_TIME = "ask_time"
 CONFIRM = "confirm"
 
+# 카드 버튼 → 말로 했다면 이렇게 했을 말 (parse.py가 알아듣는 말)
+BUTTON_SAID = {
+    "yes": "네", "no": "아니요",
+    "morning": "아침", "noon": "점심", "evening": "저녁", "bedtime": "주무시기 전", "unknown": "몰라요",
+}
+STAGE_BUTTONS = {CONFIRM: ("yes", "no"), ASK_TIME: ("morning", "noon", "evening", "bedtime", "unknown")}
+
+# 카드 결과 (closed["result"])
+REGISTERED = "registered"
+ALREADY = "already"            # 409 DUPLICATE_TODO → existing_todo_id
+DECLINED = "declined"
+NOT_REGISTERED = "not_registered"  # 두 번 알아듣지 못해 접음
+FAILED = "failed"              # B가 거절하거나 장애. 앱은 카드를 닫음
+
+# handle(seen_card=)의 기본값: 앱이 보고 있는 카드를 알려 주지 않음 (확인하지 않음)
+UNSEEN = object()
+
 
 class TodoConversation:
     def __init__(
@@ -55,6 +81,7 @@ class TodoConversation:
         api: TodoApi,
         clock=lambda: dt.datetime.now(KST),
         new_request_id=lambda: str(uuid.uuid4()),
+        new_card_id=lambda: f"tc_{uuid.uuid4().hex[:12]}",
     ):
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -62,6 +89,11 @@ class TodoConversation:
         self.api = api
         self.clock = clock
         self.new_request_id = new_request_id
+        self.new_card_id = new_card_id
+        self.card_id: str | None = None
+        self._card_shape: tuple | None = None  # (단계, 할 일). 바뀌면 새 card_id
+        self.closed: dict | None = None  # 이번 마디에서 끝난 카드 (card_id, result, …)
+        self.last_closed: dict | None = None  # 마지막으로 끝난 카드 (앱이 그 결과를 못 받았을 때 다시 보냄)
 
         self.queue: deque[TodoDraft] = deque()
         self.current: TodoDraft | None = None
@@ -77,7 +109,17 @@ class TodoConversation:
     def today(self) -> dt.date:
         return self.clock().date()
 
-    def handle(self, text: str, message_id: str | None = None) -> str | None:
+    def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> str | None:
+        """seen_card: 앱이 이 말을 들을 때 보여 주던 카드의 card_id (없으면 None). 주지 않으면(UNSEEN) 확인하지 않는다."""
+        missed = self.missed(seen_card)
+        self.closed = None
+        if seen_card is not UNSEEN and self.stage is not None and seen_card != self.card_id:
+            # 어르신은 지금 카드를 못 보셨다 (앞 카드가 남았거나 카드가 없음) → 대답으로 읽지 않고 지금 카드를 다시 여쭘.
+            # 같은 말에 새 할 일이 있으면("모레 은행도 가야 해") 뒤에 줄 세움 (버리지 않게)
+            self._collect(text, message_id, skip=self.current)
+            self.recent.append(text)
+            self.closed = missed
+            return self._question()
         try:
             if self.stage == CONFIRM:
                 return self._on_confirm_answer(text, message_id)
@@ -86,6 +128,61 @@ class TodoConversation:
             return self._on_utterance(text, message_id)
         finally:
             self.recent.append(text)
+            self._refresh_card()
+            if self.closed is None:
+                self.closed = missed
+
+    def missed(self, seen_card=UNSEEN) -> dict | None:
+        """앱이 아직 마지막으로 끝난 카드를 보여 주고 있으면 그 결과 (응답을 못 받음 → 다음 답에 다시 실어 결과 줄을 그리게)."""
+        if seen_card is UNSEEN or self.last_closed is None or seen_card != self.last_closed["card_id"]:
+            return None
+        return self.last_closed
+
+    def accepts(self, card_id: str, button: str) -> bool:
+        """지금 카드의 그 단계 버튼인지 (answer()가 처리할지)."""
+        return self.stage is not None and card_id == self.card_id and button in STAGE_BUTTONS[self.stage]
+
+    def answer(self, card_id: str, button: str, message_id: str | None = None) -> str | None:
+        """카드 버튼. 말로 대답한 것과 같이 처리한다. 지금 카드가 아니거나 그 단계의 버튼이 아니면 None (한 일 없음)."""
+        if not self.accepts(card_id, button):
+            return None
+        return self.handle(BUTTON_SAID[button], message_id)
+
+    def _question(self) -> str:
+        """지금 카드의 질문 (소리로 다시 여쭐 때)."""
+        if self.stage == ASK_TIME:
+            return speech.ask_time_question(self.current)
+        return speech.confirm_question(self.current, self.today)
+
+    def card(self) -> dict | None:
+        """지금 대답을 기다리는 카드. 글은 소리로 한 말과 같은 내용 (날짜는 A가 읽은 그대로 + 실제 날짜)."""
+        if self.stage is None:
+            return None
+        d = self.current
+        dated = d.date is not None and d.repeat is None
+        if d.time is not None:
+            when = speech.time_phrase(d.time)
+        else:
+            when = speech.hint_phrase(d.time_hint) if d.time_hint is not None else None
+        return {
+            "card_id": self.card_id,
+            "stage": self.stage,
+            "title": d.title,
+            "date": d.date.isoformat() if dated else None,
+            "date_phrase": speech.date_phrase(d.date, self.today) if dated else None,
+            "time_phrase": when,
+            "repeat_phrase": speech.repeat_phrase(d) or None,
+            "more": bool(self.queue),
+        }
+
+    def _refresh_card(self):
+        shape = (self.stage, self.current) if self.stage is not None else None
+        if shape != self._card_shape:
+            self._card_shape = shape
+            self.card_id = self.new_card_id() if shape is not None else None
+
+    def _close(self, result: str, **extra):
+        self.closed = self.last_closed = {"card_id": self.card_id, "result": result, **extra}
 
     def overhear(self, text: str) -> None:
         """다른 흐름(사기·응급 감지, 사용량)이 답한 말도 바로 앞 말로 기억한다 (#94).
@@ -148,6 +245,7 @@ class TodoConversation:
             nxt = self._next()
             return f"{reply} {nxt}" if nxt else reply
         if answer == NO:
+            self._close(DECLINED)
             self._settle()
             nxt = self._next()
             return f"{speech.declined()} {nxt}" if nxt else speech.declined()
@@ -161,6 +259,7 @@ class TodoConversation:
             self.unclear_count = 1
             return speech.ask_again(self.current, self.today)
         # 두 번 알아듣지 못하면 이 할 일은 등록하지 않고 접는다 (끝난 것으로 치지 않음). 등록된 줄 아시지 않게 알림
+        self._close(NOT_REGISTERED)
         gave_up = speech.not_registered(self.current)
         nxt = self._next()
         return f"{gave_up} {nxt}" if nxt else gave_up
@@ -255,10 +354,14 @@ class TodoConversation:
         result = self.api.register(body)
         if result.status in (CREATED, REPLAYED):
             self._settle()
+            self._close(REGISTERED, todo_id=result.todo.get("todo_id"), next_at=result.todo.get("next_at"),
+                        reminder=result.todo.get("reminder") is True)
             return speech.registered(draft, self.today, result.todo.get("next_at"), result.todo.get("reminder") is True)
         if result.status == DUPLICATE:
             self._settle()
+            self._close(ALREADY, existing_todo_id=result.existing_todo_id)
             return speech.already_registered(draft)
+        self._close(FAILED)
         if result.status == REJECTED:  # 로그는 b_client가 남김 (A 요청 버그일 가능성이 커서 warning)
             return speech.invalid_date() if result.error_code == "INVALID_DATE" else speech.try_again()
         if result.status == USER_NOT_FOUND:

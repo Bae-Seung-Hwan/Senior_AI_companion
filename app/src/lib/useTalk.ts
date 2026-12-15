@@ -4,7 +4,11 @@ import {
   type CallAction,
   type SafetyChoice,
   sendChoice,
+  sendTodoAnswer,
   sendTurn,
+  type TodoAnswer,
+  type TodoCard,
+  type TodoResult,
   type TurnReply,
   type Warning,
 } from '@/api/companion';
@@ -26,13 +30,17 @@ import {
   SEND_FAILED,
   SPEECH_RATE,
 } from '@/lib/talk';
+import { TODO_ANSWER_LABEL } from '@/lib/todoCard';
 import { type Listening, listen } from '@/voice/recognizer';
 import { speak, stopSpeaking } from '@/voice/speaker';
 
 /** 지금 하는 일. 화면의 큰 버튼과 안내 글자가 이것으로 바뀜 */
 export type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
-export type Turn = { id: number; who: 'senior' | 'ai'; text: string };
+/** 대화 한 줄. `todo`는 지나간 할 일 확인 카드(T5)와 그 결과 (버튼 없이 결과 한 줄) */
+export type Turn =
+  | { id: number; who: 'senior' | 'ai'; text: string }
+  | { id: number; who: 'todo'; card: TodoCard; result: TodoResult };
 
 type Unsent = { text: string; messageId: string };
 
@@ -47,6 +55,9 @@ type Unsent = { text: string; messageId: string };
  *   A는 action을 한 번만 보내서, 말하기를 눌렀다고 지우면 다시 받을 길이 없음 (답을 다 듣기 전에 누른 경우 등)
  * - A가 사기·응급 경고를 하면(warning) 경고 화면(#27)을 띄움. 버튼(choose)이나 말로 고르면 A가 warning을 비워 닫힘.
  *   경고 말은 평소처럼 소리로 읽음 (화면과 음성이 함께)
+ * - A가 할 일을 확인하는 중이면(todoCard) 확인 카드(T5)를 띄움. 버튼(answerCard)은 말로 대답한 것과 같이 A에 넘어가고,
+ *   **그 카드의 cardId로만** 대답함 (앞 카드를 보고 누른 "네"가 다음 할 일에 동의한 것이 되지 않게).
+ *   끝난 카드는 대화 줄에 결과 한 줄로 남김 (실패는 A가 다시 말씀해 달라고 해서 남기지 않음)
  */
 export function useTalk(userId: string) {
   const [phase, setPhase] = useState<Phase>('idle');
@@ -64,6 +75,13 @@ export function useTalk(userId: string) {
   const [warningSaid, setWarningSaid] = useState<string | null>(null);
   /** 응답을 못 받은 버튼 선택. 같은 버튼을 다시 누르면 같은 message_id로 (A가 두 번 보내지 않고 앞서 정한 action을 줌) */
   const unsentChoice = useRef<{ choice: SafetyChoice; messageId: string } | null>(null);
+  /** 대답을 기다리는 할 일 확인 카드. 결과가 오면 이 카드의 내용으로 결과 줄을 만듦 */
+  const [todoCard, setTodoCard] = useState<TodoCard | null>(null);
+  const activeCard = useRef<TodoCard | null>(null);
+  /** A가 기다리는 카드의 card_id (앱이 모르는 단계라 그리지 않은 카드도). 말에 실어 보냄 */
+  const seenCardId = useRef<string | null>(null);
+  /** 응답을 못 받은 카드 버튼. 같은 카드의 같은 버튼을 다시 누르면 같은 message_id로 (A가 두 번 등록하지 않음) */
+  const unsentAnswer = useRef<{ cardId: string; answer: TodoAnswer; messageId: string; turnId: number } | null>(null);
 
   /** A의 답에 따라 경고 화면을 맞춤 */
   const showWarning = useCallback((answer: TurnReply) => {
@@ -93,9 +111,26 @@ export function useTalk(userId: string) {
     };
   }, []);
 
-  const addTurn = useCallback((who: Turn['who'], text: string) => {
+  const addTurn = useCallback((who: 'senior' | 'ai', text: string) => {
     const id = nextId.current++;
     setTurns((ts) => [...ts, { id, who, text }]);
+    return id;
+  }, []);
+
+  /** 대화에 쌓은 말을 뺌 (A가 받지 않은 카드 버튼: 받아들여진 것처럼 남기지 않게) */
+  const dropTurn = useCallback((id: number) => setTurns((ts) => ts.filter((t) => t.id !== id)), []);
+
+  /** A의 답에 따라 확인 카드를 맞춤: 끝난 카드는 결과 줄로, 새 카드(또는 없음)로 바꿈 */
+  const showTodo = useCallback((answer: TurnReply) => {
+    const r = answer.todoResult;
+    const done = activeCard.current;
+    if (r && r.result !== 'failed' && done && done.cardId === r.cardId) {
+      const id = nextId.current++;
+      setTurns((ts) => [...ts, { id, who: 'todo', card: done, result: r }]);
+    }
+    activeCard.current = answer.todoCard;
+    seenCardId.current = answer.todoCardId ?? answer.todoCard?.cardId ?? null;
+    setTodoCard(answer.todoCard);
   }, []);
 
   /**
@@ -137,7 +172,7 @@ export function useTalk(userId: string) {
       setUnsent(null);
       let answer;
       try {
-        answer = await sendTurn(userId, text, messageId);
+        answer = await sendTurn(userId, text, messageId, seenCardId.current);
       } catch (e) {
         busy.current = false;
         if (!alive.current) return;
@@ -155,6 +190,8 @@ export function useTalk(userId: string) {
       addTurn('ai', answer.reply);
       setCall(answer.action);
       showWarning(answer);
+      showTodo(answer);
+      unsentAnswer.current = null; // 말로 대답했으면 못 보낸 카드 버튼은 지난 것 (아래 unsentChoice와 같은 이유)
       // 말로 대답한 뒤에는 못 보낸 버튼의 message_id를 쓰지 않음 (그 경고는 끝났거나 바뀌었을 수 있어서,
       // 다시 쓰면 A가 지난 답을 돌려주고 새 경고에 대한 선택은 B에 가지 않음)
       unsentChoice.current = null;
@@ -162,7 +199,7 @@ export function useTalk(userId: string) {
       // 119·109는 다 읽은 뒤 바로 전화 앱을 엶 (읽는 중에 말하기를 누르셨으면 열지 않고 버튼만). 보호자는 번호가 없어서 버튼으로 안내만
       if (heardAll && answer.action && answer.action !== 'call_guardian') await placeCall(answer.action);
     },
-    [userId, addTurn, say, tell, placeCall, showWarning],
+    [userId, addTurn, say, tell, placeCall, showWarning, showTodo],
   );
 
   /** 큰 버튼 "말하기" */
@@ -258,20 +295,75 @@ export function useTalk(userId: string) {
       if (answer.reply) addTurn('ai', answer.reply);
       setCall(answer.action);
       showWarning(answer);
+      showTodo(answer);
       let heardAll = true;
       if (answer.reply) heardAll = await say(answer.reply);
       else setPhase('idle');
       // 버튼은 어르신이 직접 고른 것이라 보호자 전화도 바로 시도 (번호가 없으면 안내). 읽는 중에 다른 걸 누르셨으면 버튼만
       if (heardAll && answer.action) await placeCall(answer.action);
     },
-    [userId, addTurn, say, tell, placeCall, showWarning],
+    [userId, addTurn, say, tell, placeCall, showWarning, showTodo],
+  );
+
+  /** 할 일 확인 카드(T5) 버튼. 말로 대답한 것과 같이 A가 처리하고 답(들려 드릴 말, 다음 카드)을 줌 */
+  const answerCard = useCallback(
+    async (answer: TodoAnswer) => {
+      const card = activeCard.current;
+      if (!card || busy.current) return;
+      busy.current = true;
+      press.current++;
+      stopSpeaking();
+      setNotice(null);
+      setUnsent(null);
+      const prev = unsentAnswer.current;
+      const retry = prev !== null && prev.cardId === card.cardId && prev.answer === answer;
+      const messageId = retry ? prev.messageId : newMessageId();
+      // 다시 누른 것은 대화에 또 쌓지 않음
+      const turnId = retry ? prev.turnId : addTurn('senior', TODO_ANSWER_LABEL[answer]);
+      unsentAnswer.current = { cardId: card.cardId, answer, messageId, turnId };
+      setPhase('thinking');
+      let reply;
+      try {
+        reply = await sendTodoAnswer(userId, card.cardId, answer, messageId);
+      } catch (e) {
+        busy.current = false;
+        if (!alive.current) return;
+        // 4xx는 다시 보내도 같음 → 말로 대답해 달라고. 시간 초과·5xx는 다시 누르면 같은 message_id로
+        const rejected = e instanceof ApiError && e.status >= 400 && e.status < 500;
+        if (rejected) {
+          unsentAnswer.current = null;
+          dropTurn(turnId);
+        }
+        await tell(rejected ? CHOICE_REJECTED : CHOICE_FAILED);
+        return;
+      }
+      busy.current = false;
+      unsentAnswer.current = null;
+      if (!alive.current) return;
+      if (reply === null) {
+        // 지난 카드 (이미 말로 대답하셨거나 대화가 끝남). A는 아무것도 하지 않음 → 카드를 닫고 누른 것도 뺌
+        dropTurn(turnId);
+        activeCard.current = null;
+        seenCardId.current = null;
+        setTodoCard(null);
+        setPhase('idle');
+        return;
+      }
+      addTurn('ai', reply.reply);
+      setCall(reply.action);
+      showWarning(reply);
+      showTodo(reply);
+      await say(reply.reply);
+    },
+    [userId, addTurn, dropTurn, say, tell, showWarning, showTodo],
   );
 
   /** "다 말했어요" */
   const stopListening = useCallback(() => listening.current?.stop(), []);
 
   /** "다시 듣기": 마지막 AI 답을 다시 읽음 */
-  const lastReply = [...turns].reverse().find((t) => t.who === 'ai')?.text ?? null;
+  const lastAi = [...turns].reverse().find((t) => t.who === 'ai');
+  const lastReply = lastAi && lastAi.who === 'ai' ? lastAi.text : null;
   const replay = useCallback(async () => {
     if (phase !== 'idle' || !lastReply) return;
     press.current++;
@@ -299,6 +391,8 @@ export function useTalk(userId: string) {
     warning,
     warningSaid,
     choose,
+    todoCard,
+    answerCard,
     startListening,
     stopListening,
     replay,

@@ -620,7 +620,7 @@ class ApiServerTest(unittest.TestCase):
         status, body = self.post({"user_id": "u_123", "text": "오늘 날씨 좋네", "message_id": "m_a1"})
         self.assertEqual(status, 200)
         self.assertEqual(body, {"reply": "그러셨군요.", "handled_by": CHAT, "conversation_id": "c_1",
-                                "action": None, "warning": None})
+                                "action": None, "warning": None, "todo_card": None, "todo_result": None})
         self.post({"user_id": "u_123", "text": "산책 갈까", "message_id": "m_a2"})
         self.assertEqual(self.made.count("u_123"), 1)  # 같은 분은 같은 세션
 
@@ -791,6 +791,189 @@ class ApiServerFlushTest(unittest.TestCase):
         sessions.get("u_1")
         with TestClient(create_app(sessions, flush_every=0.01)):  # with: lifespan(시작·끝)을 돌림
             self.assertTrue(calls.wait(2))
+
+
+
+
+def todo_session(*drafts, api=None, clock=None, later=(), safety=None):
+    """실제 할 일 흐름(TodoConversation)에 가짜 추출기·B를 붙인 세션.
+
+    drafts: 첫 말에서 뽑힐 할 일. later: 그 뒤 말마다 뽑힐 할 일 목록들. safety: 사기·응급 흐름 (기본은 답하지 않음)
+    """
+    from tests.test_flow import FakeApi, FakeExtractor, carded
+    from tests.test_usage import FakeSafety
+
+    api, clock = api or FakeApi(), clock or Clock(NOW)
+    r = TurnRouter(usage=gate(FakeUsageApi(), clock), make_safety=lambda cid: safety or FakeSafety(),
+                   make_todos=lambda cid: carded(FakeExtractor(list(drafts), *later), api), run_later=lambda job: job())
+    log = ConversationLog("u_123")
+    s = CompanionSession(user_id="u_123", router=r, chat=FakeChat(), log=log, users=FakeUsers(), clock=clock)
+    return s, api, log
+
+
+class TodoCardSessionTest(unittest.TestCase):
+    def test_버튼은_말로_한_것처럼_기록되고_같은_message_id는_한_번만(self):
+        from tests.test_flow import DENTIST
+
+        s, api, log = todo_session(DENTIST)
+        first = s.handle("내일 치과 가", "m_1")
+        self.assertEqual((first.handled_by, first.todo_card["card_id"]), ("todos", "tc_1"))
+        # 말벗이 답해도 카드는 그대로 실려 옴 (앱이 카드를 계속 보이게)
+        self.assertIsNone(s.answer_todo("tc_9", "yes", "m_2"))
+        reply = s.answer_todo("tc_1", "yes", "m_3")
+        self.assertEqual((reply.todo_result["result"], reply.todo_card), ("registered", None))
+        self.assertEqual(s.answer_todo("tc_1", "yes", "m_3"), reply)  # 다시 보내도 한 번만
+        self.assertEqual(len(api.bodies), 1)
+        self.assertEqual(log.turns(first.conversation_id)[-2:], [(SENIOR, "(화면 버튼) 네"), (AI, reply.text)])
+
+
+    def test_버튼으로만_대답해도_대화가_이어짐(self):
+        # 리뷰: 버튼이 마지막으로 말한 때를 바꾸지 않으면, 말한 지 10분이 지나 대화가 끝나고 다음 카드가 사라짐
+        from tests.test_flow import DENTIST, PILL
+
+        clock = Clock(NOW)
+        s, api, _ = todo_session(DENTIST, PILL, clock=clock)
+        s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
+        clock.advance(minutes=9)
+        nxt = s.answer_todo("tc_1", "yes", "m_2").todo_card
+        self.assertEqual(nxt["title"], "혈압약")
+        clock.advance(minutes=9)  # 말한 지 18분, 버튼 누른 지 9분
+        s.flush()  # 말이 없어 끝난 대화를 마무리하는 주기
+        self.assertEqual(s.answer_todo(nxt["card_id"], "yes", "m_3").todo_result["result"], "registered")
+        self.assertEqual(len(api.bodies), 2)
+        clock.advance(minutes=11)
+        s.flush()
+        self.assertIsNone(s.answer_todo("tc_x", "yes", "m_4"))
+
+    def test_마지막_카드의_결과를_못_받았으면_말벗이_답해도_결과를_다시_실음(self):
+        # 할 일이 하나뿐이면 다음 카드가 없어 말벗이 답함. 그래도 앱에 남은 카드의 결과 줄을 그리게
+        from tests.test_flow import DENTIST
+
+        s, api, _ = todo_session(DENTIST)
+        s.handle("내일 치과 가", "m_1")
+        s.answer_todo("tc_1", "yes", "m_2")  # 앱은 이 응답을 못 받음
+        reply = s.handle("고마워요", "m_3", seen_card="tc_1")
+        self.assertEqual((reply.handled_by, reply.todo_card, reply.todo_result["result"]),
+                         ("chat", None, "registered"))
+        self.assertIsNone(s.handle("고마워요", "m_4", seen_card=None).todo_result)  # 이미 받았으면 다시 보내지 않음
+        self.assertEqual(len(api.bodies), 1)
+
+    def test_지난_카드를_보고_한_말의_새_할_일은_줄_세움(self):
+        # 자체 리뷰: 다시 여쭐 때 같은 말의 새 할 일("모레 은행도")을 버리면 안 됨
+        from tests.test_flow import BANK, DENTIST
+
+        s, _api, _ = todo_session(DENTIST, later=[[BANK]])
+        s.handle("내일 치과 가", "m_1")
+        again = s.handle("모레 은행 가야 해", "m_2", seen_card=None)
+        self.assertEqual((again.todo_card["card_id"], again.todo_card["more"]), ("tc_1", True))
+        self.assertEqual(s.answer_todo("tc_1", "yes", "m_3").todo_card["title"], "은행 가기")
+
+    def test_경고가_답해도_못_받은_결과는_실어_보냄(self):
+        # 자체 리뷰: 다음 말을 사기·응급 흐름이 받으면 결과 줄이 영영 빠졌음
+        from tests.test_flow import DENTIST, PILL
+        from tests.test_usage import FakeSafety
+
+        s, _, _ = todo_session(DENTIST, PILL, safety=FakeSafety({"돈 보내래요": "잠깐만요."}))
+        s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
+        s.answer_todo("tc_1", "yes", "m_2")  # 앱은 이 응답을 못 받음
+        warned = s.handle("돈 보내래요", "m_3", seen_card="tc_1")
+        self.assertEqual((warned.text, warned.todo_result["card_id"], warned.todo_card["card_id"]),
+                         ("잠깐만요.", "tc_1", "tc_2"))
+
+    def test_오늘_대화를_마무리했으면_카드_버튼도_받지_않음(self):
+        from tests.test_flow import DENTIST
+
+        s, api, _ = todo_session(DENTIST)
+        s.handle("내일 치과 가", "m_1")
+        s.router.conversation.admission = "closed"  # 오늘 횟수를 다 씀
+        self.assertIsNone(s.answer_todo("tc_1", "yes", "m_2"))
+        self.assertEqual(api.bodies, [])
+
+    def test_지난_카드의_버튼은_대화를_이어_가지_않음(self):
+        # 리뷰 P3: 받지 않는 버튼 요청이 마지막으로 말한 때를 바꾸면 대화가 끝없이 이어짐
+        from tests.test_flow import DENTIST
+
+        clock = Clock(NOW)
+        s, api, _ = todo_session(DENTIST, clock=clock)
+        s.handle("내일 치과 가", "m_1")
+        clock.advance(minutes=9)
+        self.assertIsNone(s.answer_todo("tc_9", "yes", "m_2"))  # 지난 카드
+        self.assertIsNone(s.answer_todo("tc_1", "morning", "m_3"))  # 이 단계의 버튼이 아님
+        clock.advance(minutes=2)  # 말한 지 11분
+        s.flush()
+        self.assertIsNone(s.answer_todo("tc_1", "yes", "m_4"))
+        self.assertEqual(api.bodies, [])
+
+    def test_앞_카드를_보고_한_말은_다음_카드의_대답이_아님(self):
+        # 리뷰 P1: 버튼("네")은 처리됐는데 앱이 응답을 못 받아 앞 카드가 남은 채 "네"라고 하시면
+        # 그 말이 다음 할 일 등록이 되면 안 됨 → 지금 카드를 다시 여쭘
+        from tests.test_flow import DENTIST, PILL
+
+        s, api, _ = todo_session(DENTIST, PILL)
+        s.handle("내일 치과 가고 매일 아침 혈압약", "m_1")
+        nxt = s.answer_todo("tc_1", "yes", "m_2").todo_card  # 앱은 이 응답을 못 받음
+        stale = s.handle("네", "m_3", seen_card="tc_1")
+        self.assertEqual((stale.handled_by, stale.todo_card), ("todos", nxt))
+        # 앱이 못 받은 첫 카드의 결과도 다시 실어 보냄 (결과 줄과 상세 링크를 그리게, 리뷰 2차 P3)
+        self.assertEqual((stale.todo_result["card_id"], stale.todo_result["result"], stale.todo_result["todo_id"]),
+                         ("tc_1", "registered", "t_001"))
+        self.assertIn("혈압약", stale.text)
+        self.assertEqual(len(api.bodies), 1)
+        # 카드가 없는 화면에서 한 말도 마찬가지 (카드를 못 보셨음)
+        again = s.handle("네", "m_4", seen_card=None)
+        self.assertEqual((again.todo_card, again.todo_result), (nxt, None))
+        self.assertEqual(len(api.bodies), 1)
+        # 지금 카드를 보고 하신 말은 대답으로 받음
+        done = s.handle("네", "m_5", seen_card=nxt["card_id"])
+        self.assertEqual((done.todo_result["result"], len(api.bodies)), ("registered", 2))
+
+
+class ApiServerTodoCardTest(unittest.TestCase):
+    def setUp(self):
+        from tests.test_flow import DENTIST
+
+        self.client = TestClient(create_app(Sessions(lambda uid: todo_session(DENTIST)[0]), flush_every=None))
+
+    def post(self, path, body):
+        r = self.client.post(path, json=body)
+        return r.status_code, r.json()
+
+    def test_카드를_받고_버튼으로_대답(self):
+        status, body = self.post("/conversation/turns", {"user_id": "u_123", "text": "내일 치과 가", "message_id": "m_1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["todo_card"], {
+            "card_id": "tc_1", "stage": "confirm", "title": "치과 예약", "date": "2026-11-25", "date_phrase": "내일",
+            "time_phrase": "오후 3시 반", "repeat_phrase": None, "more": False,
+        })
+        self.assertIsNone(body["todo_result"])
+        status, body = self.post("/conversation/todo-answer",
+                                 {"user_id": "u_123", "card_id": "tc_1", "answer": "yes", "message_id": "m_2"})
+        self.assertEqual((status, body["handled_by"], body["todo_card"]), (200, "todos", None))
+        self.assertEqual(body["todo_result"], {"card_id": "tc_1", "result": "registered", "todo_id": "t_001",
+                                               "next_at": "2026-11-25T15:30:00+09:00", "reminder": True,
+                                               "existing_todo_id": None})
+        status, body = self.post("/conversation/todo-answer",
+                                 {"user_id": "u_123", "card_id": "tc_1", "answer": "no", "message_id": "m_3"})
+        self.assertEqual((status, body["error"]["code"]), (409, "CARD_GONE"))
+
+    def test_말에도_보고_있던_카드를_실어_보냄(self):
+        self.post("/conversation/turns", {"user_id": "u_123", "text": "내일 치과 가", "message_id": "m_1"})
+        status, body = self.post("/conversation/turns",
+                                 {"user_id": "u_123", "text": "네", "message_id": "m_2", "card_id": None})
+        self.assertEqual((status, body["todo_card"]["card_id"], body["todo_result"]), (200, "tc_1", None))
+        status, body = self.post("/conversation/turns",
+                                 {"user_id": "u_123", "text": "네", "message_id": "m_3", "card_id": "tc_1"})
+        self.assertEqual((status, body["todo_result"]["result"]), (200, "registered"))
+        status, body = self.post("/conversation/turns",
+                                 {"user_id": "u_123", "text": "네", "message_id": "m_4", "card_id": "tc 1"})
+        self.assertEqual((status, body["error"]["code"]), (400, "INVALID_REQUEST"))
+
+    def test_잘못된_대답(self):
+        for body in ({"user_id": "u_123", "card_id": "tc_1", "answer": "maybe", "message_id": "m_1"},
+                     {"user_id": "u_123", "card_id": "tc 1", "answer": "yes", "message_id": "m_1"},
+                     {"user_id": "u_123", "card_id": "tc_1", "answer": "yes"}):
+            status, resp = self.post("/conversation/todo-answer", body)
+            self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"), body)
 
 
 if __name__ == "__main__":
