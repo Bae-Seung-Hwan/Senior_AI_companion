@@ -296,6 +296,61 @@ class GuardianApiTest(unittest.TestCase):
         self.assertEqual(error_code(self.store.guardian_detail, None, unsent), (400, "INVALID_REQUEST"))
 
 
+class SeniorApiTest(unittest.TestCase):
+    """어르신 앱 R1·R2 (#30 구성안 "B 서버에 필요한 것", B 앱 API 가칭)."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    def make(self, **over):
+        _, resp = self.store.submit(req(**over))
+        return resp["report_id"]
+
+    def test_목록은_보내기_전_것도_내_것만_최근_날짜부터(self):
+        old = self.make(date="2026-11-20")
+        new = self.make(date="2026-11-22")  # 아직 안 보냄 → 어르신은 봄
+        self.store.send(old)
+        self.make(user_id="u_other")
+        _, body = self.store.senior_list("u_123")
+        self.assertEqual([(r["report_id"], r["date"]) for r in body["reports"]],
+                         [(new, "2026-11-22"), (old, "2026-11-20")])
+        self.assertEqual(set(body["reports"][0]), {"report_id", "date", "brief"})
+
+    def test_상세는_모든_칸과_칸마다_공유_표시(self):
+        rid = self.make()
+        self.store.set_scope("u_123", {"schedule": True, "mood": True})
+        _, d = self.store.senior_detail("u_123", rid)
+        self.assertEqual(d, {"report_id": rid, "date": "2026-11-22", "brief": "AI와 여섯 번 이야기를 나누셨어요.",
+                             "sections": req()["sections"], "completed_todos": 2,
+                             "shared": {"schedule": "pending", "health": "private", "mood": "pending"},
+                             "guardian_label": "따님"})
+        self.assertNotIn("mood_level", d)
+        self.store.send(rid)
+        self.assertEqual(self.store.senior_detail("u_123", rid)[1]["shared"],
+                         {"schedule": "delivered", "health": "private", "mood": "delivered"})
+
+    def test_공유_표시는_보호자_화면과_같은_범위(self):
+        rid = self.make()
+        self.store.set_scope("u_123", {"mood": True})
+        self.store.send(rid)
+        self.store.set_scope("u_123", {"schedule": True, "mood": False})  # 보낸 뒤 켠 것은 소급 안 함, 끈 것은 바로
+        _, d = self.store.senior_detail("u_123", rid)
+        self.assertEqual(d["shared"], {"schedule": "private", "health": "private", "mood": "private"})
+        self.assertEqual(self.store.guardian_detail("u_789", rid)[1]["sections"], {})
+
+    def test_보호자가_없으면_공유_표시_없음(self):
+        rid = self.make(user_id="u_no_guardian", sections={"schedule": "산책하셨어요.", "health": None})
+        _, d = self.store.senior_detail("u_no_guardian", rid)
+        self.assertEqual((d["sections"], d["shared"], d["guardian_label"]), ({"schedule": "산책하셨어요."}, None, None))
+
+    def test_오류(self):
+        rid = self.make()
+        self.assertEqual(error_code(self.store.senior_detail, "u_other", rid), (404, "NOT_FOUND"))
+        self.assertEqual(error_code(self.store.senior_detail, "u_123", "r_999"), (404, "NOT_FOUND"))
+        self.assertEqual(error_code(self.store.senior_list, "u_789"), (403, "NOT_SENIOR"))
+        self.assertEqual(error_code(self.store.senior_list, None), (400, "INVALID_REQUEST"))
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -341,6 +396,14 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((status, d["senior_name"], d["sections"]), (200, "어르신", {}))
         status, o = self.call("POST", f"/guardian/reports/{rid}/opened", {"user_id": "u_789"})
         self.assertEqual((status, o["report_id"]), (200, rid))
+
+    def test_어르신_앱_경로(self):
+        _, resp = self.call("POST", "/guardian-reports/daily", req(user_id="u_r1"))
+        rid = resp["report_id"]
+        status, listed = self.call("GET", "/senior/reports?user_id=u_r1")
+        self.assertEqual((status, [r["report_id"] for r in listed["reports"]]), (200, [rid]))
+        status, d = self.call("GET", f"/senior/reports/{rid}?user_id=u_r1")
+        self.assertEqual((status, set(d["sections"]), d["shared"]["health"]), (200, {"schedule", "health", "mood"}, "private"))
 
     def test_가짜_장애_헤더(self):
         status, resp = self.call("POST", "/guardian-reports/daily", req(), headers={"X-Mock-Fail": "503"})

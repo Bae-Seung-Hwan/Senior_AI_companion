@@ -37,6 +37,7 @@ mock은 데이터가 비어 있게 시작합니다. 화면에 뭔가 보이게 �
 ```bash
 EXPO_PUBLIC_TODO_URL=http://192.168.0.10:8045
 EXPO_PUBLIC_REPORT_URL=http://192.168.0.10:8048
+EXPO_PUBLIC_SENIOR_REPORT_URL=http://192.168.0.10:8048   # 어르신 하루 요약 R1·R2 (REPORT_URL을 따라가지 않음)
 EXPO_PUBLIC_ALERT_URL=http://192.168.0.10:8049
 EXPO_PUBLIC_USER_URL=http://192.168.0.10:8042
 EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API (A는 --host 0.0.0.0)
@@ -50,6 +51,8 @@ EXPO_PUBLIC_ALERT_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_REPORT_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 ```
+
+어르신 하루 요약(R1·R2, #30)은 B에 어르신용 API(#121)가 병합되기 전까지 report mock(8048)에만 있어서 `EXPO_PUBLIC_REPORT_URL`을 따라가지 않습니다. B에 생기면 `EXPO_PUBLIC_SENIOR_REPORT_URL=http://127.0.0.1:8100`을 넣습니다.
 
 보호자 화면은 시연 보호자 `u_789`(`EXPO_PUBLIC_DEMO_GUARDIAN_ID`)로 어르신 `u_123`의 알림을 봅니다 (B 시드·mock과 같음). 웹 앱을 8081이 아닌 포트로 띄우면 B의 `CORS_ORIGINS`에 그 주소를 넣어야 브라우저가 막지 않습니다.
 
