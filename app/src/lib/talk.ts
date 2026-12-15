@@ -17,11 +17,20 @@ export const SEND_FAILED = '지금은 대답을 드리지 못했어요. 다시 �
 export const NOT_UNDERSTOOD = '제가 잘 못 알아들었어요. 다시 말씀해 주세요.';
 export const GUARDIAN_NO_NUMBER = '보호자분 번호를 아직 몰라요. 휴대폰 연락처에서 전화해 주세요.';
 
+/** 기기 보통 속도(1.0)보다 조금 천천히 (#20 "느린 속도 기본값") */
+const BASE_RATE = 0.85;
+
 /**
- * 말하기 속도. 1.0이 기기 보통 속도라 어르신께는 조금 천천히 (#20 "느린 속도 기본값").
- * TODO: 어르신 설정 `preferences.tts_speed`(명세 7, 기본 1.0)를 받으면 여기에 곱함
+ * 말하기 속도 = 기본 0.85 × 어르신 설정 `preferences.tts_speed`(명세 7, 기본 1.0).
+ * 값이 없거나 숫자가 아니거나 0.5~2.0 밖이면 설정을 무시하고 0.85.
  */
-export const SPEECH_RATE = 0.85;
+export function speechRate(ttsSpeed?: unknown): number {
+  const ok = typeof ttsSpeed === 'number' && ttsSpeed >= 0.5 && ttsSpeed <= 2;
+  return ok ? BASE_RATE * ttsSpeed : BASE_RATE;
+}
+
+// shortcut: 앱이 명세 7을 받을 경로가 아직 없어 기본값(tts_speed 1.0) 고정. 경로가 생기면 speechRate(user.preferences.tts_speed)로 바꿈
+export const SPEECH_RATE = speechRate();
 
 /** 경고 화면(#27) 맨 위 큰 글씨 */
 export const WARNING_TITLE: Record<Warning['type'], string> = {
