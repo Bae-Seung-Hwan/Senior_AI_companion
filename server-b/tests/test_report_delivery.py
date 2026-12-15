@@ -312,3 +312,41 @@ def test_끊겨서_취소된_보호자가_다시_연결되면_새_버전을_받�
     again = send(client, date="2026-12-03", request_id="00000000-0000-4000-8000-0000000000a2").json()
     assert [d["status"] for d in again["deliveries"]] == ["canceled", "scheduled"]
     assert tick(db_url, sender, 3, 21, 1)["report_sent"] == 1
+
+
+def test_무료_일요일_요약이_자정_넘어_와도_그날_아침_묶음으로(client, clock):
+    # #123 재리뷰: 그 주에 다른 요약이 없으면 다음 일요일 묶음(8일 뒤)으로 밀렸음
+    set_time(client, "07:00")
+    clock.set(2026, 12, 7, 0, 30)
+    late = send(client, date="2026-12-06").json()
+    assert late["deliveries"][0]["scheduled_at"] == "2026-12-07T07:00:00+09:00"
+
+
+def test_어르신_쪽_오류는_한_차례에_몇_번만_시도함(db, db_url, client, monkeypatch):
+    # #123 재리뷰: 어르신 쪽 오류면 예약 줄마다 한 번씩 실패해 차례의 BATCH를 다 썼음
+    from connect import report_delivery
+
+    paid(db)
+    for _ in range(5):
+        second_guardian(db)
+    send(client, date="2026-12-03")
+    calls = []
+
+    def broken(conn, sid):
+        calls.append(sid)
+        raise RuntimeError("broken senior")
+
+    monkeypatch.setattr(report_delivery, "_senior_name", broken)
+    assert "report_sent" not in tick(db_url, Sender(), 3, 21)
+    assert len(calls) == report_delivery.SENIOR_FAILURES
+
+
+def test_요약_단계가_실패해도_앞_단계_집계를_돌려줌(db_url, monkeypatch):
+    # #123 재리뷰: 요약 단계 예외가 run_once 밖으로 나가 '알림: {counts}' 로그가 남지 않았음
+    from connect import report_delivery
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(report_delivery, "run_due", broken)
+    assert isinstance(tick(db_url, Sender(), 3, 21), dict)

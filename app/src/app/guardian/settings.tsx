@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Keyboard, StyleSheet, TextInput, View } from 'react-native';
 
 import { Api } from '@/api/config';
@@ -16,21 +16,43 @@ import { useLoad } from '@/lib/useLoad';
 
 export default function GuardianSettings() {
   const load = useCallback(() => fetchReportTime(Api.demoGuardianId), []);
-  const [state, reload] = useLoad(load);
+  // 폼이 보여 주는 값과 저장 시도 뒤 편집 여부. 다시 불러온 값이 다르고 편집 중이 아니면 폼을 서버 값으로 다시 만듦:
+  // 저장에 실패한 값이 저장된 설정처럼 남지 않고, 저장한 뒤 돌아와도 "저장했어요."는 남음 (#123 재리뷰)
+  const form = useRef<{ shown?: string | null; dirty: boolean }>({ dirty: false });
+  const [version, setVersion] = useState(0);
+  const onLoaded = useCallback((data: string | null) => {
+    if (form.current.dirty || form.current.shown === data) return;
+    form.current.shown = data;
+    setVersion((v) => v + 1);
+  }, []);
+  const onEdit = useCallback(() => {
+    form.current.dirty = true;
+  }, []);
+  const onSave = useCallback((time: string | null) => {
+    form.current = { dirty: false, shown: time };
+  }, []);
+  const [state, reload] = useLoad(load, onLoaded);
 
   return (
     <Screen keyboardShouldPersistTaps="handled">
       <Txt variant="title">요약 받는 시간</Txt>
       {state.status === 'loading' && <Loading />}
       {state.status === 'error' && <LoadFailed onRetry={reload} />}
-      {/* key를 두지 않음: 화면에 돌아와 다시 불러와도 폼을 다시 만들지 않아 입력과 "저장했어요."가 남음 (#123 리뷰) */}
-      {state.status === 'ok' && <ReportTimeForm initialTime={state.data} />}
-      <LinkButton label="보호자 홈" onPress={() => router.replace('/guardian')} />
+      {state.status === 'ok' && <ReportTimeForm key={version} initialTime={state.data} onEdit={onEdit} onSave={onSave} />}
+      <LinkButton label="보호자 홈" onPress={() => router.back()} />
     </Screen>
   );
 }
 
-function ReportTimeForm({ initialTime }: { initialTime: string | null }) {
+function ReportTimeForm({
+  initialTime,
+  onEdit,
+  onSave,
+}: {
+  initialTime: string | null;
+  onEdit: () => void;
+  onSave: (time: string | null) => void;
+}) {
   const [initialHour, initialMinute] = (initialTime ?? '21:00').split(':').map(Number);
   const [useDefault, setUseDefault] = useState(initialTime === null);
   const [pm, setPm] = useState(initialHour >= 12);
@@ -47,6 +69,7 @@ function ReportTimeForm({ initialTime }: { initialTime: string | null }) {
   function update(change: () => void) {
     if (saving) return;
     change();
+    onEdit();
     setMessage('');
   }
 
@@ -57,6 +80,7 @@ function ReportTimeForm({ initialTime }: { initialTime: string | null }) {
     }
     const time = useDefault ? null : [hour24, minuteNumber].map((part) => String(part).padStart(2, '0')).join(':');
     Keyboard.dismiss();
+    onSave(time);
     setSaving(true);
     setMessage('');
     try {
