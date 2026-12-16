@@ -313,6 +313,11 @@ class FakeTodos:
     def overhear(self, text):
         self.overheard.append(text)
 
+    closed = None
+
+    def card(self):
+        return None
+
 
 SCAM = "아들이 급하게 돈 보내 달래"
 

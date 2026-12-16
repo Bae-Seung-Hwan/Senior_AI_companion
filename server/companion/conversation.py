@@ -26,6 +26,7 @@ import traceback
 from dataclasses import dataclass
 
 from .safety.flow import CHOSEN, NO_WARNING
+from .todos.flow import UNSEEN
 from .usage import speech as usage_speech
 from .usage.gate import CLOSED, NO_ACCOUNT, Conversation, UsageGate
 
@@ -43,6 +44,8 @@ class Turn:
     conversation_id: str
     action: str | None = None  # 앱이 걸 전화 (call_119 / call_guardian / call_109)
     warning: dict | None = None  # 대답을 기다리는 사기·응급 경고 (SafetyConversation.warning, 경고 화면 #27)
+    todo_card: dict | None = None    # 대답을 기다리는 할 일 확인 카드 (TodoConversation.card, 앱 T5)
+    todo_result: dict | None = None  # 이번 마디에서 끝난 카드와 결과 (TodoConversation.closed)
 
 
 def _try_flush(flush, what: str) -> int:
@@ -86,7 +89,8 @@ class TurnRouter:
         # 둘이 동시에 대화를 바꾸지 않게 한다 (LLM·B 호출은 이 잠금 밖, 뒤에서)
         self._boundary_lock = threading.Lock()
 
-    def handle(self, text: str, message_id: str | None = None) -> Turn:
+    def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> Turn:
+        """seen_card: 앱이 보여 주던 할 일 카드의 card_id (없으면 None, 모르면 UNSEEN). todos/flow.py handle 참고."""
         with self._boundary_lock:
             conv, is_new = self.usage.next_turn()  # 네트워크 없음: 안전 감지가 사용량 확인을 기다리지 않게
             if is_new:
@@ -95,28 +99,63 @@ class TurnRouter:
         said = self.safety.handle(text, message_id)
         action, self.safety.action = self.safety.action, None
         warning = self.safety.warning()
+        # 할 일 카드는 다른 흐름이 답해도 그대로 기다림 → 답마다 지금 카드를 실어 보냄 (앱이 카드를 계속 보이게)
+        card = self.todos.card() if self.todos is not None else None
+        # 할 일 흐름이 이 말을 받지 않아도, 앱이 못 받은 앞 카드의 결과는 실어 보냄 (결과 줄이 영영 빠지지 않게)
+        missed = self.todos.missed(seen_card) if self.todos is not None and seen_card is not UNSEEN else None
         if said is not None:
             # 사기·응급 경고와 그 대답은 횟수에 세지 않는다 (명세 6 "세지 않는 것")
             self._overheard(text)
-            return Turn(said, SAFETY, conv.conversation_id, action, warning)
+            return Turn(said, SAFETY, conv.conversation_id, action, warning, card, missed)
 
         admission = self.usage.admit(conv)
         if admission in (NO_ACCOUNT, CLOSED):
             self._overheard(text)
+        # 오늘 대화를 마무리했으면 할 일 카드도 내린다 (말로는 대답할 수 없는데 버튼만 받으면 안 되므로)
         if admission == NO_ACCOUNT:
-            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning)
+            return Turn(usage_speech.unavailable_account(), USAGE, conv.conversation_id, action, warning, None, missed)
         if admission == CLOSED:
             line = usage_speech.closing_again() if conv.closing_said else usage_speech.closing()
             conv.closing_said = True
-            return Turn(line, USAGE, conv.conversation_id, action, warning)
+            return Turn(line, USAGE, conv.conversation_id, action, warning, None, missed)
 
         if self.interests is not None:
             self.interests.hear(text, message_id)  # 모으기만 함 (네트워크 없음)
         if self.todos is not None:
-            said = self.todos.handle(text, message_id)
+            if seen_card is UNSEEN:
+                said = self.todos.handle(text, message_id)
+            else:
+                said = self.todos.handle(text, message_id, seen_card=seen_card)
+            card = self.todos.card()
             if said is not None:
-                return Turn(said, TODOS, conv.conversation_id, action, warning)
-        return Turn(None, None, conv.conversation_id, action, warning)
+                return Turn(said, TODOS, conv.conversation_id, action, warning, card, self.todos.closed)
+        closed = getattr(self.todos, "closed", None) if self.todos is not None else None
+        return Turn(None, None, conv.conversation_id, action, warning, card, closed)
+
+    def answer_todo(self, card_id: str, button: str, message_id: str | None = None) -> Turn | None:
+        """할 일 확인 카드(T5)의 버튼. 말로 대답한 것과 같이 할 일 흐름에 넘긴다. 카드가 지났으면 None.
+
+        안전 감지·사용량은 거치지 않는다: 버튼은 새로 한 말이 아니라 카드에 대한 대답이고, 경고를 기다리는 중에
+        "네"가 경고의 대답으로 읽히면 안 되기 때문. 말이 없어 대화가 끝났으면(10분) 카드도 지난 것으로 본다.
+        버튼도 어르신이 대화를 이어 가는 것이라 마지막으로 말한 때를 지금으로 바꾼다 (안 그러면 버튼으로만 대답하는
+        동안 말한 지 10분이 지나 대화가 끝나고, 기다리던 다음 할 일 카드가 사라짐). 지난 카드의 버튼은 대화를 이어 가지
+        않는다 (받지 않는 요청이 대화를 끝없이 늘리지 않게)
+        """
+        with self._boundary_lock:
+            todos, safety, conv = self.todos, self.safety, self.conversation
+            now = self.usage.clock()
+            if todos is None or conv is None or not self._open or self.usage.is_over(conv, now):
+                return None
+            if not todos.accepts(card_id, button):
+                return None
+            if conv.admission in (CLOSED, NO_ACCOUNT):
+                return None  # 오늘 대화를 마무리함: 말로 한 대답처럼 버튼도 받지 않음 (등록하지 않고, 대화를 늘리지 않음)
+            conv.last_at = now
+        said = todos.answer(card_id, button, message_id)
+        if said is None:
+            return None
+        warning = safety.warning() if safety is not None else None
+        return Turn(said, TODOS, conv.conversation_id, None, warning, todos.card(), todos.closed)
 
     def choose(self, choice: str) -> tuple[str, Turn | None]:
         """경고 화면(#27)의 버튼. 지금 기다리는 경고에 어르신의 선택을 보낸다 (명세 4-2).
@@ -126,14 +165,15 @@ class TurnRouter:
         사용량에 세지 않는다 (경고와 그 대답은 명세 6 "세지 않는 것")
         """
         with self._boundary_lock:
-            safety, conv = self.safety, self.conversation
+            safety, todos, conv = self.safety, self.todos, self.conversation
         if safety is None or conv is None:
             return NO_WARNING, None
         result, said = safety.choose(choice)
         if result != CHOSEN:
             return result, None
         action, safety.action = safety.action, None
-        return result, Turn(said, SAFETY, conv.conversation_id, action, safety.warning())
+        card = todos.card() if todos is not None else None
+        return result, Turn(said, SAFETY, conv.conversation_id, action, safety.warning(), card)
 
     def _overheard(self, text: str) -> None:
         """할 일 흐름이 받지 않은 말도 '바로 앞 말'로 알려 준다 (할 일 문지기, #94)."""

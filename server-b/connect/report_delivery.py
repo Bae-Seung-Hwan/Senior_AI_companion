@@ -13,6 +13,8 @@ from .users import User, load_user
 
 log = logging.getLogger(__name__)
 DEFAULT_TIME = time(21)
+SENIOR_FAILURES = 3  # 한 차례에 같은 어르신 준비가 이만큼 실패하면 그 차례엔 건너뜀
+MAX_PREPARATION_FAILURES = 3
 UNCONFIRMED = "SEND_UNCONFIRMED"
 
 
@@ -82,16 +84,25 @@ def plan(conn, senior: User, guardian: User, day: date, now: datetime) -> tuple[
     current_day = max(day, now.astimezone(senior.tz).date())
     week = current_day + timedelta(days=6 - current_day.weekday())
     due = _scheduled_at(conn, senior, guardian, week, receive_time, weekly=True)
-    # 다음 날 아침 발송 전이라면 지난 일요일 요약도 아직 기다리는 묶음에 포함.
     previous_week = week - timedelta(days=7)
-    if day <= previous_week:
-        previous_due = _scheduled_at(conn, senior, guardian, previous_week, receive_time, weekly=True)
-        if now <= previous_due:
-            week, due = previous_week, previous_due
+    if previous_week - timedelta(days=6) <= day <= previous_week:
+        pending = conn.execute(
+            f"""SELECT min(d.scheduled_at) FILTER (WHERE d.status = 'scheduled') AS due,
+                       bool_or({reports.REPORT_PUBLISHED}) AS attempted
+                 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
+                WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
+                  AND d.recipient_id = %s AND d.report_week = %s""",
+            (senior.id, guardian.id, previous_week),
+        ).fetchone()
+        # 지난주 묶음을 아직 공개하지 않았다면 예정 시각이 지났어도 다음 발송 차례에 보낸다.
+        if not pending["attempted"]:
+            return pending["due"] or _scheduled_at(
+                conn, senior, guardian, previous_week, receive_time, weekly=True,
+            ), previous_week
     attempted = conn.execute(
-        """SELECT 1 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
+        f"""SELECT 1 FROM notification_deliveries d JOIN daily_reports r ON r.id = d.subject_id
             WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND r.user_id = %s
-              AND d.recipient_id = %s AND d.report_week = %s AND d.status IN ('sent', 'failed') LIMIT 1""",
+              AND d.recipient_id = %s AND d.report_week = %s AND ({reports.REPORT_PUBLISHED}) LIMIT 1""",
         (senior.id, guardian.id, week),
     ).fetchone()
     if attempted:
@@ -106,12 +117,14 @@ _DUE = """
  WHERE d.subject_type = 'daily_report' AND d.kind = 'report' AND d.channel = 'push'
    AND ((d.status IN ('queued', 'scheduled') AND d.scheduled_at <= %(now)s)
         OR (d.status = 'queued' AND d.scheduled_at IS NULL))
+   AND NOT (d.id = ANY(%(bad)s::bigint[]))
 """
 
 
-def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
+def _claim(conn, now: datetime, skip: list[int], bad: list[int], current: dict) -> tuple | None:
     # 한 어르신의 수신·묶음 준비를 직렬화. 보호자별 설정과는 보호자 행으로 순서를 맞춤.
-    args = {"now": now, "skip": skip}
+    # bad: 이번 차례에 준비하다 오류가 난 줄. current: 지금 다루는 줄 (오류가 나면 run_due가 bad에 넣음)
+    args = {"now": now, "skip": skip, "bad": bad}
     senior_row = conn.execute(
         f"SELECT s.id {_DUE} AND NOT (s.id = ANY(%(skip)s::bigint[]))"
         " ORDER BY d.scheduled_at NULLS FIRST, d.id LIMIT 1 FOR NO KEY UPDATE OF s SKIP LOCKED", args,
@@ -121,15 +134,16 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
     sid = senior_row["id"]
     skip.append(sid)
     row = conn.execute(
-        f"SELECT d.id, d.recipient_id, d.report_week, d.scheduled_at, r.date, s.deleted_at {_DUE}"
+        f"SELECT d.id, d.recipient_id, d.report_week, r.date, s.deleted_at {_DUE}"
         " AND r.user_id = %(sid)s ORDER BY d.scheduled_at NULLS FIRST, d.id LIMIT 1", {**args, "sid": sid},
     ).fetchone()
     if row is None:
         return "deferred", 0
+    current["id"] = row["id"]
     guardian_id = row["recipient_id"]
     lock_guardian(conn, guardian_id)
     # 설정이 바뀌는 동안 기다렸으면 바뀐 예정 시각을 다시 확인.
-    due_row = conn.execute(f"SELECT d.id {_DUE} AND d.id = %(id)s", {**args, "id": row["id"]}).fetchone()
+    due_row = conn.execute(f"SELECT d.scheduled_at {_DUE} AND d.id = %(id)s", {**args, "id": row["id"]}).fetchone()
     if due_row is None:
         return "deferred", 0
 
@@ -144,9 +158,19 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
         return "dropped", 1
 
     guardian = load_user(conn, to_ref("u", guardian_id))
-    if row["scheduled_at"] is None:  # #52 이전 DB의 대기 줄은 처음 처리할 때 예약
+    if due_row["scheduled_at"] is None:  # #52 이전 DB의 대기 줄은 처음 처리할 때 예약
+        current["senior_step"] = True
         senior = load_user(conn, to_ref("u", sid))
+        current["senior_step"] = False
         due, week = plan(conn, senior, guardian, row["date"], now)
+        if week is None and due < now:
+            conn.execute(
+                "UPDATE notification_deliveries SET status = 'canceled', error_code = 'LEGACY_REPORT_BACKLOG',"
+                " report_shared_sections = %s WHERE id = %s",
+                (sorted(reports.shared(conn, sid)), row["id"]),
+            )
+            return "dropped", 1
+
         conn.execute(
             "UPDATE notification_deliveries SET status = 'scheduled', scheduled_at = %s, report_week = %s WHERE id = %s",
             (due, week, row["id"]),
@@ -170,7 +194,10 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
                      (quiet, ids))
         return "deferred", len(ids)
 
+    current["senior_step"] = True
     name = _senior_name(conn, sid)
+    scope = sorted(reports.shared(conn, sid))
+    current["senior_step"] = False
     tokens = tuple(r["token"] for r in conn.execute(
         "SELECT token FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL ORDER BY id", (guardian_id,),
     ))
@@ -183,7 +210,6 @@ def _claim(conn, now: datetime, skip: list[int]) -> tuple | None:
         title = f"{name} 하루 요약"
         body = rows[0]["brief"]
         data["report_id"] = to_ref("r", rows[0]["report_id"])
-    scope = sorted(reports.shared(conn, sid))
     # 외부 호출 전에 앱에서 볼 수 있게 함. 중간에 멈춰도 공유 범위는 보존하고 푸시는 재발송하지 않음.
     conn.execute(
         "UPDATE notification_deliveries SET status = 'failed', error_code = %s, report_shared_sections = %s"
@@ -205,17 +231,23 @@ def _send(sender: Sender, push: Push) -> SendResult:
 def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
     counts = {"sent": 0, "failed": 0, "dropped": 0, "deferred": 0}
     skip: list[int] = []
+    bad: list[int] = []
+    failures: dict[int, int] = {}
     for _ in range(batch):
         if conn.broken:
             break
+        previous_skips = len(skip)
+        claim = None
+        current: dict = {}
         try:
-            previous_skips = len(skip)
             with conn.transaction():
-                claim = _claim(conn, now, skip)
+                claim = _claim(conn, now, skip, bad, current)
             if claim is None:
                 break
-            # 성공적으로 다룬 어르신에게 예약 줄이 더 있으면 같은 차례에도 처리함.
-            if len(skip) > previous_skips:
+            # 줄을 실제로 바꾼 어르신에게 예약 줄이 더 있으면 같은 차례에도 처리함.
+            # 바꾼 것이 없으면(짧은 경합) 이번 차례엔 건너뜀: 같은 어르신을 빈 트랜잭션으로 계속 돌지 않게
+            progressed = not isinstance(claim[0], str) or claim[1] > 0
+            if len(skip) > previous_skips and progressed:
                 skip.pop()
             if isinstance(claim[0], str):
                 outcome, count = claim
@@ -236,4 +268,28 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
             counts[status] += len(ids)
         except Exception as e:  # noqa: BLE001 - 한 수신자의 오류가 다른 발송을 막지 않게
             log.error("요약 발송 처리 실패 (%s)", type(e).__name__)
+            if claim is None and "id" in current:
+                bad.append(current["id"])
+                if len(skip) > previous_skips:
+                    sid = skip[-1]
+                    if current.get("senior_step"):
+                        failures[sid] = failures.get(sid, 0) + 1
+                    if failures.get(sid, 0) < SENIOR_FAILURES:
+                        skip.pop()
+                with conn.transaction():
+                    failed = conn.execute(
+                        """UPDATE notification_deliveries
+                              SET report_preparation_failures = report_preparation_failures + 1,
+                                  status = CASE WHEN report_preparation_failures + 1 >= %s
+                                                THEN 'failed' ELSE status END,
+                                  error_code = 'REPORT_PREPARATION_FAILED'
+                            WHERE id = %s AND status IN ('queued', 'scheduled')
+                              AND (scheduled_at IS NULL OR scheduled_at <= %s)
+                            RETURNING status""",
+                        (MAX_PREPARATION_FAILURES, current["id"], now),
+                    ).fetchone()
+                if failed and failed["status"] == "failed":
+                    counts["failed"] += 1
+            elif claim is None and len(skip) == previous_skips:
+                break
     return counts
