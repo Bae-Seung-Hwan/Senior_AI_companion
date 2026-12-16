@@ -27,6 +27,9 @@
     GET    /usage/{user_id}/today                          명세 6-1 대화 시작 전 확인 (A → B, 서버 키)
     POST   /usage/conversations                            명세 6-2 대화 1회 기록 (A → B, 서버 키)
     GET    /users/{user_id}                                명세 7 사용자·공유 범위 (A → B, 서버 키)
+    POST   /interests                                      명세 2 관심사 반영 (A → B, 서버 키)
+    GET    /senior/interests?user_id=…                     내 관심사 (본인만, 앱)
+    DELETE /senior/interests?user_id=…&name=…              관심사 지우기 (본인, 앱)
     GET    /health                                         살아 있는지
 
 할 일 알림과 긴급 알림의 기다리던 줄은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
@@ -52,6 +55,7 @@ from . import (
     errors,
     guardian_reports,
     guardians,
+    interests,
     profile,
     reminders,
     reports,
@@ -242,6 +246,23 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         # 응급 때 앱이 "보호자분께 전화하기"로 여는 번호 (#103). 명세 7이 아니라 앱 API로만 줌
         user = require_senior(load_user(conn, app_user_ref(user_id, settings)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
         return guardians.for_senior(conn, user)
+
+    # ─── 관심사 (명세 2, #53) ───
+
+    @app.post("/interests", dependencies=[Depends(require_server_key)])
+    def add_interests(body: Body, conn: Db, now: Now):
+        user = require_senior(load_user(conn, body.get("user_id")), "어르신 계정만 관심사를 저장할 수 있습니다")
+        status, resp = interests.add(conn, user, body, now)
+        return JSONResponse(resp, status_code=status)
+
+    @app.get("/senior/interests")
+    def list_interests(conn: Db, settings: Conf, user_id: str | None = None):
+        user = senior(conn, user_id, settings)
+        return {"user_id": user.ref, "interests": interests.current(conn, user, with_text=True)}
+
+    @app.delete("/senior/interests")
+    def remove_interest(conn: Db, now: Now, settings: Conf, user_id: str | None = None, name: str | None = None):
+        return interests.remove(conn, senior(conn, user_id, settings), name, now)
 
     @app.get("/senior/sharing")
     def get_sharing(conn: Db, settings: Conf, user_id: str | None = None):
