@@ -16,8 +16,7 @@ import { useLoad } from '@/lib/useLoad';
 
 export default function GuardianSettings() {
   const load = useCallback(() => fetchReportTime(Api.demoGuardianId), []);
-  // 폼이 보여 주는 값과 저장 시도 뒤 편집 여부. 다시 불러온 값이 다르고 편집 중이 아니면 폼을 서버 값으로 다시 만듦:
-  // 저장에 실패한 값이 저장된 설정처럼 남지 않고, 저장한 뒤 돌아와도 "저장했어요."는 남음 (#123 재리뷰)
+  // 편집하거나 저장하는 동안에는 포커스 재조회로 입력을 덮어쓰지 않는다.
   const form = useRef<{ shown?: string | null; dirty: boolean }>({ dirty: false });
   const [version, setVersion] = useState(0);
   const onLoaded = useCallback((data: string | null) => {
@@ -28,10 +27,11 @@ export default function GuardianSettings() {
   const onEdit = useCallback(() => {
     form.current.dirty = true;
   }, []);
+  const [state, reload] = useLoad(load, onLoaded);
   const onSave = useCallback((time: string | null) => {
     form.current = { dirty: false, shown: time };
-  }, []);
-  const [state, reload] = useLoad(load, onLoaded);
+    reload();
+  }, [reload]);
 
   return (
     <Screen keyboardShouldPersistTaps="handled">
@@ -39,7 +39,7 @@ export default function GuardianSettings() {
       {state.status === 'loading' && <Loading />}
       {state.status === 'error' && <LoadFailed onRetry={reload} />}
       {state.status === 'ok' && <ReportTimeForm key={version} initialTime={state.data} onEdit={onEdit} onSave={onSave} />}
-      <LinkButton label="보호자 홈" onPress={() => router.back()} />
+      <LinkButton label="보호자 홈" onPress={() => router.canGoBack() ? router.back() : router.replace('/guardian')} />
     </Screen>
   );
 }
@@ -80,11 +80,12 @@ function ReportTimeForm({
     }
     const time = useDefault ? null : [hour24, minuteNumber].map((part) => String(part).padStart(2, '0')).join(':');
     Keyboard.dismiss();
-    onSave(time);
+    onEdit();
     setSaving(true);
     setMessage('');
     try {
       await saveReportTime(Api.demoGuardianId, time);
+      onSave(time);
       setMessage('저장했어요.');
     } catch {
       setMessage('저장하지 못했어요. 다시 눌러 주세요.');
@@ -101,7 +102,8 @@ function ReportTimeForm({
       <OptionButton label="받는 시간 고르기" selected={!useDefault} onPress={() => update(() => setUseDefault(false))} />
       {!useDefault && (
         <>
-          <Txt>기본 시간보다 이른 시간을 고르면 다음 날 그 시간에 받아요.</Txt>
+          <Txt>기본 시간보다 이르면 다음 날로 예약돼요.</Txt>
+          <Txt>방해 금지 시간과 겹치면 방해 금지가 끝난 뒤에 받아요. 기본 방해 금지 시간은 밤 10시부터 오전 7시까지예요.</Txt>
           {timeValid && <Txt variant="large">{timePhrase(hour24, minuteNumber)}</Txt>}
           <View style={styles.row}>
             <OptionButton label="오전" selected={!pm} onPress={() => update(() => setPm(false))} />
@@ -131,7 +133,7 @@ function ReportTimeForm({
           </View>
         </>
       )}
-      <BigButton label={saving ? '저장 중이에요' : '저장하기'} disabled={saving} onPress={save} />
+      <BigButton label={saving ? '저장 중이에요' : '저장하기'} disabled={saving} onPress={() => void save()} />
       <View accessibilityLiveRegion="polite">{!!message && <Txt>{message}</Txt>}</View>
     </>
   );

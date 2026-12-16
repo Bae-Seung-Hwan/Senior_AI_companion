@@ -140,7 +140,10 @@ class _SameRequest(Exception):
 
 
 # 보호자 앱 공개와 요약 원본 확정에 함께 적용. 실패한 기존 발송은 스냅샷 없이 기본 요약만 공개.
-REPORT_PUBLISHED = "d.report_shared_sections IS NOT NULL OR d.status IN ('sent', 'failed')"
+REPORT_PUBLISHED = (
+    "d.report_shared_sections IS NOT NULL OR "
+    "(d.status IN ('sent', 'failed') AND d.error_code IS DISTINCT FROM 'REPORT_PREPARATION_FAILED')"
+)
 REPORT_AVAILABLE = f"({REPORT_PUBLISHED} OR d.opened_at IS NOT NULL)"
 
 
