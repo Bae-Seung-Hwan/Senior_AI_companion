@@ -55,6 +55,7 @@ from . import (
     profile,
     reminders,
     reports,
+    sharing,
     todos,
     usage,
 )
@@ -241,6 +242,15 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         # 응급 때 앱이 "보호자분께 전화하기"로 여는 번호 (#103). 명세 7이 아니라 앱 API로만 줌
         user = require_senior(load_user(conn, app_user_ref(user_id, settings)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
         return guardians.for_senior(conn, user)
+
+    @app.get("/senior/sharing")
+    def get_sharing(conn: Db, settings: Conf, user_id: str | None = None):
+        # 공유 범위 (#41). 보호자는 보거나 바꿀 수 없음 (require_senior)
+        return sharing.current(conn, senior(conn, user_id, settings))
+
+    @app.patch("/senior/sharing")
+    def set_sharing(body: Body, conn: Db, settings: Conf):
+        return sharing.update(conn, senior(conn, body.get("user_id"), settings), body)
 
     # ─── 긴급 알림 (명세 4, #49) ───
 
