@@ -95,6 +95,10 @@ def test_guardian_label_fallbacks_and_no_active_guardian(client, db):
     assert detail(client, rid).json()["guardian_label"] == "지은 님"
     db.execute("UPDATE users SET display_name = NULL WHERE id = 789")
     assert detail(client, rid).json()["guardian_label"] == "박지은 님"
+    db.execute("UPDATE users SET name = ' ' WHERE id = 789")
+    body = detail(client, rid).json()
+    assert body["guardian_label"] == "보호자"
+    assert body["shared"] == PRIVATE
     second_guardian(db)
     assert detail(client, rid).json()["guardian_label"] == "가족"
     db.execute("UPDATE guardian_links SET status = 'revoked', revoked_at = now() WHERE guardian_id = 789")
