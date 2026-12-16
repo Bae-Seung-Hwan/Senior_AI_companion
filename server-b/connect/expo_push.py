@@ -3,8 +3,10 @@
 import json
 import re
 import time
+from concurrent.futures import Future
 from datetime import UTC, datetime
 from http.client import HTTPException
+from threading import BoundedSemaphore, Thread
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -14,13 +16,14 @@ from .push import ExpoAttempt, Push, Sender, SendResult
 _API = "https://exp.host/--/api/v2/push/"
 _TOKEN = re.compile(r"Expo(?:nent)?PushToken\[[A-Za-z0-9_-]{1,192}\]")
 _INVALID = "DeviceNotRegistered"
+_INLINE_CALLS = BoundedSemaphore(8)
 QUICK_TIMEOUT = 1.5  # 요청 안 긴급 푸시의 호출당 마감 (A의 safety 타임아웃 5초 안에 응답하려고)
 
 
 def retry_later(result: SendResult) -> bool:
-    """알림 스레드가 다시 보내면 될 실패: 마감 초과·응답 불확실·429·5xx."""
+    """알림 스레드가 다시 보내면 될 실패: 발송 전 마감 초과·429·5xx."""
     code = result.error_code or ""
-    return not result.ok and (code in ("EXPO_DEADLINE", "EXPO_UNCONFIRMED", "EXPO_HTTP_429")
+    return not result.ok and (code in ("EXPO_DEADLINE", "EXPO_HTTP_429")
                               or re.fullmatch(r"EXPO_HTTP_5\d\d", code) is not None)
 
 
@@ -75,6 +78,33 @@ class ExpoSender:
                 # 타임아웃 후에는 요청을 받았는지 알 수 없어 같은 푸시를 다시 보내지 않는다.
                 raise ExpoRequestError("EXPO_UNCONFIRMED") from None
 
+    def _post_before(self, payload, deadline: float):
+        if deadline <= time.monotonic() or not _INLINE_CALLS.acquire(blocking=False):
+            raise ExpoRequestError("EXPO_DEADLINE")
+        result = Future()
+
+        def post():
+            try:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise ExpoRequestError("EXPO_DEADLINE")
+                result.set_result(self._post("send", payload, timeout=left, retry=False))
+            except Exception as exc:  # noqa: BLE001 - propagate to the caller
+                result.set_exception(exc)
+            finally:
+                _INLINE_CALLS.release()
+
+        try:
+            Thread(target=post, name="expo-inline-send", daemon=True).start()
+        except RuntimeError:
+            _INLINE_CALLS.release()
+            raise ExpoRequestError("EXPO_DEADLINE") from None
+        try:
+            return result.result(timeout=max(0, deadline - time.monotonic()))
+        except TimeoutError:
+            # Expo may have received the request. Sending it again could duplicate the notification.
+            raise ExpoRequestError("EXPO_UNCONFIRMED") from None
+
     def send(self, push: Push, *, started_at: datetime | None = None, deadline: float | None = None) -> SendResult:
         """deadline(time.monotonic 기준)이 있으면 요청 안의 발송: 호출마다 최대 QUICK_TIMEOUT, 재시도 없음."""
         started_at = started_at if started_at is not None else datetime.now(UTC)
@@ -99,15 +129,14 @@ class ExpoSender:
                 if deadline is None:
                     items = self._post("send", [{**message, "to": token} for token in tokens])
                 else:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        raise ExpoRequestError("EXPO_DEADLINE")
-                    items = self._post("send", [{**message, "to": token} for token in tokens],
-                                       timeout=min(QUICK_TIMEOUT, left), retry=False)
+                    items = self._post_before([{**message, "to": token} for token in tokens],
+                                              min(deadline, time.monotonic() + QUICK_TIMEOUT))
                 if not isinstance(items, list) or len(items) != len(tokens):
                     raise ExpoRequestError("EXPO_BAD_TICKETS")
             except ExpoRequestError as exc:
                 failure = str(exc)
+                if failure == "EXPO_UNCONFIRMED":
+                    break
                 continue
             for item, token in zip(items, tokens, strict=True):
                 if not isinstance(item, dict):

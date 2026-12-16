@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from psycopg import OperationalError
 from psycopg import errors as pg_errors
 
 from .errors import ApiError, invalid
@@ -156,6 +157,7 @@ def create(conn, senior: User, body: dict, now: datetime, delivery: Delivery) ->
     같은 request_id면 새로 만들지도 보내지도 않고 그 알림의 **지금 상태**를 202로 돌려줌 (명세 공통 "재시도 안전성".
     발송 상태는 그 사이 바뀌었을 수 있음: 재알림 sent·canceled 등). 다른 사용자의 request_id면 400.
     """
+    deadline = time.monotonic() + REQUEST_BUDGET
     rid = _uuid(body.get("request_id"))
     existing = _by_request_id(conn, rid)
     if existing is not None:
@@ -179,7 +181,6 @@ def create(conn, senior: User, body: dict, now: datetime, delivery: Delivery) ->
     ).fetchone()
     if row is None:  # 같은 request_id가 동시에 와서 다른 요청이 먼저 넣음 (그 요청이 커밋된 뒤라 보임)
         return _same_request(conn, _by_request_id(conn, rid), senior)
-    deadline = time.monotonic() + REQUEST_BUDGET
     for guardian in _guardians(conn, senior.id):
         _deliver(conn, delivery, row, guardian, "alert", _priority(severity), now, deadline=deadline)
     return 202, _response(conn, row, senior.tz)
@@ -208,6 +209,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
       알림을 이미 보냈을 때만 제목에 "다시 알림"을 붙임. 내리면(high → medium) 안 보낸 재알림만 취소
     - "괜찮아요"(dismissed)면 후속 푸시. 이미 보낸 알림은 취소하지 않음
     """
+    deadline = time.monotonic() + REQUEST_BUDGET
     rid = _uuid(body.get("request_id"))
     alert = _alert_for_update(conn, alert_ref)
     if alert["response_request_id"] is not None and str(alert["response_request_id"]) == rid:
@@ -239,7 +241,6 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
         raise invalid("request_id가 이미 다른 알림에 쓰였습니다") from None
 
     guardians = _guardians(conn, alert["user_id"])
-    deadline = time.monotonic() + REQUEST_BUDGET
     if before == "medium" and after == "high":
         _cancel_unsent(conn, alert["id"], kinds=("alert",))
         for g in guardians:
@@ -334,6 +335,8 @@ def _deliver(conn, delivery: Delivery, alert: dict, guardian: User, kind: str, p
 
 def _push(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, priority: str, again: bool,
           deadline: float | None) -> SendResult:
+    if deadline is not None and time.monotonic() >= deadline:
+        return SendResult(ok=False, error_code="EXPO_DEADLINE")
     push = _build(conn, sender, alert, guardian_id, kind, priority, again)
     return _send(conn, sender, alert, guardian_id, push, deadline)
 
@@ -406,11 +409,13 @@ def _cancel_unsent(conn, alert_id: int, *, kinds: tuple[str, ...], recipient_id:
     return conn.execute(sql, args).rowcount
 
 
-def _sent_alerts(conn, alert_id: int, guardian_id: int) -> int:
+def _sent_alerts(conn, alert_id: int, guardian_id: int, before_id: int | None = None) -> int:
     return conn.execute(
         "SELECT count(*) AS n FROM notification_deliveries"
-        " WHERE subject_type = 'alert' AND subject_id = %s AND recipient_id = %s AND kind = 'alert' AND status = 'sent'",
-        (alert_id, guardian_id),
+        " WHERE subject_type = 'alert' AND subject_id = %s AND recipient_id = %s AND kind = 'alert'"
+        " AND (status = 'sent' OR (%s::bigint IS NOT NULL AND error_code = 'EXPO_RECEIPTS_FAILED'))"
+        " AND (%s::bigint IS NULL OR id < %s)",
+        (alert_id, guardian_id, before_id, before_id, before_id),
     ).fetchone()["n"]
 
 
@@ -421,8 +426,9 @@ def _iso(at: datetime | None, tz: ZoneInfo) -> str | None:
     return at.astimezone(tz).replace(microsecond=0).isoformat() if at else None
 
 
-def _deliveries(conn, alert_id: int, tz: ZoneInfo, recipient_id: int | None = None) -> list[dict]:
-    sql = ("SELECT recipient_id, channel, kind, priority, status, scheduled_at FROM notification_deliveries"
+def _deliveries(conn, alert_id: int, tz: ZoneInfo, recipient_id: int | None = None, *,
+                include_retry_pending: bool = False) -> list[dict]:
+    sql = ("SELECT recipient_id, channel, kind, priority, status, scheduled_at, error_code FROM notification_deliveries"
            " WHERE subject_type = 'alert' AND subject_id = %s")
     args: list = [alert_id]
     if recipient_id is not None:
@@ -430,7 +436,8 @@ def _deliveries(conn, alert_id: int, tz: ZoneInfo, recipient_id: int | None = No
         args.append(recipient_id)
     return [
         {"guardian_id": to_ref("u", r["recipient_id"]), "channel": r["channel"], "kind": r["kind"],
-         "priority": r["priority"], "status": r["status"], "scheduled_at": _iso(r["scheduled_at"], tz)}
+         "priority": r["priority"], "status": r["status"], "scheduled_at": _iso(r["scheduled_at"], tz),
+         **({"retry_pending": True} if include_retry_pending and r["status"] == "queued" and r["error_code"] else {})}
         for r in conn.execute(sql + " ORDER BY id", args).fetchall()
     ]
 
@@ -438,7 +445,7 @@ def _deliveries(conn, alert_id: int, tz: ZoneInfo, recipient_id: int | None = No
 def _response(conn, alert: dict, tz: ZoneInfo) -> dict:
     """명세 4-1·4-2 응답. deliveries는 처음 발송부터 지금까지 모든 줄 (보호자 발송 기록)."""
     return {"alert_id": to_ref("al", alert["id"]), "severity": alert["severity"],
-            "deliveries": _deliveries(conn, alert["id"], tz)}
+            "deliveries": _deliveries(conn, alert["id"], tz, include_retry_pending=True)}
 
 
 # ─── 보호자 앱 (G4·G5) ───────────────────
@@ -616,14 +623,17 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
                     continue
                 conn.execute("UPDATE notification_deliveries SET status = 'sent', sent_at = %s WHERE id = %s",
                              (now, row["id"]))
-                again = row["kind"] == "re_alert" and _sent_alerts(conn, row["alert_id"], row["recipient_id"]) > 1
+                again = False
+                if row["kind"] == "alert":
+                    again = _sent_alerts(conn, row["alert_id"], row["recipient_id"], row["id"]) > 0
+                elif row["kind"] == "re_alert":
+                    again = _sent_alerts(conn, row["alert_id"], row["recipient_id"]) > 1
                 alert = {"id": row["alert_id"], "user_id": row["user_id"], "type": row["type"],
                          "detected_at": row["detected_at"]}
                 push = _build(conn, sender, alert, row["recipient_id"], row["kind"], row["priority"], again)
         except Exception as e:  # noqa: BLE001 - 한 줄의 오류가 다른 알림을 막지 않게
             log.error("긴급 알림 줄 준비 실패 (%s)", type(e).__name__)
-            if row is not None:
-                _give_up(conn, row["id"])
+            if row is not None and not isinstance(e, OperationalError) and _give_up(conn, row["id"]):
                 counts["failed"] += 1
             continue
         result = _send(conn, sender, alert, row["recipient_id"], push)
@@ -639,14 +649,16 @@ def run_due(conn, sender: Sender, now: datetime, batch: int = 100) -> dict:
     return counts
 
 
-def _give_up(conn, delivery_id: int) -> None:
+def _give_up(conn, delivery_id: int) -> bool:
     """준비하다 오류가 난 줄은 보내지 않았으니 `failed`로 (30초마다 같은 오류를 되풀이하지 않게, 할 일 쪽과 같음)."""
     try:
         with conn.transaction():
-            conn.execute("UPDATE notification_deliveries SET status = 'failed', error_code = 'PREPARE_ERROR'"
-                         " WHERE id = %s AND status = 'queued'", (delivery_id,))
+            updated = conn.execute("UPDATE notification_deliveries SET status = 'failed', error_code = 'PREPARE_ERROR'"
+                                   " WHERE id = %s AND status = 'queued'", (delivery_id,))
+        return updated.rowcount == 1
     except Exception as e:  # noqa: BLE001
         log.error("긴급 알림 실패 기록도 실패: delivery=%s (%s)", delivery_id, type(e).__name__)
+        return False
 
 
 def _drop_reason(row: dict, now: datetime) -> str | None:

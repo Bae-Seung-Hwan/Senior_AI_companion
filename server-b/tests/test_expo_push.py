@@ -171,7 +171,7 @@ def test_slow_expo_queues_urgent_alerts_and_answers_within_a_safety_timeout(db, 
         calls.append(timeout)
         if len(calls) == 1:
             raise HTTPError(request.full_url, 503, "status", {}, BytesIO())
-        time.sleep(timeout)
+        time.sleep(5.1)  # Simulate an HTTP operation that outlives the socket timeout.
         raise URLError("timeout")
 
     monkeypatch.setattr(expo_push, "urlopen", slow)
@@ -185,11 +185,14 @@ def test_slow_expo_queues_urgent_alerts_and_answers_within_a_safety_timeout(db, 
         assert time.monotonic() - started < 5
     assert all(t <= expo_push.QUICK_TIMEOUT for t in calls)
     assert len(calls) < 7  # 마감을 넘긴 보호자는 부르지도 않음, 재시도도 없음
-    assert {(d["kind"], d["status"]) for d in r["deliveries"]} == {("alert", "queued")}
+    queued = [d for d in r["deliveries"] if d["status"] == "queued"]
+    assert queued and all(d["retry_pending"] for d in queued)
+    assert any(d["status"] == "failed" for d in r["deliveries"])
+    assert all(d["kind"] == "alert" for d in r["deliveries"])
     codes = {c for (c,) in db.execute("SELECT error_code FROM notification_deliveries")}
     assert codes == {"EXPO_HTTP_503", "EXPO_UNCONFIRMED", "EXPO_DEADLINE"}
 
     monkeypatch.setattr(expo_push.ExpoSender, "_post", lambda _, path, payload, **_kw: [{"id": "t", "status": "ok"}])
     counts = Notifier(db_url, expo_push.ExpoSender()).run_once(clock.now)
-    assert counts["alert_sent"] == 7
-    assert db.execute("SELECT count(*) FROM notification_deliveries WHERE kind = 're_alert'").fetchone()[0] == 7
+    assert counts["alert_sent"] == len(queued)
+    assert db.execute("SELECT count(*) FROM notification_deliveries WHERE kind = 're_alert'").fetchone()[0] == len(queued)

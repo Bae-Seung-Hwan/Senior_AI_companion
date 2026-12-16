@@ -8,6 +8,7 @@ from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.errors import LockNotAvailable
 
 from conftest import KST, SERVER_KEY
 from connect import alerts as alerts_module
@@ -313,6 +314,31 @@ def test_올린_뒤의_재알림도_다시_문구(push_client, sender, db_url):
     patch(push_client, r["alert_id"], "no_response")
     Notifier(db_url, sender).run_once(at(2026, 12, 3, 10, 5, 10))
     assert (sender.pushes[-1].title, sender.pushes[-1].body) == ("김영자 님 · 응급 · 다시 알림", "감지 시각 12월 3일 오전 10시")
+
+
+def test_retried_escalation_keeps_repeat_title(push_client, sender, db_url, clock):
+    r = created(push_client, type="emergency", severity="medium")
+    sender.fail = "EXPO_HTTP_503"
+    deliveries = patch(push_client, r["alert_id"], "no_response").json()["deliveries"]
+    assert deliveries[-1]["retry_pending"] is True
+
+    sender.fail = None
+    assert Notifier(db_url, sender).run_once(clock.now)["alert_sent"] == 1
+    assert sender.pushes[-1].title.endswith(" · 다시 알림")
+
+
+def test_transient_prepare_failure_keeps_alert_queued(push_client, sender, db_url, db, monkeypatch):
+    created(push_client)
+    notifier = Notifier(db_url, sender)
+
+    def locked(*_args):
+        raise LockNotAvailable()
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(alerts_module, "_build", locked)
+        assert notifier.run_once(at(2026, 12, 3, 10, 5, 10))["alert_failed"] == 0
+    assert db.execute("SELECT status FROM notification_deliveries WHERE kind = 're_alert'").fetchone() == ("queued",)
+    assert notifier.run_once(at(2026, 12, 3, 10, 5, 40))["alert_sent"] == 1
 
 
 def test_너무_늦은_재알림과_연결이_끊긴_보호자는_버림(push_client, sender, db_url, db):
