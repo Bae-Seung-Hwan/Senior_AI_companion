@@ -56,7 +56,7 @@ erDiagram
 | | `alerts` | 긴급 알림 (감지 즉시 `pending` → 어르신 선택으로 갱신) | #49, 명세 4 |
 | | `notification_deliveries` | 누구에게 무엇을(`kind`) 어떻게(`priority`) 보냈는지, 상태·예정 시각·열어 봤는지. 명세 3·4 `deliveries` | #50, 명세 3·4 |
 | 모임 | `user_interests` | 관심사 (대화에서 추출, 본인이 삭제 가능). 지운 행도 남김 | #53, 명세 2 |
-| | `interest_requests` | 관심사 반영 요청과 항목별 결과 (`request_id` 재시도용) | #53, 명세 2 |
+| | `interest_requests` | 관심사 반영 요청, 항목별 결과와 당시 관심사 목록 (`request_id` 재시도용) | #53, 명세 2 |
 | | `regions` | 행정동 코드 → 이름 | #54, 명세 5 |
 | | `meetups`, `meetup_members` | 모임, 참여자 | #54, #55 |
 | | `user_blocks`, `user_reports` | 차단, 신고 | #56 |
@@ -87,7 +87,7 @@ erDiagram
 | 사용자·날짜당 요약 하나 | `daily_reports UNIQUE (user_id, date)` |
 | 한 어르신에게 유효한 구독 하나 | 부분 유니크 인덱스 |
 | 같은 대화를 두 번 세지 않음 (명세 6-2) | `usage_conversations.request_id` PK |
-| 관심사 반영 재시도는 처음 결과 그대로 (명세 2) | `interest_requests.request_id` PK + `results` |
+| 관심사 반영 재시도는 처음 응답 그대로 (명세 2) | `interest_requests.request_id` PK + `results` + `interests_snapshot` |
 | 관심사 이름 1~20자 (명세 2 `INVALID_INTEREST_NAME`) | `CHECK (length(name) BETWEEN 1 AND 20)` |
 | 같은 관심사는 하나만 | `user_interests_active` 부분 유니크 인덱스 (지운 것 제외) |
 
