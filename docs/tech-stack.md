@@ -5,9 +5,9 @@
 
 ## 고르는 기준: 2인 팀이 쉽게 쓸 수 있는 것
 
-회의가 계속 밀려서 B가 먼저 제안합니다. 기준은 하나입니다. **서버를 직접 관리하지 않고, 이미 만든 코드를 버리지 않는 것.**
+회의가 계속 밀려서 B가 먼저 제안합니다. 기준은 하나입니다. **서버 운영 부담을 줄이면서 이미 만든 코드를 살리는 것.**
 
-- 서버 컴퓨터는 되도록 적게 관리함 → 학교가 운영하는 VM에 올리고 재시작은 systemd에 맡김 (3장, 처음에는 GitHub에 올리면 배포되는 Render를 제안했음)
+- 서버 컴퓨터는 되도록 적게 관리함 → 학교가 운영하는 VM에 올리고 재시작은 systemd에 맡김. OS 업데이트·디스크·로그는 팀에서 관리함 (3장, 처음에는 GitHub에 올리면 배포되는 Render를 제안했음)
 - A가 만든 Python 코드(#72~#81, 테스트 300개 넘음)와 B mock을 그대로 살림
 - 로그인·DB·푸시·결제처럼 남들이 다 만드는 것은 맡김
 - 민감정보(대화·건강)를 저장하는 DB는 국내 리전
@@ -53,12 +53,12 @@ b-stack.md 0장 비교 그대로입니다.
 ```
 
 - **같은 저장소, 같은 언어, 서버는 둘**: `server/`(A, 지금 그대로), `server-b/`(B, 새로). 연결 지점 명세가 이미 HTTP라 A 코드의 B 호출(`b_http.py`, 각 `b_client.py`)을 바꿀 것이 없습니다. B가 멈춰도 A 대화는 계속된다는 명세 규칙도 그대로 지켜집니다
-- **FastAPI를 쓰는 이유**: A의 지금 HTTP 서버(`api_server.py`, 표준 라이브러리)를 옮기기 쉽고, 요청 본문 검사(Pydantic)와 API 문서(`/docs`)가 저절로 생겨서 앱을 만들 때 그대로 봅니다
+- **FastAPI를 쓰는 이유**: A와 B 모두 요청 본문을 Pydantic으로 검사하고, 앱 개발 중에는 `/docs`에서 API를 확인할 수 있습니다 (A는 `--docs`로 켬).
 - **A ↔ B 서버 사이 인증**: 서버끼리만 아는 키를 `Authorization: Bearer …`로 보냄 (VM의 `.env`). 명세 공통 규칙에 한 줄 더합니다
-- **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰을 보내고, A·B 서버는 그 토큰(JWT)만 확인합니다
+- **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰(JWT)을 보냅니다. A의 토큰 검증과 사용자 ID 확인은 공개 배포의 선행 작업입니다 (3장).
 - **A의 대화 기록과 재전송할 것들(4-1·4-2·6-2)**: 지금은 로컬 파일과 메모리에 있습니다. 대화 기록은 `.conversations/`, B에 못 보낸 6-2는 파일 큐(`RecordQueue`, `--queue-dir ../.queue`), 못 보낸 4-1·4-2(긴급 알림)는 `SafetyFlow.flush()`가 **메모리**에 들고 다시 보냅니다 (#79). Render였다면 배포·재시작마다 디스크를 지우고(VM 디스크는 남지만 VM을 다시 만들면 사라짐), 메모리에 든 것은 A가 다시 켜지기만 해도 사라져서, 그대로 두면 B 장애 중에 쌓인 기록과 긴급 알림이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰, #82 A 재리뷰) → `DATABASE_URL`을 주면 셋 다 `companion` 스키마에 둡니다 (#18, [server/README.md "저장"](../server/README.md#저장-18)). 메모리에만 있던 4-1·4-2도 이제 서버를 다시 켜면 넘겨받아 보냅니다
 - 검사: `ruff` + `pytest` (A가 이미 씀). CI `server` 검사 자리를 이걸로 채웁니다
-- **CI가 `server-b/`를 보게 하기**: 지금 `.github/workflows/ci.yml`의 경로 필터는 `server/**`만이라, `server-b/`만 바꾼 PR은 검사를 건너뛰고 `ci-ok`는 건너뛴 것을 통과로 봅니다. 그대로 `main`에 머지되면 검사 안 된 코드가 배포됩니다. `server-b/`를 만드는 첫 PR에서 필터에 `server-b/**`와 `server-b` 검사를 같이 넣습니다 (7장 1주차)
+- **CI의 B 서버 검사**: `.github/workflows/ci.yml`은 이미 `server-b/**` 변경에 `server-b` 검사를 실행합니다. 경로 필터에서 빠져 검사를 건너뛴 변경이 `main`에 머지되면 다음 수동 배포나 추후 Actions 배포에 포함될 수 있습니다.
 
 ## 3. 서버 배포: 동아 클라우드 VM (Render에서 바꿈)
 
@@ -73,26 +73,29 @@ b-stack.md 0장 비교 그대로입니다.
 
 | 할 일 | 동아 클라우드에서 |
 | --- | --- |
-| A 서버, B 서버 | **VM 한 대 (S)**에 A(8000)·B(8100)와 **Caddy**를 함께 둡니다. VM의 웹 포트는 하나라 Caddy가 받아서 경로 앞부분으로 나눕니다: `https://<VM>.apps.dauai.org/a/…` → A, `/b/…` → B. Caddy가 `/a`·`/b`를 떼고 넘겨서(`handle_path`) **서버 코드와 명세 경로는 그대로**이고, 앱은 서버 주소 환경 변수에 `/a`·`/b`까지 넣습니다. A가 B를 부를 때는 같은 VM이라 `http://localhost:8100` |
+| A 서버, B 서버 | **VM 한 대 (S)**에 A(8000)·B(8100)와 **Caddy**를 함께 둡니다. VM의 웹 포트는 하나라 Caddy가 받아서 경로 앞부분으로 나눕니다: `https://<VM>.apps.dauai.org/a/…` → A, `/b/…` → B. Caddy가 `/a`·`/b`를 떼고 넘겨서(`handle_path`) **서버 코드와 명세 경로는 그대로**이고, 앱은 서버 주소 환경 변수에 `/a`·`/b`까지 넣습니다. A의 systemd `EnvironmentFile`에 `PORT=8000`을 지정합니다 (코드 기본값은 8040). A가 B를 부를 때는 `http://127.0.0.1:8100`을 씁니다 |
 | 켜 두기·다시 켜기 | **systemd 서비스** (`Restart=always`). 안내서의 `nohup`은 VM을 다시 켜면 사라져서 쓰지 않습니다 |
 | 복약·할 일 알림, 긴급 알림 재알림, 요약 보내기 | 지금처럼 **B 서버 안의 스레드** (`B_NOTIFIER`) |
 | A의 못 보낸 알림 다시 보내기 (30초마다) | A 서버 안의 스레드 그대로 (#79). 큐는 `companion` 스키마 (2장) |
-| 하루 요약 만들기 | 같은 VM의 **systemd timer**(또는 cron). Render Cron Job처럼 따로 뜨는 컴퓨터가 아니지만, 대화 기록은 이미 `companion` 스키마에 있으니 그대로 DB에서 읽습니다 |
+| 하루 요약 만들기 | 같은 VM의 **systemd timer**(또는 cron). 현재 `companion.reports.batch`는 JSON 파일만 받습니다. `DATABASE_URL` 사용 시 대화 기록이 PostgreSQL에 저장되므로 A가 배치에 `companion` 스키마 조회를 추가하고 검증한 뒤 타이머를 켭니다 |
 | 배포 | **자동 배포가 없습니다.** `main` 머지 뒤 VM에서 `git pull` → `pip install -r requirements.txt` → `systemctl restart`. 시연 전에는 손으로, 자주 바뀌면 GitHub Actions에서 SSH로 같은 명령을 부르는 것을 붙입니다 |
 | 비밀값 (`DATABASE_URL`, `AUTH_JWKS_URL`, 서버 사이 키) | VM의 `.env` (systemd `EnvironmentFile`). 저장소에 올리지 않습니다 |
 
+- **A 공개 조건**: A는 기본적으로 루프백에서만 수신하며 앱 요청을 인증하지 않습니다. A가 Supabase JWT를 검증하고 요청의 사용자 ID가 토큰의 사용자와 일치하는지 확인할 때까지 A를 루프백에 두고 Caddy의 공개 `/a/` 라우트를 연결하지 않습니다.
+- **프록시 뒤 API 문서**: B는 `uvicorn connect.main:app --port 8100 --root-path /b`로 실행해 `/b/docs`가 `/b/openapi.json`을 읽도록 합니다. A의 CLI에는 `--root-path` 옵션이 없으므로 A 문서는 로컬에서 확인합니다. 프록시에서 A 문서가 필요해지면 실행 경로에 `root_path="/a"` 지원을 추가하고 `/a/docs`와 `/a/openapi.json`을 함께 확인합니다.
 - **요약 만드는 시각** (A 제안 반영): 만들기는 미리, 보내기는 B가 `report_send_time`에 합니다. 언제 몇 번 만들지는 A가 정합니다. VM 시간대를 `Asia/Seoul`로 두면 timer 시각을 KST로 적습니다 (Render cron은 UTC였음)
 - **바꾼 이유**
   - **요금 0원**: Render는 잠들지 않게 하려면 A·B 각 Starter $7/월(약 월 $14)이었습니다. VM은 잠들지 않아서 긴급 알림 시간 초과 문제(무료 Render는 15분 뒤 잠들고 깨는 데 약 1분)도 없습니다
   - **서버가 국내**: Render는 서울 리전이 없어 싱가포르였습니다. VM은 학교(국내)라 서버 쪽 국외 이전이 빠집니다. Claude API(미국)는 그대로 국외 이전으로 적어야 합니다
   - **DB와 가까움**: Supabase가 서울이라 A의 왕복(싱가포르–서울 70~80ms)이 줄어듭니다 (재어 보지 않음)
 - **대신 생기는 일**: OS 업데이트·디스크·로그를 우리가 봅니다. 자동 배포가 없습니다. 학교 서비스라 점검·종료 일정에 따릅니다
-- **VM 한 대로 하는 대가**: S(2 vCPU·4GB)에 두 서버가 같이 돌아서 한쪽이 메모리를 다 쓰면 다른 쪽도 느려집니다 (시연 규모면 충분하다고 봄). 두 사람이 같은 VM에 들어가므로 VM 사용자 계정을 하나 더 만들거나 SSH 키를 나눕니다. Caddy가 앞부분을 떼면 서버가 만드는 리다이렉트와 `/docs` 주소에서 앞부분이 빠질 수 있습니다 (앱 API는 리다이렉트를 쓰지 않음, 확인 전)
-- **확인한 것**: `apps.dauai.org` 주소는 학교 밖에서도 열립니다 (2026-12-15 B 확인). VM 사용 기간·점검 일정과 학교 정책은 시연·베타에 문제없다고 보고 따로 확인하지 않습니다
+- **VM 한 대로 하는 대가**: S(2 vCPU·4GB)에 두 서버가 같이 돌아서 한쪽이 메모리를 다 쓰면 다른 쪽도 느려집니다 (시연 규모면 충분하다고 봄). 두 사람이 같은 VM에 들어가므로 VM 사용자 계정을 하나 더 만들거나 SSH 키를 나눕니다.
+- **확인한 것**: `apps.dauai.org` 주소는 학교 밖에서도 열립니다 (2026-12-15 B 확인).
 - **아직 확인하지 않은 것** (VM을 만들고 확인)
   1. 요청 크기·시간 제한 (WebSocket은 지금 필요 없음)
-  2. VM에서 바깥으로 나가는 연결(Supabase 5432, Claude API, Expo Push)이 막히지 않는지
-  3. Ubuntu 24.04 기본 Python은 3.12라 3.13은 `uv`나 deadsnakes로 설치
+  2. VM에서 실제 `DATABASE_URL`의 Supabase 호스트와 포트로 DB 쿼리가 되는지 확인합니다. 공유 풀러는 대시보드 Connect에서 받은 호스트로 transaction 모드(IPv4, 6543) 또는 session 모드(IPv4, 5432)를 확인합니다. 직접 연결 호스트(5432)는 IPv4 애드온이 없으면 IPv6가 필요합니다. Claude API와 Expo Push 연결도 확인합니다. [Supabase 연결 안내](https://supabase.com/docs/guides/database/connecting-to-postgres)
+  3. VM 사용 기간·점검 일정·학교 정책이 시연·베타 일정과 맞는지
+  4. Ubuntu 24.04 기본 Python은 3.12라 3.13은 `uv`나 deadsnakes로 설치
 
 ## 4. DB: Supabase PostgreSQL (서울)
 
@@ -121,10 +124,10 @@ b-stack.md 0장 비교 그대로입니다.
 | 순서 | 누가 | 할 일 |
 | --- | --- | --- |
 | 1 | B | Supabase 프로젝트(서울) 만들고 `schema.sql` 넣기, 두 사람 초대 |
-| 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. **같은 PR에서 CI 경로 필터에 `server-b/**`와 검사 더하기** (2장) |
+| 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. CI의 `server-b` 검사도 확인 (2장) |
 | 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 `companion` 스키마로** (2장) |
-| 4 | A·B | 동아 클라우드 VM 한 대에 A·B 서버와 Caddy 올리기 (systemd, 웹 포트를 Caddy에 연결), 서버 사이 키 (3장) |
-| 5 | A | 3번 뒤에 VM에서 하루 요약 timer 켜기 (스키마 → timer 순서, 3장) |
+| 4 | A·B | 동아 클라우드 VM 한 대에 A·B 서버와 Caddy 올리기 (systemd, 서버 사이 키). 공개 `/a/`는 A의 JWT 및 사용자 ID 검증을 배포한 뒤 연결 (3장) |
+| 5 | A | 3번 뒤에 요약 배치에 `companion` DB 입력을 추가하고, PostgreSQL 기록으로 요약 생성을 검증한 뒤 VM에서 timer 켜기 (3장) |
 | 6 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험. 카카오 비즈 앱 여부·"Allow users without an email"·OpenID Connect 확인 (5장 위험) |
 | 7 | A | 기기 STT → `POST /conversation/turns` → TTS를 앱에 붙이기 |
 
