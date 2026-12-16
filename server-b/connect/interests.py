@@ -71,6 +71,11 @@ class _SameRequest(Exception):
     pass
 
 
+def _lock_writes(conn, user: User) -> None:
+    # Serialize additions and removals for this senior until the transaction ends.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('interests_write', %s))", (user.id,))
+
+
 def _seen(conn, rid: str, user: User) -> tuple[int, dict] | None:
     row = conn.execute("SELECT user_id, results FROM interest_requests WHERE request_id = %s", (rid,)).fetchone()
     if row is None:
@@ -86,11 +91,12 @@ def add(conn, user: User, body: dict, now: datetime) -> tuple[int, dict]:
         rid = str(uuid.UUID(str(body.get("request_id"))))
     except ValueError:
         raise invalid("request_id는 UUID여야 합니다") from None
-    if (seen := _seen(conn, rid, user)) is not None:
-        return seen
-    items = _validate(body)  # 검사가 모두 끝난 뒤에만 저장 (일부만 저장되지 않게)
     try:
         with conn.transaction():  # request_id가 동시에 겹치면 이 요청이 넣은 관심사까지 되돌림
+            _lock_writes(conn, user)
+            if (seen := _seen(conn, rid, user)) is not None:
+                return seen
+            items = _validate(body)
             results = [{"name": i["name"], "status": _add_one(conn, user, i, rid, now)} for i in items]
             if conn.execute(
                 "INSERT INTO interest_requests (request_id, user_id, results) VALUES (%s, %s, %s)"
@@ -98,9 +104,9 @@ def add(conn, user: User, body: dict, now: datetime) -> tuple[int, dict]:
                 (rid, user.id, Jsonb(results)),
             ).fetchone() is None:
                 raise _SameRequest
+            return 200, {"user_id": user.ref, "results": results, "interests": current(conn, user)}
     except _SameRequest:
         return _seen(conn, rid, user)
-    return 200, {"user_id": user.ref, "results": results, "interests": current(conn, user)}
 
 
 def _add_one(conn, user: User, item: dict, rid: str, now: datetime) -> str:
@@ -127,11 +133,13 @@ def _add_one(conn, user: User, item: dict, rid: str, now: datetime) -> str:
 def remove(conn, user: User, name: str | None, now: datetime) -> dict:
     """DELETE /senior/interests?name=…: 본인이 지움. 지운 줄은 남겨서 90일 동안 대화로 다시 넣지 않음."""
     name = (name or "").strip()
-    row = conn.execute(
-        "UPDATE user_interests SET removed_at = %s WHERE user_id = %s AND name = %s AND removed_at IS NULL"
-        " RETURNING id",
-        (now, user.id, name),
-    ).fetchone()
-    if row is None:
-        raise ApiError(404, "NOT_FOUND", "지금 관심사에 없는 이름입니다")
-    return {"user_id": user.ref, "interests": current(conn, user, with_text=True)}
+    with conn.transaction():
+        _lock_writes(conn, user)
+        row = conn.execute(
+            "UPDATE user_interests SET removed_at = %s WHERE user_id = %s AND name = %s AND removed_at IS NULL"
+            " RETURNING id",
+            (now, user.id, name),
+        ).fetchone()
+        if row is None:
+            raise ApiError(404, "NOT_FOUND", "지금 관심사에 없는 이름입니다")
+        return {"user_id": user.ref, "interests": current(conn, user, with_text=True)}

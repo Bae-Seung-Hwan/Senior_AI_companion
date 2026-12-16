@@ -1,8 +1,16 @@
 """명세 2 관심사 반영 (#53)."""
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
 
-from conftest import SERVER_KEY
+import psycopg
+import pytest
+from psycopg.rows import dict_row
+
+from conftest import KST, SERVER_KEY
+from connect import interests
+from connect.users import User
 
 AUTH = {"Authorization": f"Bearer {SERVER_KEY}"}
 
@@ -15,6 +23,55 @@ def item(name, mid="m_1"):
 def post(client, *names, rid=None, user_id="u_123"):
     body = {"request_id": rid or str(uuid.uuid4()), "user_id": user_id, "interests": [item(n) for n in names]}
     return client.post("/interests", json=body, headers=AUTH)
+
+
+@pytest.mark.parametrize("first_write", ["add", "remove"])
+def test_concurrent_writes_wait_for_same_senior(db, db_url, clock, first_write):
+    user = User(123, "senior", KST)
+    db.row_factory = dict_row
+
+    def add(conn, *names):
+        return interests.add(conn, user, {
+            "request_id": str(uuid.uuid4()), "interests": [item(name) for name in names],
+        }, clock.now)
+
+    if first_write == "remove":
+        add(db, "등산")
+
+    with (
+        psycopg.connect(db_url, autocommit=True, row_factory=dict_row) as other,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        other.execute("SET statement_timeout = '10s'")
+        with db.transaction():
+            if first_write == "add":
+                add(db, "등산", "바둑")
+            else:
+                interests.remove(db, user, "등산", clock.now)
+            second = executor.submit(add, other, "바둑", "등산")
+            deadline = monotonic() + 5
+            waiting = False
+            while monotonic() < deadline:
+                waiting = db.execute(
+                    "SELECT EXISTS (SELECT FROM pg_locks WHERE pid = %s"
+                    " AND locktype = 'advisory' AND NOT granted) AS waiting",
+                    (other.info.backend_pid,),
+                ).fetchone()["waiting"]
+                if waiting or second.done():
+                    break
+                sleep(0.01)
+            assert waiting
+
+        status, response = second.result(timeout=10)
+    assert status == 200
+    if first_write == "add":
+        assert response["results"] == [
+            {"name": "바둑", "status": "already_exists"}, {"name": "등산", "status": "already_exists"},
+        ]
+    else:
+        assert response["results"] == [
+            {"name": "바둑", "status": "added"}, {"name": "등산", "status": "recently_removed"},
+        ]
 
 
 def test_추가하고_같은_이름은_already_exists(client):
