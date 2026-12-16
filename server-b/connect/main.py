@@ -59,6 +59,7 @@ from . import (
     profile,
     reminders,
     reports,
+    sharing,
     todos,
     usage,
 )
@@ -262,6 +263,15 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     @app.delete("/senior/interests")
     def remove_interest(conn: Db, now: Now, settings: Conf, user_id: str | None = None, name: str | None = None):
         return interests.remove(conn, senior(conn, user_id, settings), name, now)
+
+    @app.get("/senior/sharing")
+    def get_sharing(conn: Db, settings: Conf, user_id: str | None = None):
+        # 공유 범위 (#41). 보호자는 보거나 바꿀 수 없음 (require_senior)
+        return sharing.current(conn, senior(conn, user_id, settings))
+
+    @app.patch("/senior/sharing")
+    def set_sharing(body: Body, conn: Db, settings: Conf):
+        return sharing.update(conn, senior(conn, body.get("user_id"), settings), body)
 
     # ─── 긴급 알림 (명세 4, #49) ───
 

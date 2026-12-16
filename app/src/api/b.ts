@@ -487,3 +487,27 @@ export async function fetchGuardianAlert(guardianId: string, alertId: string): P
 export async function markAlertOpened(guardianId: string, alertId: string): Promise<void> {
   await sendJson('POST', `${Api.alert}/guardian/alerts/${encodeURIComponent(alertId)}/opened`, { user_id: guardianId });
 }
+
+/** 공유 항목 (#41). share_*는 보호자 요약에 보일 칸, emergency_alert는 긴급 알림 때 근거 발화 */
+export type SharingItem = 'share_schedule' | 'share_health' | 'share_mood' | 'emergency_alert';
+export type Sharing = Record<SharingItem, boolean>;
+
+type SharingRow = { sharing: Partial<Record<SharingItem, { granted: boolean }>> };
+const toSharing = (d: SharingRow): Sharing => ({
+  share_schedule: d.sharing.share_schedule?.granted === true,
+  share_health: d.sharing.share_health?.granted === true,
+  share_mood: d.sharing.share_mood?.granted === true,
+  emergency_alert: d.sharing.emergency_alert?.granted === true,
+});
+
+/** 내 공유 범위. B `GET /senior/sharing?user_id=`. 한 번도 정하지 않은 항목은 꺼짐 */
+export async function fetchSharing(userId: string): Promise<Sharing> {
+  return toSharing(await getJson<SharingRow>(`${Api.user}/senior/sharing?user_id=${encodeURIComponent(userId)}`));
+}
+
+/** 한 항목 켜고 끄기. B `PATCH /senior/sharing` (이력은 B가 남김). 바뀐 뒤 전체 값을 돌려줌 */
+export async function setSharing(userId: string, item: SharingItem, on: boolean): Promise<Sharing> {
+  return toSharing(
+    await sendJson<SharingRow>('PATCH', `${Api.user}/senior/sharing`, { user_id: userId, sharing: { [item]: on } }),
+  );
+}
