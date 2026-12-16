@@ -36,7 +36,7 @@ def senior_detail(conn, senior: User, report_ref: str) -> dict:
     links = guardians.senior_links(conn, senior.id)
     shared = label = None
     if links:
-        label = "가족" if len(links) > 1 else links[0]["relation"] or links[0]["display_name"]
+        label = "가족" if len(links) > 1 else links[0]["relation"] or links[0]["display_name"] or "보호자"
         shared = _sharing(conn, row["id"], senior.id, [link["guardian_id"] for link in links])
 
     return {
