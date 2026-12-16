@@ -40,12 +40,15 @@ def update(conn, user: User, body: dict) -> dict:
             raise invalid(f"모르는 공유 항목입니다: {item}")
         if not isinstance(on, bool):
             raise invalid(f"{item}은 true나 false여야 합니다")
-    now = current(conn, user)["sharing"]
-    for item, on in changes.items():
-        if now[item]["granted"] != on:
-            conn.execute(
-                "INSERT INTO consent_events (user_id, consent_type, action, actor_id, channel)"
-                " VALUES (%s, %s, %s, %s, 'app')",
-                (user.id, item, "grant" if on else "revoke", user.id),
-            )
-    return current(conn, user)
+    with conn.transaction():
+        # Serialize each senior's writes before reading the latest decisions.
+        conn.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (user.id,))
+        now = current(conn, user)["sharing"]
+        for item, on in changes.items():
+            if now[item]["granted"] != on:
+                conn.execute(
+                    "INSERT INTO consent_events (user_id, consent_type, action, actor_id, channel, created_at)"
+                    " VALUES (%s, %s, %s, %s, 'app', clock_timestamp())",
+                    (user.id, item, "grant" if on else "revoke", user.id),
+                )
+        return current(conn, user)

@@ -133,6 +133,7 @@ class Store:
         self.lock = threading.Lock()
         self.users = seed_users()
         self.conversations = {}  # request_id → {"user_id", "date", "response"}
+        self.emergency_alerts = {}
         self.phones = {}  # user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians·/guardian/seniors에만
 
     # --- 7. 사용자 ---
@@ -208,8 +209,9 @@ class Store:
         return user
 
     def _sharing_view(self, user):
-        out = {f"share_{n}": dict(v) for n, v in user["sharing"].items()}
-        out["emergency_alert"] = dict(user.get("emergency_alert") or {"granted": False, "decided_at": None})
+        off = {"granted": False, "decided_at": None}
+        out = {f"share_{n}": dict(user["sharing"].get(n, off)) for n in SECTIONS}
+        out["emergency_alert"] = dict(self.emergency_alerts.get(user["user_id"], off))
         return {"sharing": out}
 
     def senior_sharing(self, user_id):
@@ -232,7 +234,7 @@ class Store:
                 if view[item]["granted"] == on:
                     continue
                 if item == "emergency_alert":
-                    user["emergency_alert"] = {"granted": on, "decided_at": now}
+                    self.emergency_alerts[user["user_id"]] = {"granted": on, "decided_at": now}
                 else:
                     user["sharing"][item.removeprefix("share_")] = {"granted": on, "decided_at": now}
                 user["updated_at"] = now

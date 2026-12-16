@@ -492,7 +492,7 @@ export async function markAlertOpened(guardianId: string, alertId: string): Prom
 export type SharingItem = 'share_schedule' | 'share_health' | 'share_mood' | 'emergency_alert';
 export type Sharing = Record<SharingItem, boolean>;
 
-type SharingRow = { sharing: Record<SharingItem, { granted: boolean }> };
+type SharingRow = { sharing: Partial<Record<SharingItem, { granted: boolean }>> };
 const toSharing = (d: SharingRow): Sharing => ({
   share_schedule: d.sharing.share_schedule?.granted === true,
   share_health: d.sharing.share_health?.granted === true,

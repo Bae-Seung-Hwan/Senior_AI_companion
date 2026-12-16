@@ -212,10 +212,21 @@ class SeniorSharingTest(unittest.TestCase):
                                                                                "emergency_alert": True}})
         self.assertEqual(body["sharing"]["share_mood"], {"granted": True, "decided_at": NOW.isoformat()})
         self.assertTrue(body["sharing"]["emergency_alert"]["granted"])
+        self.assertNotIn("emergency_alert", self.store.get_user("u_9")[1])
+        self.assertNotIn("emergency_alert", self.store.patch_user("u_9", {"display_name": "테스트"})[1])
         self.assertFalse(body["sharing"]["share_health"]["granted"])
         _, body = self.store.set_senior_sharing({"user_id": "u_9", "sharing": {"share_mood": False}})
         self.assertFalse(self.store.senior_sharing("u_9")[1]["sharing"]["share_mood"]["granted"])
         self.assertFalse(self.store.get_user("u_9")[1]["sharing"]["mood"]["granted"])  # 명세 7에도 반영
+
+    def test_빠진_항목은_꺼짐이며_켤_수_있음(self):
+        self.store.get_user("u_9")
+        del self.store.users["u_9"]["sharing"]["health"]
+        _, body = self.store.senior_sharing("u_9")
+        self.assertEqual(set(body["sharing"]), {"share_schedule", "share_health", "share_mood", "emergency_alert"})
+        self.assertEqual(body["sharing"]["share_health"], {"granted": False, "decided_at": None})
+        _, body = self.store.set_senior_sharing({"user_id": "u_9", "sharing": {"share_health": True}})
+        self.assertTrue(body["sharing"]["share_health"]["granted"])
 
     def test_보호자와_잘못된_값(self):
         with self.assertRaises(ApiError) as e:

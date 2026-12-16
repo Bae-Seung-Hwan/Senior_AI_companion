@@ -1,5 +1,5 @@
 import { Stack } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { fetchSharing, setSharing, type Sharing, type SharingItem } from '@/api/b';
 import { Api } from '@/api/config';
@@ -26,24 +26,35 @@ export const SAVE_FAILED = '바꾸지 못했어요. 잠시 뒤 다시 눌러 주
  */
 export default function SeniorSharing() {
   const userId = Api.demoSeniorId;
-  const load = useCallback(() => fetchSharing(userId), [userId]);
-  const [state, reload] = useLoad(load);
+  const pendingSave = useRef<Promise<Sharing> | null>(null);
+  const load = useCallback(async () => {
+    // A focus refresh can start while the update is still in flight.
+    await pendingSave.current?.catch(() => {});
+    return fetchSharing(userId);
+  }, [userId]);
   const [saved, setSaved] = useState<Sharing | null>(null);
+  const onLoaded = useCallback(() => setSaved(null), []);
+  const [state, reload, stale, checking] = useLoad(load, onLoaded);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
   if (state.status === 'loading') return <Screen><Loading /></Screen>;
   if (state.status === 'error') return <Screen><LoadFailed onRetry={reload} /></Screen>;
+  if (checking) return <Screen><Loading /></Screen>;
+  if (stale) return <Screen><LoadFailed onRetry={reload} /></Screen>;
   const now = saved ?? state.data;
 
   const toggle = async (item: SharingItem) => {
+    if (pendingSave.current) return;
     setBusy(true);
     setFailed(false);
     try {
-      setSaved(await setSharing(userId, item, !now[item]));
+      pendingSave.current = setSharing(userId, item, !now[item]);
+      setSaved(await pendingSave.current);
     } catch {
       setFailed(true);
     } finally {
+      pendingSave.current = null;
       setBusy(false);
     }
   };

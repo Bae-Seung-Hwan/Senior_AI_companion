@@ -1,6 +1,11 @@
 """어르신 공유 범위 조회·변경 (#41, GET/PATCH /senior/sharing). 시연 사용자: u_123 어르신, u_789 보호자."""
 
+import psycopg
+from psycopg.rows import dict_row
 from test_guardian_reports import detail, report
+
+from connect import sharing
+from connect.users import load_user
 
 OFF = {"granted": False, "decided_at": None}
 
@@ -51,3 +56,12 @@ def test_잘못된_요청은_400이고_아무것도_안_바꿈(client, db):
     for bad in ({}, {"share_mood": "yes"}, {"location": True}, {"share_mood": True, "nope": False}):
         assert put(client, bad).status_code == 400
     assert events(db) == []
+
+
+def test_latest_decision_uses_write_time(client, db_url):
+    with psycopg.connect(db_url, row_factory=dict_row) as older:
+        user = load_user(older, "u_123")
+        assert put(client, {"share_health": True}).status_code == 200
+        response = sharing.update(older, user, {"sharing": {"share_health": False}})
+        assert response["sharing"]["share_health"]["granted"] is False
+    assert get(client).json()["sharing"]["share_health"]["granted"] is False
