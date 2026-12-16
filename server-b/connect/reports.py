@@ -140,7 +140,10 @@ class _SameRequest(Exception):
 
 
 # 보호자 앱 공개와 요약 원본 확정에 함께 적용. 실패한 기존 발송은 스냅샷 없이 기본 요약만 공개.
-REPORT_PUBLISHED = "d.report_shared_sections IS NOT NULL OR d.status IN ('sent', 'failed')"
+REPORT_PUBLISHED = (
+    "d.report_shared_sections IS NOT NULL OR "
+    "(d.status IN ('sent', 'failed') AND d.error_code IS DISTINCT FROM 'REPORT_PREPARATION_FAILED')"
+)
 REPORT_AVAILABLE = f"({REPORT_PUBLISHED} OR d.opened_at IS NOT NULL)"
 
 
@@ -215,7 +218,8 @@ def _queue(conn, report_id: int, senior: User, day: date, now: datetime) -> None
                                                  status, scheduled_at, report_week)
             SELECT %(g)s, 'push', 'daily_report', %(r)s, 'report', 'normal', 'scheduled', %(due)s, %(week)s
              WHERE NOT EXISTS (SELECT 1 FROM notification_deliveries
-                                WHERE subject_type = 'daily_report' AND subject_id = %(r)s AND recipient_id = %(g)s)
+                                WHERE subject_type = 'daily_report' AND subject_id = %(r)s AND recipient_id = %(g)s
+                                  AND error_code IS DISTINCT FROM 'UNLINKED')
             """,
             {"g": g.id, "r": report_id, "due": due, "week": week},
         )
@@ -238,7 +242,7 @@ def _response(conn, report_id: int, senior: User) -> dict:
     # 그 사이 연결이 끊긴 보호자의 줄은 남아 있지만 보내지 않으므로 A에게 알리지 않음 (#110 A 리뷰)
     linked = [g.id for g in _guardians(conn, senior.id)]
     deliveries = conn.execute(
-        "SELECT recipient_id, channel, kind, priority, status, scheduled_at FROM notification_deliveries"
+        "SELECT recipient_id, channel, kind, priority, status, scheduled_at, error_code FROM notification_deliveries"
         " WHERE subject_type = 'daily_report' AND subject_id = %s AND recipient_id = ANY(%s) ORDER BY id",
         (report_id, linked),
     ).fetchall()
@@ -247,7 +251,8 @@ def _response(conn, report_id: int, senior: User) -> dict:
         "shared_sections": [n for n in SECTIONS if n in granted],
         "deliveries": [
             {"guardian_id": to_ref("u", d["recipient_id"]), "channel": d["channel"], "kind": d["kind"],
-             "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz)}
+             "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz),
+             **({"push_result": "unconfirmed"} if d["error_code"] == report_delivery.UNCONFIRMED else {})}
             for d in deliveries
         ],
     }

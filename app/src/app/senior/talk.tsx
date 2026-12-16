@@ -5,8 +5,10 @@ import { BigButton } from '@/components/BigButton';
 import { Card } from '@/components/Card';
 import { DangerWarning } from '@/components/DangerWarning';
 import { Screen } from '@/components/Screen';
+import { TodoConfirmCard, TodoOutcomeCard } from '@/components/TodoConfirmCard';
 import { Txt } from '@/components/Txt';
 import { Spacing } from '@/constants/theme';
+import { todayIn } from '@/lib/speech';
 import { CALL_LABEL } from '@/lib/talk';
 import { type Phase, useTalk } from '@/lib/useTalk';
 
@@ -27,6 +29,7 @@ const STATUS: Record<Phase, string> = {
 export default function SeniorTalk() {
   const t = useTalk(Api.demoSeniorId);
   const listening = t.phase === 'listening';
+  const today = todayIn();
 
   return (
     <Screen>
@@ -56,6 +59,15 @@ export default function SeniorTalk() {
 
       {listening && t.partial !== '' && <Txt variant="large">{t.partial}</Txt>}
 
+      {/* 할 일 확인 카드 (T5). 경고 중에는 경고에 먼저 대답하시게 버튼을 막음 */}
+      {t.todoCard && (
+        <TodoConfirmCard
+          card={t.todoCard}
+          disabled={t.phase === 'thinking' || listening || !!t.warning}
+          onAnswer={(a) => void t.answerCard(a)}
+        />
+      )}
+
       {t.notice && (
         <Card>
           <Txt variant="large">{t.notice}</Txt>
@@ -82,12 +94,16 @@ export default function SeniorTalk() {
 
       {/* 대화 내용. 최근 말이 위로 (버튼 바로 아래에서 방금 답을 읽을 수 있게) */}
       <View style={{ gap: Spacing.medium, marginTop: Spacing.small }}>
-        {[...t.turns].reverse().map((turn) => (
-          <Card key={turn.id}>
-            <Txt variant="secondary">{turn.who === 'senior' ? '나' : 'AI 말벗'}</Txt>
-            <Txt variant="large">{turn.text}</Txt>
-          </Card>
-        ))}
+        {[...t.turns].reverse().map((turn) =>
+          turn.who === 'todo' ? (
+            <TodoOutcomeCard key={turn.id} card={turn.card} result={turn.result} today={today} />
+          ) : (
+            <Card key={turn.id}>
+              <Txt variant="secondary">{turn.who === 'senior' ? '나' : 'AI 말벗'}</Txt>
+              <Txt variant="large">{turn.text}</Txt>
+            </Card>
+          ),
+        )}
       </View>
     </Screen>
   );

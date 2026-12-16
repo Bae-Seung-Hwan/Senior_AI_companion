@@ -57,6 +57,11 @@ def time_phrase(t: dt.time) -> str:
     return f"{head} {m}분"
 
 
+def hint_phrase(hint: str) -> str:
+    """'아침', '주무시기 전'."""
+    return _HINT_KO[hint]
+
+
 def repeat_phrase(draft: TodoDraft) -> str:
     if draft.repeat is None:
         return ""

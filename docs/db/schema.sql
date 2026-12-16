@@ -281,6 +281,7 @@ CREATE TABLE notification_deliveries (
     opened_at           timestamptz,                    -- 받은 사람이 그 내용(요약·알림)을 앱에서 처음 본 시각 (푸시로 열었든 앱 안에서 열었든). 열면 안 보낸 줄은 canceled로 (README 11)
     fallback_of         bigint      REFERENCES notification_deliveries(id),  -- (MVP 이후) 푸시 실패 → 알림톡 대체 발송
     provider_message_id text,
+    report_preparation_failures smallint NOT NULL DEFAULT 0,
     error_code          text,
     created_at          timestamptz NOT NULL DEFAULT now(),
     sent_at             timestamptz,

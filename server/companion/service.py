@@ -30,6 +30,7 @@ from .chat.store import AI, SENIOR, ConversationLog, DbConversationLog
 from .clock import KST
 from .conversation import TurnRouter
 from .safety.flow import CHOSEN
+from .todos.flow import UNSEEN
 from .users import UserApi, UserProfile
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,8 @@ class Reply:
     conversation_id: str
     action: str | None = None   # 앱이 걸 전화 (call_119 / call_guardian / call_109)
     warning: dict | None = None  # 대답을 기다리는 사기·응급 경고 (경고 화면 #27). 없으면 None
+    todo_card: dict | None = None    # 대답을 기다리는 할 일 확인 카드 (앱 T5). 없으면 None
+    todo_result: dict | None = None  # 이번에 끝난 카드와 결과. 없으면 None
 
 
 class CompanionSession:
@@ -71,11 +74,12 @@ class CompanionSession:
         self.lock = threading.Lock()  # 한 분의 말은 차례로 처리 (흐름마다 상태가 있음)
         self.answered: OrderedDict[str, Reply] = OrderedDict()  # 앱이 준 message_id → 그때 한 답
 
-    def handle(self, text: str, message_id: str | None = None) -> Reply:
+    def handle(self, text: str, message_id: str | None = None, seen_card=UNSEEN) -> Reply:
+        """seen_card: 앱이 이 말을 들을 때 보여 주던 할 일 카드의 card_id (없으면 None). todos/flow.py handle 참고."""
         with self.lock:  # 다시 보낸 요청이 처리 중에 와도 앞 요청이 끝난 뒤 아래에서 걸러짐
             if message_id is not None and message_id in self.answered:
                 return self.answered[message_id]  # 다시 처리하지도, 다시 기록하지도 않음
-            reply = self._handle(text, message_id)
+            reply = self._handle(text, message_id, seen_card)
             if message_id is not None:
                 self.answered[message_id] = reply
                 if len(self.answered) > REMEMBER_REPLIES:
@@ -96,7 +100,7 @@ class CompanionSession:
             result, turn = self.router.choose(choice)
             if turn is None:
                 return result, None
-            reply = Reply(turn.reply or "", turn.handled_by, turn.conversation_id, turn.action, turn.warning)
+            reply = _reply(turn, turn.reply or "", turn.handled_by)
             conv = self.router.conversation
             try:
                 if conv is not None:
@@ -113,23 +117,25 @@ class CompanionSession:
                 self.answered.popitem(last=False)
             return CHOSEN, reply
 
-    def _handle(self, text: str, message_id: str | None) -> Reply:
+    def _handle(self, text: str, message_id: str | None, seen_card=UNSEEN) -> Reply:
         message_id = message_id or self.new_message_id()
         heard_at = self.clock()
-        turn = self.router.handle(text, message_id)  # 여기서 예외면 아직 한 일이 없을 수 있어 기억하지 않음
+        if seen_card is UNSEEN:
+            turn = self.router.handle(text, message_id)
+        else:
+            turn = self.router.handle(text, message_id, seen_card=seen_card)  # 여기서 예외면 아직 한 일이 없을 수 있어 기억하지 않음
         conv = self.router.conversation
         try:
             return self._answer(text, turn, conv, heard_at)
         except Exception as e:  # noqa: BLE001 - router가 한 일(할 일 등록·알림)을 다시 하지 않게 답을 돌려줌
             log.error("대화 기록·말벗 실패 (%s)\n%s", type(e).__name__, "".join(traceback.format_tb(e.__traceback__)))
-            return Reply(turn.reply or missed(), turn.handled_by or CHAT, conv.conversation_id, turn.action,
-                         turn.warning)
+            return _reply(turn, turn.reply or missed(), turn.handled_by or CHAT)
 
     def _answer(self, text: str, turn, conv, heard_at: dt.datetime) -> Reply:
         self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=SENIOR,
                         text=text, at=heard_at)
         if turn.reply is not None:
-            reply = Reply(turn.reply, turn.handled_by, conv.conversation_id, turn.action, turn.warning)
+            reply = _reply(turn, turn.reply, turn.handled_by)
         else:
             answer = self.chat.reply(
                 history=self.log.turns(conv.conversation_id),
@@ -137,10 +143,40 @@ class CompanionSession:
                 now=heard_at,
                 earlier_today=self.log.earlier_today(conv.conversation_id, heard_at.date()),
             )
-            reply = Reply(answer.text, CHAT, conv.conversation_id, turn.action, turn.warning)
+            reply = _reply(turn, answer.text, CHAT)
         self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at, speaker=AI,
                         text=reply.text, at=self.clock(), handled_by=reply.handled_by)
         return reply
+
+    def answer_todo(self, card_id: str, button: str, message_id: str) -> Reply | None:
+        """할 일 확인 카드(T5)의 버튼 (todos/flow.py BUTTON_SAID). 카드가 지났으면 None (한 일 없음, 기억하지 않음).
+
+        message_id 규칙은 말 한 마디와 같다 ("네"를 두 번 처리하면 동의하지 않은 다음 할 일까지 등록될 수 있음).
+        대화 기록에는 버튼으로 한 대답을 말처럼 남긴다 (경고 버튼과 같이)
+        """
+        from .todos.flow import BUTTON_SAID as TODO_SAID
+
+        with self.lock:
+            if message_id in self.answered:
+                return self.answered[message_id]
+            heard_at = self.clock()
+            turn = self.router.answer_todo(card_id, button, message_id)
+            if turn is None:
+                return None
+            reply = _reply(turn, turn.reply or "", turn.handled_by)
+            conv = self.router.conversation
+            try:
+                if conv is not None:
+                    self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at,
+                                    speaker=SENIOR, text=f"(화면 버튼) {TODO_SAID[button]}", at=heard_at)
+                    self.log.record(conversation_id=conv.conversation_id, started_at=conv.started_at,
+                                    speaker=AI, text=reply.text, at=self.clock(), handled_by=reply.handled_by)
+            except Exception as e:  # noqa: BLE001 - 등록은 이미 함. 기록 실패로 다시 보내게 하지 않음
+                log.error("대화 기록 실패 (%s)", type(e).__name__)
+            self.answered[message_id] = reply
+            if len(self.answered) > REMEMBER_REPLIES:
+                self.answered.popitem(last=False)
+            return reply
 
     def recommend(self) -> list:
         """오늘의 추천 2~3개 (홈 카드 #34). 말 처리와 상관없어서 세션 잠금을 잡지 않는다."""
@@ -159,6 +195,10 @@ class CompanionSession:
     def _profile(self) -> UserProfile:
         found = self.users.profile(self.user_id) if self.users is not None else None
         return found or UserProfile(self.user_id)
+
+
+def _reply(turn, text: str, handled_by: str) -> Reply:
+    return Reply(text, handled_by, turn.conversation_id, turn.action, turn.warning, turn.todo_card, turn.todo_result)
 
 
 @dataclass(frozen=True)
