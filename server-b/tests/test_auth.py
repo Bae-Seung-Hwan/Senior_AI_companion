@@ -1,5 +1,6 @@
 """앱 로그인 토큰 (#4). 시연 사용자: u_123 어르신, u_789 보호자."""
 
+import json
 import time
 import uuid
 
@@ -8,7 +9,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from conftest import make_client
-from connect import auth
+from connect import auth, main
 
 JWKS_URL = "https://auth.test/.well-known/jwks.json"
 KEY = ec.generate_private_key(ec.SECP256R1())
@@ -19,8 +20,10 @@ def jwk(private, kid):
     return {**jwt.algorithms.ECAlgorithm.to_jwk(private.public_key(), as_dict=True), "kid": kid, "alg": "ES256"}
 
 
-def token(sub="sb-123", *, key=KEY, kid="k1", aud="authenticated", exp=None, alg="ES256"):
+def token(sub="sb-123", *, key=KEY, kid="k1", aud="authenticated", exp=None, iat=None, alg="ES256"):
     claims = {"sub": sub, "aud": aud, "exp": exp or int(time.time()) + 3600}
+    if iat is not None:
+        claims["iat"] = iat
     return jwt.encode(claims, key, algorithm=alg, headers={"kid": kid})
 
 
@@ -71,7 +74,7 @@ def test_POST_본문의_user_id도_무시(prod):
 @pytest.mark.parametrize("bad", [
     token(key=OTHER),  # 다른 키로 서명
     token(kid="k-unknown"),  # JWKS에 없는 키
-    token(exp=int(time.time()) - 10),
+    token(exp=int(time.time()) - 120),
     token(aud="anon"),
     jwt.encode({"aud": "authenticated", "exp": int(time.time()) + 60}, KEY, algorithm="ES256",
                headers={"kid": "k1"}),  # sub 없음
@@ -100,7 +103,7 @@ def test_JWKS_주소가_없으면_토큰도_401(db, db_url, clock):
 
 
 def test_dev에서는_여전히_user_id를_믿음(client):
-    assert client.get("/senior/todos", params={"user_id": "u_123"}).status_code == 200
+    assert client.get("/senior/todos", params={"user_id": "u_123"}, headers=bearer(token())).status_code == 200
 
 
 def test_탈퇴한_사용자의_토큰은_404(prod, db):
@@ -108,14 +111,53 @@ def test_탈퇴한_사용자의_토큰은_404(prod, db):
     assert error(prod.get("/senior/todos", headers=bearer(token()))) == (404, "USER_NOT_FOUND")
 
 
-def test_키를_바꾸면_새_kid로_다시_받음(prod, fake_jwks):
-    new = ec.generate_private_key(ec.SECP256R1())
-    fake_jwks["keys"].append(jwk(new, "k2"))  # 캐시에 없는 kid → 한 번 더 받아서 찾음
-    assert prod.get("/senior/todos", headers=bearer(token(key=new, kid="k2"))).status_code == 200
+def test_key_rotation_after_refresh_interval(prod, fake_jwks, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(auth, "monotonic", lambda: now)
+    assert prod.get("/senior/todos", headers=bearer(token())).status_code == 200
+    fake_jwks["keys"] = [jwk(OTHER, "k2")]
+    rotated = bearer(token(key=OTHER, kid="k2"))
+    assert error(prod.get("/senior/todos", headers=rotated)) == (401, "UNAUTHORIZED")
+    now += auth.JWKS_REFRESH_INTERVAL
+    assert prod.get("/senior/todos", headers=rotated).status_code == 200
 
 
-def test_Auth_서버에_닿지_않으면_503(prod, monkeypatch):
-    def down(self):
-        raise jwt.PyJWKClientConnectionError("down")
-    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", down)
-    assert error(prod.get("/senior/todos", headers=bearer(token()))) == (503, "AUTH_UNAVAILABLE")
+def test_small_clock_skew_is_allowed(prod):
+    assert prod.get("/senior/todos", headers=bearer(token(iat=int(time.time()) + 5))).status_code == 200
+
+
+@pytest.mark.parametrize("jwks_response", [
+    jwt.PyJWKClientConnectionError("down"),
+    json.JSONDecodeError("not JSON", "", 0),
+    {"keys": []},
+    {"keys": [{"kid": "k1"}]},
+])
+def test_jwks_failure_returns_503_before_db(clock, monkeypatch, jwks_response):
+    def fail_connect(*args, **kwargs):
+        pytest.fail("JWKS failure should not open a database connection")
+
+    fetches = 0
+
+    def fetch(self):
+        nonlocal fetches
+        fetches += 1
+        if isinstance(jwks_response, Exception):
+            raise jwks_response
+        return jwks_response
+
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", fetch)
+    monkeypatch.setattr(main.psycopg, "connect", fail_connect)
+    with make_client("postgresql://unused.invalid/test", clock, dev=False, auth_jwks_url=JWKS_URL) as c:
+        headers = bearer(token())
+        assert error(c.get("/senior/todos", headers=headers)) == (503, "AUTH_UNAVAILABLE")
+        assert error(c.get("/senior/todos", headers=headers)) == (503, "AUTH_UNAVAILABLE")
+        assert fetches == 1
+
+
+def test_missing_credentials_return_401_before_db(clock, monkeypatch):
+    def fail_connect(*args, **kwargs):
+        pytest.fail("Missing credentials should not open a database connection")
+
+    monkeypatch.setattr(main.psycopg, "connect", fail_connect)
+    with make_client("postgresql://unused.invalid/test", clock, dev=False, auth_jwks_url=JWKS_URL) as c:
+        assert error(c.get("/guardian/seniors")) == (401, "UNAUTHORIZED")

@@ -5,6 +5,9 @@ ES256으로 서명한 JWT만 확인합니다 (docs/tech-stack.md 2장). 공개 �
 """
 
 from functools import lru_cache
+from http.client import HTTPException
+from threading import Lock
+from time import monotonic
 
 import jwt
 
@@ -12,30 +15,89 @@ from .config import Settings
 from .errors import ApiError
 
 PROVIDER = "supabase"
+JWKS_TTL = 300
+JWKS_REFRESH_INTERVAL = 30
+JWT_LEEWAY = 30
+
+
+def auth_unavailable() -> ApiError:
+    return ApiError(503, "AUTH_UNAVAILABLE", "로그인 확인 서버가 잠시 응답하지 않습니다")
+
+
+def unauthorized() -> ApiError:
+    return ApiError(401, "UNAUTHORIZED", "로그인 토큰이 맞지 않거나 만료됐습니다")
+
+
+class JwksClient(jwt.PyJWKClient):
+    def __init__(self, url: str):
+        super().__init__(url, cache_jwk_set=False, timeout=5)
+        self._lock = Lock()
+        self._snapshot: tuple[float, dict[str, jwt.PyJWK]] = (0, {})
+        self._retry_at = 0
+        self._refresh_failed = False
+
+    def get_signing_key(self, kid: str) -> jwt.PyJWK:
+        expires_at, keys = self._snapshot
+        if monotonic() < expires_at and kid in keys:
+            return keys[kid]
+        # Only one request fetches keys. Fresh cached keys remain available during refresh.
+        if not self._lock.acquire(blocking=False):
+            raise auth_unavailable()
+        try:
+            now = monotonic()
+            expires_at, keys = self._snapshot
+            if now < expires_at and kid in keys:
+                return keys[kid]
+            if now >= self._retry_at:
+                try:
+                    keys = {key.key_id: key for key in self.get_signing_keys(refresh=True)
+                            if key.algorithm_name == "ES256" and isinstance(key.key_id, str) and key.key_id}
+                    if not keys:
+                        raise jwt.PyJWKClientError("No ES256 signing keys")
+                except (jwt.PyJWTError, OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+                    self._refresh_failed = True
+                    raise auth_unavailable() from None
+                finally:
+                    self._retry_at = monotonic() + JWKS_REFRESH_INTERVAL
+                expires_at = monotonic() + JWKS_TTL
+                self._snapshot = (expires_at, keys)
+                self._refresh_failed = False
+            if self._refresh_failed or now >= expires_at:
+                raise auth_unavailable()
+            if kid not in keys:
+                raise unauthorized()
+            return keys[kid]
+        finally:
+            self._lock.release()
 
 
 @lru_cache
-def jwks(url: str) -> jwt.PyJWKClient:
-    # 키 모음을 5분 캐시하고, 모르는 kid가 오면(키 교체) 다시 받음
-    return jwt.PyJWKClient(url, cache_jwk_set=True, lifespan=300, timeout=5)
+def jwks(url: str) -> JwksClient:
+    return JwksClient(url)
 
 
-def user_id(conn, token: str, settings: Settings) -> int:
-    """토큰이 맞으면 users.id. 서명·만료·aud가 틀리거나, 이어 붙인 사용자가 없으면 401. 키를 못 받으면 503."""
+def verified_subject(token: str, settings: Settings) -> str:
     if not settings.auth_jwks_url:
         raise ApiError(401, "UNAUTHORIZED", "로그인 토큰을 확인할 수 없습니다 (AUTH_JWKS_URL 없음)")
     try:
-        key = jwks(settings.auth_jwks_url).get_signing_key_from_jwt(token).key
-        claims = jwt.decode(token, key, algorithms=["ES256"],
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        if header.get("alg") != "ES256" or not isinstance(kid, str) or not kid:
+            raise unauthorized()
+        key = jwks(settings.auth_jwks_url).get_signing_key(kid).key
+        claims = jwt.decode(token, key, algorithms=["ES256"], leeway=JWT_LEEWAY,
                             audience=settings.auth_jwt_audience, options={"require": ["sub", "exp"]})
-    except jwt.PyJWKClientConnectionError:
-        # 401이면 앱이 로그아웃시킬 수 있어서, Auth 서버 장애는 잠깐 실패로 돌려줌
-        raise ApiError(503, "AUTH_UNAVAILABLE", "로그인 확인 서버에 잠시 닿지 않습니다") from None
-    except jwt.PyJWTError:
-        raise ApiError(401, "UNAUTHORIZED", "로그인 토큰이 맞지 않거나 만료되었습니다") from None
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError):
+        raise unauthorized() from None
+    if not claims["sub"] or "\x00" in claims["sub"]:
+        raise unauthorized()
+    return claims["sub"]
+
+
+def user_id(conn, subject: str) -> int:
     row = conn.execute(
         "SELECT user_id FROM auth_identities WHERE provider = %s AND provider_uid = %s",
-        (PROVIDER, str(claims["sub"])),
+        (PROVIDER, subject),
     ).fetchone()
     if row is None:
         raise ApiError(401, "UNAUTHORIZED", "가입하지 않은 계정입니다")

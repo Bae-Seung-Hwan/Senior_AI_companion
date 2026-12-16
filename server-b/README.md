@@ -205,7 +205,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
 | `B_NOTIFIER` | 알림 스레드 (할 일 알림·긴급 알림의 미룬 줄과 재알림). `log`(로그만, `dev` 기본) / `off`(배포 기본) |
 
-**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). 토큰이 없으면 `CONNECT_ENV=dev`에서만 `user_id`를 그대로 믿고, 배포에서는 `401 UNAUTHORIZED`입니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(#39)이 만듭니다. 옛 DB에는 `migrations/005_auth_identities_supabase.sql`을 넣습니다.
+**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). `CONNECT_ENV=dev`에서는 토큰이 없거나 `AUTH_JWKS_URL`이 설정되지 않았을 때 `user_id`를 사용합니다. 배포에서는 유효한 토큰이 필요합니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(#39)이 만듭니다. 옛 DB에는 `migrations/005_auth_identities_supabase.sql`을 넣습니다. `003`과 `004`는 각각 #123과 #127에서 사용하는 번호입니다. `005`는 두 변경에 의존하지 않으므로 PR 병합 순서와 관계없이 적용할 수 있습니다.
 
 ## 로컬에서 띄우기
 

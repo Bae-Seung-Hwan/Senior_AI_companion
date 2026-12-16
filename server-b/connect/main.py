@@ -99,18 +99,21 @@ def require_server_key(request: Request, settings: Conf) -> None:
         raise ApiError(401, "UNAUTHORIZED", "서버 키가 맞지 않습니다")
 
 
-def app_user_ref(conn, request: Request, user_id: str | None) -> str | None:
-    """앱 API의 사용자 (#4). `Authorization: Bearer <JWT>`가 있으면 그 토큰의 사용자만 믿고 user_id는 무시.
-    토큰이 없으면 로컬 개발(CONNECT_ENV=dev)에서만 user_id를 그대로 믿음 (배포에서 믿으면 누구나 남의 할 일을 봄).
-    토큰은 로그인 수단(카카오·Apple 등)과 상관없이 Auth 서버가 서명한 것: sub를 auth_identities의 'supabase'로 찾음.
-    """
-    settings: Settings = request.app.state.settings
+def app_subject(request: Request, settings: Conf) -> str | None:
+    """Verify app credentials before opening a database connection."""
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() == "bearer" and token:
-        return to_ref("u", auth.user_id(conn, token, settings))
+    if scheme.lower() == "bearer" and token and (settings.auth_jwks_url or not settings.dev):
+        return auth.verified_subject(token, settings)
     if not settings.dev:
         raise ApiError(401, "UNAUTHORIZED", "로그인이 필요합니다")
-    return user_id
+    return None
+
+
+AppSubject = Annotated[str | None, Depends(app_subject)]
+
+
+def app_user_ref(conn, subject: str | None, user_id: str | None) -> str | None:
+    return to_ref("u", auth.user_id(conn, subject)) if subject is not None else user_id
 
 
 async def json_body(request: Request):
@@ -189,62 +192,62 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         status, resp = todos.create(conn, user, body, now, delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
-    def senior(conn, ref, request) -> User:
-        return require_senior(load_user(conn, app_user_ref(conn, request, ref)))
+    def senior(conn, ref, subject) -> User:
+        return require_senior(load_user(conn, app_user_ref(conn, subject, ref)))
 
     @app.get("/senior/todos")
-    def list_todos(conn: Db, now: Now, request: Request, settings: Conf, user_id: str | None = None, date: str | None = None):
-        user = senior(conn, user_id, request)
+    def list_todos(subject: AppSubject, conn: Db, now: Now, settings: Conf, user_id: str | None = None, date: str | None = None):
+        user = senior(conn, user_id, subject)
         the_date = todos.parse_date(date, "date") if date is not None else now.astimezone(user.tz).date()
         return {"date": the_date.isoformat(), "todos": todos.occurrences(conn, user, the_date)}
 
     @app.post("/senior/todos")
-    def add_todo(body: Body, conn: Db, now: Now, request: Request, settings: Conf):
+    def add_todo(body: Body, subject: AppSubject, conn: Db, now: Now, settings: Conf):
         # 검사·중복·request_id는 명세 1과 같고, 근거 발화·대화 출처만 없음 (source_type "manual")
-        user = senior(conn, body.get("user_id"), request)
+        user = senior(conn, body.get("user_id"), subject)
         status, resp = todos.create(conn, user, body, now, source_type="manual", delivers=settings.delivers)
         return JSONResponse(resp, status_code=status)
 
     @app.get("/senior/todos/{todo_id}")
-    def todo_detail(todo_id: str, conn: Db, now: Now, request: Request, settings: Conf, user_id: str | None = None):
-        return todos.detail(conn, senior(conn, user_id, request), todo_id, now, settings.delivers)
+    def todo_detail(todo_id: str, subject: AppSubject, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
+        return todos.detail(conn, senior(conn, user_id, subject), todo_id, now, settings.delivers)
 
     @app.patch("/senior/todos/{todo_id}")
-    def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, request: Request, settings: Conf):
-        user = senior(conn, body.get("user_id"), request)
+    def edit_todo(todo_id: str, body: Body, subject: AppSubject, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), subject)
         return todos.update(conn, user, todo_id, body, now, settings.delivers)
 
     @app.delete("/senior/todos/{todo_id}")
-    def delete_todo(todo_id: str, conn: Db, now: Now, request: Request, settings: Conf, user_id: str | None = None):
-        return todos.delete(conn, senior(conn, user_id, request), todo_id, now)
+    def delete_todo(todo_id: str, subject: AppSubject, conn: Db, now: Now, user_id: str | None = None):
+        return todos.delete(conn, senior(conn, user_id, subject), todo_id, now)
 
     @app.post("/senior/todos/{todo_id}/completions")
-    def complete_todo(todo_id: str, body: Body, conn: Db, now: Now, request: Request, settings: Conf):
-        user = senior(conn, body.get("user_id"), request)
+    def complete_todo(todo_id: str, body: Body, subject: AppSubject, conn: Db, now: Now):
+        user = senior(conn, body.get("user_id"), subject)
         status, resp = todos.complete(conn, user, todo_id, body, now)
         return JSONResponse(resp, status_code=status)
 
     @app.delete("/senior/todos/{todo_id}/completions/{occurrence_date}")
-    def uncomplete_todo(todo_id: str, occurrence_date: str, conn: Db, now: Now, request: Request, settings: Conf,
+    def uncomplete_todo(todo_id: str, occurrence_date: str, subject: AppSubject, conn: Db, now: Now,
                         user_id: str | None = None):
-        user = senior(conn, user_id, request)
+        user = senior(conn, user_id, subject)
         status, resp = todos.uncomplete(conn, user, todo_id, occurrence_date, now)
         return JSONResponse(resp, status_code=status)
 
     @app.post("/senior/reminders/{reminder_id}/snooze")
-    def snooze_reminder(reminder_id: str, body: Body, conn: Db, now: Now, request: Request, settings: Conf):
-        user = senior(conn, body.get("user_id"), request)
+    def snooze_reminder(reminder_id: str, body: Body, subject: AppSubject, conn: Db, now: Now, settings: Conf):
+        user = senior(conn, body.get("user_id"), subject)
         return reminders.snooze(conn, user, reminder_id, now)
 
     @app.post("/senior/reminders/{reminder_id}/ack")
-    def ack_reminder(reminder_id: str, body: Body, conn: Db, now: Now, request: Request, settings: Conf):
-        user = senior(conn, body.get("user_id"), request)
+    def ack_reminder(reminder_id: str, body: Body, subject: AppSubject, conn: Db, now: Now):
+        user = senior(conn, body.get("user_id"), subject)
         return reminders.acknowledge(conn, user, reminder_id, now)
 
     @app.get("/senior/guardians")
-    def senior_guardians(conn: Db, request: Request, settings: Conf, user_id: str | None = None):
+    def senior_guardians(subject: AppSubject, conn: Db, user_id: str | None = None):
         # 응급 때 앱이 "보호자분께 전화하기"로 여는 번호 (#103). 명세 7이 아니라 앱 API로만 줌
-        user = require_senior(load_user(conn, app_user_ref(conn, request, user_id)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
+        user = require_senior(load_user(conn, app_user_ref(conn, subject, user_id)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
         return guardians.for_senior(conn, user)
 
     # ─── 긴급 알림 (명세 4, #49) ───
@@ -283,40 +286,40 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     def get_user(user_id: str, conn: Db, now: Now):
         return profile.get(conn, load_user(conn, user_id), now)
 
-    def guardian(conn, ref, request) -> User:
-        return alerts.require_guardian(load_user(conn, app_user_ref(conn, request, ref)))
+    def guardian(conn, ref, subject) -> User:
+        return alerts.require_guardian(load_user(conn, app_user_ref(conn, subject, ref)))
 
     @app.get("/guardian/seniors")
-    def guardian_seniors(conn: Db, request: Request, settings: Conf, user_id: str | None = None):
-        return guardians.for_guardian(conn, guardian(conn, user_id, request))
+    def guardian_seniors(subject: AppSubject, conn: Db, user_id: str | None = None):
+        return guardians.for_guardian(conn, guardian(conn, user_id, subject))
 
     @app.get("/guardian/alerts")
-    def guardian_alerts(conn: Db, request: Request, settings: Conf, user_id: str | None = None):
-        return alerts.guardian_list(conn, guardian(conn, user_id, request))
+    def guardian_alerts(subject: AppSubject, conn: Db, user_id: str | None = None):
+        return alerts.guardian_list(conn, guardian(conn, user_id, subject))
 
     @app.get("/guardian/seniors/{senior_id}/alerts")
-    def guardian_senior_alerts(senior_id: str, conn: Db, request: Request, settings: Conf, user_id: str | None = None):
-        return alerts.guardian_list(conn, guardian(conn, user_id, request), senior_id)
+    def guardian_senior_alerts(senior_id: str, subject: AppSubject, conn: Db, user_id: str | None = None):
+        return alerts.guardian_list(conn, guardian(conn, user_id, subject), senior_id)
 
     @app.get("/guardian/alerts/{alert_id}")
-    def guardian_alert(alert_id: str, conn: Db, request: Request, settings: Conf, user_id: str | None = None):
-        return alerts.guardian_detail(conn, guardian(conn, user_id, request), alert_id)
+    def guardian_alert(alert_id: str, subject: AppSubject, conn: Db, user_id: str | None = None):
+        return alerts.guardian_detail(conn, guardian(conn, user_id, subject), alert_id)
 
     @app.post("/guardian/alerts/{alert_id}/opened")
-    def guardian_alert_opened(alert_id: str, body: Body, conn: Db, now: Now, request: Request, settings: Conf):
-        return alerts.guardian_opened(conn, guardian(conn, body.get("user_id"), request), alert_id, now)
+    def guardian_alert_opened(alert_id: str, body: Body, subject: AppSubject, conn: Db, now: Now):
+        return alerts.guardian_opened(conn, guardian(conn, body.get("user_id"), subject), alert_id, now)
 
     @app.get("/guardian/seniors/{senior_id}/reports")
-    def guardian_senior_reports(senior_id: str, conn: Db, request: Request, settings: Conf, user_id: str | None = None):
-        return guardian_reports.guardian_list(conn, guardian(conn, user_id, request), senior_id)
+    def guardian_senior_reports(senior_id: str, subject: AppSubject, conn: Db, user_id: str | None = None):
+        return guardian_reports.guardian_list(conn, guardian(conn, user_id, subject), senior_id)
 
     @app.get("/guardian/reports/{report_id}")
-    def guardian_report(report_id: str, conn: Db, request: Request, settings: Conf, user_id: str | None = None):
-        return guardian_reports.guardian_detail(conn, guardian(conn, user_id, request), report_id)
+    def guardian_report(report_id: str, subject: AppSubject, conn: Db, user_id: str | None = None):
+        return guardian_reports.guardian_detail(conn, guardian(conn, user_id, subject), report_id)
 
     @app.post("/guardian/reports/{report_id}/opened")
-    def guardian_report_opened(report_id: str, body: Body, conn: Db, now: Now, request: Request, settings: Conf):
-        return guardian_reports.guardian_opened(conn, guardian(conn, body.get("user_id"), request), report_id, now)
+    def guardian_report_opened(report_id: str, body: Body, subject: AppSubject, conn: Db, now: Now):
+        return guardian_reports.guardian_opened(conn, guardian(conn, body.get("user_id"), subject), report_id, now)
 
     return app
 
