@@ -310,7 +310,8 @@ def test_한_보호자의_줄이_고장나도_다른_보호자에게_보냄(db, 
     paid(db)
     other = second_guardian(db)
     set_time(client, "21:30", other)
-    send(client, date="2026-12-03")
+    for day in (1, 2, 3):
+        send(client, date=f"2026-12-{day:02}", request_id=f"00000000-0000-4000-8000-0000000000a{day}")
     real = report_delivery.load_user
 
     def broken(conn, ref):
@@ -320,10 +321,14 @@ def test_한_보호자의_줄이_고장나도_다른_보호자에게_보냄(db, 
 
     monkeypatch.setattr(report_delivery, "load_user", broken)
     sender = Sender()
-    assert tick(db_url, sender, 3, 21, 30)["report_sent"] == 1
-    assert [str(p.user_id) for p in sender.pushes] == [other[2:]]
-    # 고장 난 줄은 그대로 남아 다음 차례에 다시 시도함
-    assert db.execute("SELECT status FROM notification_deliveries WHERE recipient_id = 789").fetchone() == ("scheduled",)
+    assert tick(db_url, sender, 3, 21, 30)["report_sent"] == 3
+    assert [str(p.user_id) for p in sender.pushes] == [other[2:]] * 3
+    tick(db_url, sender, 3, 21, 31)
+    assert tick(db_url, sender, 3, 21, 32)["report_failed"] == 3
+    assert db.execute(
+        "SELECT DISTINCT status, error_code, report_shared_sections FROM notification_deliveries WHERE recipient_id = 789"
+    ).fetchall() == [("failed", "REPORT_PREPARATION_FAILED", None)]
+    assert "report_failed" not in tick(db_url, sender, 3, 21, 33)
 
 
 def test_끊겨서_취소된_보호자가_다시_연결되면_새_버전을_받음(db, db_url, client):
@@ -345,6 +350,15 @@ def test_무료_일요일_요약이_자정_넘어_와도_그날_아침_묶음으
     clock.set(2026, 12, 7, 0, 30)
     late = send(client, date="2026-12-06").json()
     assert late["deliveries"][0]["scheduled_at"] == "2026-12-07T07:00:00+09:00"
+
+
+def test_무료_지난주_발송_시각을_지났어도_미발송_묶음은_바로_보냄(db_url, client, clock):
+    clock.set(2026, 12, 7, 9, 0)
+    late = send(client, date="2026-12-06").json()
+    assert late["deliveries"][0]["scheduled_at"] == "2026-12-06T21:00:00+09:00"
+    sender = Sender()
+    assert tick(db_url, sender, 7, 9)["report_sent"] == 1
+    assert sender.pushes[0].data["week_ending"] == "2026-12-06"
 
 
 def test_어르신_쪽_오류는_한_차례에_몇_번만_시도함(db, db_url, client, monkeypatch):

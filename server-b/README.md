@@ -245,7 +245,7 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_expo_push_receipts.sql 
 | --- | --- |
 | `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
 | `002_alerts_helpline.sql` | `alerts.user_response` CHECK에 `helpline_requested` 추가 (#109). 안 넣으면 A가 109 선택을 보낼 때 500 |
-| `003_report_delivery.sql` | 보호자 요약 수신 시각, 주간 묶음, 발송 당시 공유 범위 저장 (#52). 기존 대기 줄은 발송기가 처음 처리할 때 예약하며, 발송 시각이 이미 지난 유료 일간 요약은 공유 범위를 저장해 앱에만 공개 |
+| `003_report_delivery.sql` | 보호자 요약 수신 시각, 주간 묶음, 발송 당시 공유 범위, 준비 실패 횟수 저장 (#52). 발송 준비가 3번 실패하면 해당 줄을 `REPORT_PREPARATION_FAILED`로 종료한다. PR 검증 중 이전 버전의 `003`을 적용한 DB에도 다시 실행할 수 있다. 기존 대기 줄은 발송기가 처음 처리할 때 예약하며, 발송 시각이 이미 지난 유료 일간 요약은 공유 범위를 저장해 앱에만 공개 |
 | `004_expo_push_receipts.sql` | Expo ticket과 기기별 발송 영수증 저장 (#50) |
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
