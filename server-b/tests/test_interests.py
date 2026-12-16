@@ -1,5 +1,6 @@
 """명세 2 관심사 반영 (#53)."""
 
+import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic, sleep
@@ -88,8 +89,66 @@ def test_추가하고_같은_이름은_already_exists(client):
 def test_같은_request_id는_처음_결과(client):
     rid = str(uuid.uuid4())
     first = post(client, "등산", rid=rid).json()
-    again = post(client, "등산", rid=rid).json()
-    assert again["results"] == first["results"] == [{"name": "등산", "status": "added"}]
+    assert first["results"] == [{"name": "등산", "status": "added"}]
+    assert client.delete("/senior/interests", params={"user_id": "u_123", "name": "등산"}).status_code == 200
+    assert post(client, "바둑").status_code == 200
+    assert post(client, "등산", rid=rid).json() == first
+
+
+def test_legacy_request_still_replays_results(client, db):
+    rid = str(uuid.uuid4())
+    first = post(client, "등산", rid=rid).json()
+    db.execute("UPDATE interest_requests SET interests_snapshot = NULL WHERE request_id = %s", (rid,))
+    again = post(client, "바둑", rid=rid).json()
+    assert again == first
+
+
+@pytest.mark.parametrize("value", [{}, {"interests": None}, {"interests": "등산"}])
+def test_missing_or_invalid_interests_array(client, value):
+    r = client.post("/interests", json={"request_id": str(uuid.uuid4()), "user_id": "u_123", **value}, headers=AUTH)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "INVALID_REQUEST"
+
+
+@pytest.mark.parametrize("name", [{}, {"name": ""}, {"name": "  "}])
+def test_delete_requires_name(client, name):
+    r = client.delete("/senior/interests", params={"user_id": "u_123", **name})
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "INVALID_REQUEST"
+
+
+@pytest.mark.parametrize("field, limit", [("original_text", 500), ("conversation_id", 128), ("message_id", 128)])
+def test_source_text_lengths(client, field, limit):
+    interest = item("등산")
+    fields = interest if field == "original_text" else interest["source"]
+    body = {"request_id": str(uuid.uuid4()), "user_id": "u_123", "interests": [interest]}
+    fields[field] = "가" * (limit + 1)
+    r = client.post("/interests", json=body, headers=AUTH)
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "INVALID_REQUEST"
+    fields[field] = "가" * limit
+    r = client.post("/interests", json=body, headers=AUTH)
+    assert r.status_code == 200
+    assert r.json()["results"] == [{"name": "등산", "status": "added"}]
+
+
+def test_equivalent_names_are_normalized_before_length_check_and_delete(client):
+    name = "등산" * 10
+    decomposed = unicodedata.normalize("NFD", name)
+    assert post(client, decomposed, name).json()["results"] == [
+        {"name": name, "status": "added"}, {"name": name, "status": "already_exists"},
+    ]
+    assert client.delete("/senior/interests", params={"user_id": "u_123", "name": decomposed}).status_code == 200
+    assert post(client, decomposed).json()["results"] == [{"name": name, "status": "recently_removed"}]
+
+
+def test_legacy_decomposed_name_matches_normalized_input(client, db):
+    db.execute("INSERT INTO user_interests (user_id, name, source) VALUES (123, %s, 'manual')",
+               (unicodedata.normalize("NFD", "등산"),))
+    assert post(client, "등산").json()["results"] == [{"name": "등산", "status": "already_exists"}]
+    r = client.delete("/senior/interests", params={"user_id": "u_123", "name": "등산"})
+    assert r.status_code == 200 and r.json()["interests"] == []
+    assert post(client, "등산").json()["results"] == [{"name": "등산", "status": "recently_removed"}]
 
 
 def test_지운_이름은_90일_동안_다시_넣지_않음(client, clock):

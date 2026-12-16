@@ -317,11 +317,12 @@ CREATE TABLE user_interests (
 CREATE UNIQUE INDEX user_interests_active ON user_interests (user_id, name) WHERE removed_at IS NULL;
 CREATE INDEX user_interests_removed ON user_interests (user_id, name, removed_at) WHERE removed_at IS NOT NULL;
 
--- 관심사 반영 요청 (명세 2). 같은 request_id가 다시 오면 처음 결과(항목별 status)를 그대로 돌려준다
+-- 관심사 반영 요청 (명세 2). 같은 request_id가 다시 오면 처음 응답을 그대로 돌려준다
 CREATE TABLE interest_requests (
     request_id      uuid        PRIMARY KEY,
     user_id         bigint      NOT NULL REFERENCES users(id),
     results         jsonb       NOT NULL,               -- [{"name": "등산", "status": "added"}, ...] 요청 순서대로
+    interests_snapshot jsonb,                          -- 응답의 interests 목록 (원문 제외). 이전 요청은 NULL
     received_at     timestamptz NOT NULL DEFAULT now()
 );
 
