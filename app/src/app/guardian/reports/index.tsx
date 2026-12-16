@@ -42,9 +42,9 @@ export default function GuardianReportsScreen() {
                 </Card>
               );
             })}
-            <CallButton label="어르신께 전화" number={profile?.phone ?? null} hint="휴대폰 전화 앱을 엽니다" />
           </>
         )}
+        <CallButton label="어르신께 전화" number={profile?.phone ?? null} hint="휴대폰 전화 앱을 엽니다" />
       </Screen>
     </>
   );

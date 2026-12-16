@@ -30,7 +30,7 @@ export default function GuardianAlertsScreen() {
           <>
             {state.data.length === 0 && <Txt>아직 받은 긴급 알림이 없어요</Txt>}
             {state.data.map((alert) => {
-              const heading = alertHeading({ ...alert, detectedAt: alert.detectedAt ?? alert.receivedAt }, today);
+              const heading = alertHeading(alert, today);
               const response = responseText(alert);
               const high = alert.severity === 'high';
               return (
@@ -44,9 +44,9 @@ export default function GuardianAlertsScreen() {
                 </Card>
               );
             })}
-            <CallButton label="어르신께 전화" number={profile?.phone ?? null} hint="휴대폰 전화 앱을 엽니다" />
           </>
         )}
+        <CallButton label="어르신께 전화" number={profile?.phone ?? null} hint="휴대폰 전화 앱을 엽니다" />
       </Screen>
     </>
   );

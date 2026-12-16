@@ -91,9 +91,25 @@ it.each([
   ['/guardian/reports', b.fetchGuardianReports, '아직 받은 하루 요약이 없어요'],
   ['/guardian/alerts', b.fetchAlerts, '아직 받은 긴급 알림이 없어요'],
 ] as const)('%s에서 조회 실패 후 재시도하여 빈 목록을 표시', async (initialUrl, fetchList, emptyText) => {
-  fetchList.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]);
+  let rejectLoad!: (error: Error) => void;
+  const pending = new Promise<never>((_resolve, reject) => {
+    rejectLoad = reject;
+  });
+  fetchList.mockReturnValueOnce(pending).mockResolvedValueOnce([]);
   await renderRouter(routes, { initialUrl });
-  await fireEvent.press(await screen.findByRole('button', { name: '다시 불러오기' }));
+  expect(await screen.findByRole('button', { name: '어르신께 전화' })).toBeTruthy();
+  rejectLoad(new Error('offline'));
+  const retry = await screen.findByRole('button', { name: '다시 불러오기' });
+  expect(screen.getByRole('button', { name: '어르신께 전화' })).toBeTruthy();
+  await fireEvent.press(retry);
   expect(await screen.findByText(emptyText)).toBeTruthy();
   expect(fetchList).toHaveBeenCalledTimes(2);
+});
+
+it('감지 시각이 없는 알림은 목록에 수신 시각을 표시하지 않음', async () => {
+  b.fetchAlerts.mockResolvedValue([{ ...alert, detectedAt: undefined }]);
+  await renderRouter(routes, { initialUrl: '/guardian/alerts' });
+  expect(await screen.findByRole('button', {
+    name: '높은 긴급도, 사기 의심, 확인은 필요 없다고 하셨어요',
+  })).toBeTruthy();
 });
