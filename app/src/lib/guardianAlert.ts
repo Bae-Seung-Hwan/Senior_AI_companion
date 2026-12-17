@@ -1,8 +1,8 @@
 /**
- * 보호자 긴급 알림 화면(G1 배너, G5 상세)의 문구와 버튼 고르기 (#51, 구성안 `docs/screens/guardian.md` G5).
+ * 보호자 긴급 알림 화면의 문구와 버튼 고르기 (#51, 구성안 `docs/screens/guardian.md`).
  * 화면과 떼어 두어 테스트로 규칙을 확인합니다.
  */
-import type { AlertType, GuardianAlertDetail } from '@/api/b';
+import type { AlertType, GuardianAlert, GuardianAlertDetail } from '@/api/b';
 import { dateLabel, timePhrase, wallClock } from '@/lib/speech';
 
 type ForResponse = { type: AlertType; userResponse: string };
@@ -81,7 +81,7 @@ export function evidenceMode(
 }
 
 /** "사기 의심 · 오늘 오후 2시 5분". 시각은 어르신 시간대 그대로 (기기 시간대로 바꾸지 않음) */
-export function alertHeading(a: Pick<GuardianAlertDetail, 'type' | 'detectedAt'>, today: string): string {
+export function alertHeading(a: Pick<GuardianAlert, 'type' | 'detectedAt'>, today: string): string {
   const clock = a.detectedAt ? wallClock(a.detectedAt) : null;
   const when = clock ? `${dateLabel(clock.date, today)} ${timePhrase(clock.hour, clock.minute)}` : null;
   return [alertTypeLabel(a.type), when].filter(Boolean).join(' · ');

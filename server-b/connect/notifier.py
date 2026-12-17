@@ -16,7 +16,7 @@ FLUSH_EVERY마다:
 오류는 한 할 일·한 줄에서 끝냄: 채우기는 할 일마다 savepoint, 보내기는 줄마다 트랜잭션. 채우기가 실패해도 보내기는 함.
 준비하다 오류가 난 줄은 보내지 않고 `failed`. 로그에는 id와 예외 종류만 남김 (예외 메시지에 제목·원문이 섞일 수 있어서)
 
-실제로 보내는 것은 Sender가 함. 지금은 로그만 남기는 LogSender (Expo 계정·기기 푸시 토큰이 생기면 Expo 푸시 API로).
+실제로 보내는 것은 Sender가 함. Expo 발송 모드에서는 기기별 수신 결과도 조회함.
 로그에는 할 일 제목(약 이름)을 남기지 않음.
 """
 
@@ -29,11 +29,12 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 from psycopg.rows import dict_row
 
-from . import alerts, reminders
+from . import alerts, reminders, report_delivery
 from .errors import ApiError
+from .expo_push import ExpoSender, record_attempt, send_push
 from .ids import to_ref
 from .occurrences import clock_of
-from .push import LogSender, Push, Sender, SendResult  # noqa: F401 - 테스트·main이 여기서 가져다 씀
+from .push import LogSender, Push, Sender, SendResult
 from .speech import reminder_message
 from .users import load_user
 
@@ -142,6 +143,23 @@ class Notifier:
                         counts[f"alert_{k}"] = n
                 except Exception as e:  # noqa: BLE001 - 할 일 알림과 따로
                     log.error("긴급 알림 차례 실패 (%s)", _fail(e))
+            # 로그 발송기는 예약을 소비하지 않음. 앱 공개는 실제 발송 작업에서 처리.
+            if not conn.broken and not isinstance(self.sender, LogSender):
+                # 앞 단계가 남긴 트랜잭션을 닫음: 열린 채면 요약 발송의 트랜잭션이 savepoint가 되어
+                # "푸시 전에 공개"가 커밋되지 않은 채 푸시가 나가고, 어르신 행 잠금도 끝까지 잡힘 (#123 리뷰)
+                try:
+                    conn.commit()
+                    for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
+                        if n:
+                            counts[f"report_{k}"] = n
+                except Exception as e:  # noqa: BLE001 - 앞 단계의 집계 로그가 남게
+                    log.error("요약 발송 차례 실패 (%s)", _fail(e))
+            if not conn.broken and isinstance(self.sender, ExpoSender):
+                conn.commit()  # 영수증 잠금을 커밋해 풀고 나서 Expo를 부르도록
+                try:
+                    self.sender.check_receipts(conn, now)
+                except psycopg.Error as e:
+                    log.error("푸시 영수증 처리 실패 (%s)", _fail(e))
         if any(counts.values()):
             log.info("알림: %s", counts)
         return counts
@@ -195,13 +213,14 @@ class Notifier:
     def _send(self, conn, row: dict, claim: Claim, now: datetime) -> str:
         """커밋한 뒤 보내고 결과를 적음. 여기서 나는 오류는 이 줄에서 끝냄 (줄은 이미 `sent`라 다시 고르지 않음)."""
         try:
-            result = self.sender.send(claim.push)
+            result = send_push(conn, self.sender, claim.push)
         except Exception as e:  # noqa: BLE001 - 보내는 쪽 오류는 그 줄만 실패로
             log.warning("할 일 알림 보내기 실패: reminder=r_%s (%s)", row["id"], _fail(e))
             result = SendResult(ok=False, error_code="SEND_ERROR")
         status = "sent" if result.ok else "failed"
         try:
             with conn.transaction():
+                record_attempt(conn, claim.delivery_id, result)
                 conn.execute(
                     "UPDATE notification_deliveries SET status = %s, provider_message_id = %s, error_code = %s,"
                     " sent_at = %s WHERE id = %s",

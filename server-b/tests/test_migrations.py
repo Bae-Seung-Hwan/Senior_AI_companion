@@ -64,3 +64,26 @@ def test_002_옛_DB에_넣으면_새로_만든_DB와_같은_CHECK(db):
     assert checks(db, "alerts") == fresh
     migrate(db, "002_alerts_helpline.sql")  # 두 번 넣어도 같음
     assert checks(db, "alerts") == fresh
+
+
+def test_003_옛_DB에_보호자_시각과_발송_범위_컬럼을_추가(db):
+    fresh = checks(db, "notification_deliveries")
+    db.execute("""
+        ALTER TABLE user_preferences DROP COLUMN guardian_report_receive_time;
+        ALTER TABLE notification_deliveries DROP COLUMN report_week, DROP COLUMN report_shared_sections;
+    """)
+    migrate(db, "003_report_delivery.sql")
+    migrate(db, "003_report_delivery.sql")
+    assert checks(db, "notification_deliveries") == fresh
+    assert db.execute(
+        "SELECT guardian_report_receive_time FROM user_preferences WHERE user_id = 789",
+    ).fetchone() == (None,)
+
+
+def test_006_기존_DB에_푸시_영수증_테이블을_추가(db):
+    query = "SELECT indexdef FROM pg_indexes WHERE tablename = 'expo_push_receipts' ORDER BY indexname"
+    fresh = db.execute(query).fetchall()
+    db.execute("DROP TABLE expo_push_receipts")
+    migrate(db, "006_expo_push_receipts.sql")
+    migrate(db, "006_expo_push_receipts.sql")
+    assert db.execute(query).fetchall() == fresh

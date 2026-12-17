@@ -43,7 +43,7 @@ EXPO_PUBLIC_USER_URL=http://192.168.0.10:8042
 EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API (A는 --host 0.0.0.0)
 ```
 
-**실제 B 서버에 붙일 때** (`server-b/README.md` "로컬에서 띄우기", 기본 8100): 할 일(T1~T4), 보호자 알림(G1 배너·G5), 하루 요약(G1·G3), 어르신 호칭·번호(G1)는 B에 있습니다. B는 보낸 요약만 보여 주는데 보내기(#52)가 아직 없어서, 시연하려면 DB에서 발송 줄을 `sent`로 바꿔 둡니다.
+**실제 B 서버에 붙일 때** (`server-b/README.md` "로컬에서 띄우기", 기본 8100): 할 일(T1~T4), 보호자 알림(G1 배너·G5), 하루 요약(G1·G3), 어르신 호칭·번호(G1)는 B에 있습니다. 실제 발송기로 예약을 처리하면 푸시 결과와 관계없이 보호자 앱에서 요약을 볼 수 있습니다. 개발용 로그 발송기(`B_NOTIFIER=log`)는 요약 예약을 보존하므로, 로그 모드에서 화면만 시연할 때는 테스트 DB의 발송 줄의 `status`를 `sent`로 바꾸고, `report_shared_sections`에는 공개 시점에 동의한 칸을 저장합니다. 예를 들어 일정만 동의했다면 `ARRAY['schedule']::text[]`, 동의한 칸이 없다면 `ARRAY[]::text[]`를 사용합니다.
 
 ```bash
 EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100
@@ -58,6 +58,13 @@ EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 
 **푸시 알림·결제·음성 인식**은 Expo Go에서 제대로 안 됩니다. 그 기능을 붙일 때는 development build(`npx eas-cli@latest build --profile development`)로 시험합니다.
 대화 화면의 음성 인식(`expo-speech-recognition`)은 Expo Go에 없어서 **폰에서는 development build에서만** 됩니다. 웹은 브라우저 음성 인식(Chrome)을 씁니다.
+
+## 보호자 푸시 시험 (#50)
+
+1. [Expo 푸시 설정](https://docs.expo.dev/push-notifications/push-notifications-setup/)에 따라 개발 빌드를 Expo 프로젝트에 연결하고 Android FCM v1 또는 iOS APNs 자격 증명을 설정합니다. Android 빌드에서 `GOOGLE_SERVICES_JSON`에 `google-services.json` 파일 경로를 지정합니다. Expo 프로젝트 ID를 빌드 설정에서 읽지 못할 때는 `.env.local`에 `EXPO_PUBLIC_EAS_PROJECT_ID`를 넣습니다.
+2. [B 서버](../server-b/README.md)에 마이그레이션 `004`를 적용하고 `CONNECT_ENV=dev`, `B_NOTIFIER=expo`로 실행합니다. `.env.local`의 `EXPO_PUBLIC_PUSH_URL`, `EXPO_PUBLIC_ALERT_URL`, `EXPO_PUBLIC_REPORT_URL`에 휴대폰에서 접근 가능한 B 서버 주소를 넣습니다.
+3. 개발 빌드에서 보호자 홈의 **이 휴대폰에서 보호자 알림 받기**를 누르고 알림을 허용합니다. 긴급 알림은 G5, 일간 요약은 G3, 주간 알림은 보호자 홈을 엽니다. 앱이 닫힌 상태와 열린 상태에서 각각 눌러 봅니다.
+4. `high` 알림의 긴급 채널과 `medium`·요약의 일반 채널을 확인합니다. 기기의 방해 금지 예외는 OS에서 사용자가 허용한 설정을 따릅니다. 서버의 영수증 기록과 G3·G5의 열람 기록을 확인합니다.
 
 ## 실기기에서 보기 (development build)
 

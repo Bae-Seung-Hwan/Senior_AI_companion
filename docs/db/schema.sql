@@ -119,6 +119,7 @@ CREATE TABLE user_preferences (
     quiet_start     time     DEFAULT '22:00',          -- 방해 금지 시간. 명세 7 preferences.quiet_hours {start, end}. 자정을 넘을 수 있음
     quiet_end       time     DEFAULT '07:00',          -- 둘 다 null이면 방해 금지 없음 (quiet_hours: null). 기본값은 회의 확정 전
     report_send_time time    NOT NULL DEFAULT '21:00',  -- 보호자 요약 발송 시각 (#52). 어르신 행에만 의미
+    guardian_report_receive_time time,                 -- 보호자 현지 시각. NULL이면 어르신 기본 시각
     font_scale      numeric(3,2) NOT NULL DEFAULT 1.30,
     tts_speed       numeric(3,2) NOT NULL DEFAULT 1.00,  -- 명세 7 preferences.tts_speed 기본 1.0
     updated_at      timestamptz NOT NULL DEFAULT now(),
@@ -271,13 +272,16 @@ CREATE TABLE notification_deliveries (
     priority            text        NOT NULL DEFAULT 'normal' CHECK (priority IN ('urgent', 'normal')),  -- urgent: 긴급 알림 채널, 방해 금지 무시
     status              text        NOT NULL DEFAULT 'queued' CHECK (status IN (
                             'queued',              -- 보낼 차례를 기다림 (방해 금지라 아침까지 미룸, 아직 때가 안 된 re_alert 포함)
-                            'scheduled',           -- 나중에 묶어서 보냄 (무료 등급 하루 요약 주 1회). scheduled_at 필수
+                            'scheduled',           -- 하루 요약의 개별 또는 주간 발송 예정. scheduled_at 필수
                             'sent', 'failed',
                             'canceled')),          -- 아직 안 보낸 줄 취소 (보호자가 앱에서 이미 봄 / severity를 낮춰 필요 없어진 재알림). 보낸 것은 취소하지 않음
     scheduled_at        timestamptz,                    -- 보낼 예정 시각. scheduled와 대기 중인 re_alert에 필수. 보낸 뒤·취소 뒤에도 값은 남김
+    report_week         date,                           -- 주간 묶음의 일요일 (어르신 시간대). 일간은 NULL
+    report_shared_sections text[],                      -- 보호자 앱 공개 시점의 동의 범위. 예약 중이거나 과거에 기록이 없으면 NULL
     opened_at           timestamptz,                    -- 받은 사람이 그 내용(요약·알림)을 앱에서 처음 본 시각 (푸시로 열었든 앱 안에서 열었든). 열면 안 보낸 줄은 canceled로 (README 11)
     fallback_of         bigint      REFERENCES notification_deliveries(id),  -- (MVP 이후) 푸시 실패 → 알림톡 대체 발송
     provider_message_id text,
+    report_preparation_failures smallint NOT NULL DEFAULT 0,
     error_code          text,
     created_at          timestamptz NOT NULL DEFAULT now(),
     sent_at             timestamptz,
@@ -285,15 +289,29 @@ CREATE TABLE notification_deliveries (
     CHECK ((kind IS NOT NULL) = (subject_type IN ('daily_report', 'weekly_report', 'alert'))),
     CHECK (kind IS NULL OR (kind = 'report') = (subject_type IN ('daily_report', 'weekly_report'))),
     CHECK (priority = 'normal' OR coalesce(kind IN ('alert', 're_alert'), false)),  -- 요약·후속 푸시·초대·할 일 알림은 항상 normal
-    -- scheduled_at: 주 1회 묶음(scheduled)은 하루 요약에만 쓰고 예정 시각 필수. 재알림은 대기·보냄·취소 모두 예정 시각이 있음
+    CONSTRAINT notification_deliveries_report_fields CHECK (
+        (report_week IS NULL AND report_shared_sections IS NULL) OR subject_type = 'daily_report'),
+    -- scheduled_at: scheduled 요약과 재알림에는 예정 시각 필수
     CHECK (status <> 'scheduled' OR (kind IS NOT DISTINCT FROM 'report' AND scheduled_at IS NOT NULL)),
     CHECK (kind IS DISTINCT FROM 're_alert' OR scheduled_at IS NOT NULL),
     CHECK (opened_at IS NULL OR status NOT IN ('queued', 'scheduled'))  -- 열면 안 보낸 줄을 먼저 canceled로 바꾸므로, 기다리는 줄에는 열어 본 기록이 없음
 );
 CREATE INDEX notification_deliveries_subject ON notification_deliveries (subject_type, subject_id, recipient_id);
 CREATE INDEX notification_deliveries_queue ON notification_deliveries (created_at) WHERE status = 'queued';
--- 스케줄러가 scheduled_at <= now() 인 주 1회 요약·재알림을 꺼냄
+-- 스케줄러가 scheduled_at <= now() 인 요약·재알림을 꺼냄
 CREATE INDEX notification_deliveries_due ON notification_deliveries (scheduled_at) WHERE status IN ('queued', 'scheduled') AND scheduled_at IS NOT NULL;
+
+-- 한 사람에게 여러 기기로 보냈다면 Expo ticket과 receipt를 기기별로 남김.
+CREATE TABLE expo_push_receipts (
+    ticket_id      text PRIMARY KEY,
+    delivery_id    bigint NOT NULL REFERENCES notification_deliveries(id) ON DELETE CASCADE,
+    push_token_id  bigint NOT NULL REFERENCES push_tokens(id) ON DELETE CASCADE,
+    sent_at        timestamptz NOT NULL,
+    next_check_at  timestamptz NOT NULL,
+    checked_at     timestamptz,
+    error_code     text
+);
+CREATE INDEX expo_push_receipts_due ON expo_push_receipts (next_check_at) WHERE checked_at IS NULL;
 
 -- ─────────────────────────────────────────────
 -- 4. 지역·취미 만남 (#14, 명세 2·5)
@@ -317,11 +335,12 @@ CREATE TABLE user_interests (
 CREATE UNIQUE INDEX user_interests_active ON user_interests (user_id, name) WHERE removed_at IS NULL;
 CREATE INDEX user_interests_removed ON user_interests (user_id, name, removed_at) WHERE removed_at IS NOT NULL;
 
--- 관심사 반영 요청 (명세 2). 같은 request_id가 다시 오면 처음 결과(항목별 status)를 그대로 돌려준다
+-- 관심사 반영 요청 (명세 2). 같은 request_id가 다시 오면 처음 응답을 그대로 돌려준다
 CREATE TABLE interest_requests (
     request_id      uuid        PRIMARY KEY,
     user_id         bigint      NOT NULL REFERENCES users(id),
     results         jsonb       NOT NULL,               -- [{"name": "등산", "status": "added"}, ...] 요청 순서대로
+    interests_snapshot jsonb,                          -- 응답의 interests 목록 (원문 제외). 이전 요청은 NULL
     received_at     timestamptz NOT NULL DEFAULT now()
 );
 
