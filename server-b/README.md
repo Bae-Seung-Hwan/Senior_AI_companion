@@ -117,7 +117,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 ### 보호자 기기 등록과 발송 확인 (#50)
 
 - `PUT /guardian/push-token`은 `user_id`, `platform` (`ios`/`android`), Expo `token`을 받고 `{"registered": true}`를 돌려줍니다. 같은 토큰을 다시 등록하면 마지막에 등록한 보호자 계정에 연결됩니다. 앱 로그인 연동 전에는 다른 앱 API와 마찬가지로 `CONNECT_ENV=dev`에서만 호출할 수 있습니다.
-- 기존 B DB에는 `004_expo_push_receipts.sql`을 적용하고 서버를 `B_NOTIFIER=expo`로 실행합니다. Expo 프로젝트에서 Push Security를 켰다면 서버 환경 변수 `EXPO_ACCESS_TOKEN`을 설정합니다. 앱 설정은 [앱 README](../app/README.md)를 참고하세요.
+- 기존 B DB에는 `006_expo_push_receipts.sql`을 적용하고 서버를 `B_NOTIFIER=expo`로 실행합니다. Expo 프로젝트에서 Push Security를 켰다면 서버 환경 변수 `EXPO_ACCESS_TOKEN`을 설정합니다. 앱 설정은 [앱 README](../app/README.md)를 참고하세요.
 - `notification_deliveries.status = 'sent'`는 Expo가 한 기기 이상에 대한 발송 요청을 접수했다는 뜻입니다. 실제 단말 수신이나 열람을 보장하지 않습니다. `expo_push_receipts`에는 기기별 Expo ticket과 APNs·FCM 처리 결과를 저장합니다. 첫 조회는 접수 15분 뒤에 합니다. 긴급 알림의 모든 ticket이 영수증에서 실패하면 해당 발송을 `failed`(`EXPO_RECEIPTS_FAILED`)로 바꿉니다. 처음 A 요청에 반환한 응답에는 이후의 영수증 결과가 소급 적용되지 않습니다. `DeviceNotRegistered` 토큰은 발송 대상에서 제외하고, 발송 뒤 새로 등록된 토큰은 유지합니다.
 - 보호자 토큰 등록만 제공하므로 Expo 모드에서 어르신 할 일 푸시는 현재 비활성입니다. 어르신 토큰이 없으면 등록 응답은 `reminder: false`, 발송 기록은 `NO_PUSH_TOKEN`입니다.
 - 긴급 알림 푸시의 Expo 유효 시간은 30분입니다. 기기가 그보다 오래 오프라인이면 푸시가 만료될 수 있습니다. 오래된 알림이 뒤늦게 울리는 것을 피하기 위한 설정이며, 보호자 앱의 알림 기록은 남습니다.
@@ -238,7 +238,8 @@ CONNECT_ENV=dev DATABASE_URL=postgresql://localhost/connect_dev uvicorn connect.
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   # #107 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/002_alerts_helpline.sql    # #109 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/003_report_delivery.sql    # #52 전에 만든 DB
-psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_expo_push_receipts.sql  # #50 전에 만든 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_interest_response_snapshot.sql  # 관심사 응답 스냅샷 이전 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/006_expo_push_receipts.sql  # #50 전에 만든 DB
 ```
 
 | 파일 | 바꾸는 것 |
@@ -246,7 +247,8 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_expo_push_receipts.sql 
 | `001_todos_repeat_dup.sql` | `todos_no_dup`을 한 번짜리만, `todos_user_date` 추가 (#92 반복 중복 기준). 안 넣으면 반복 뒤 같은 한 번짜리를 등록할 때 500 |
 | `002_alerts_helpline.sql` | `alerts.user_response` CHECK에 `helpline_requested` 추가 (#109). 안 넣으면 A가 109 선택을 보낼 때 500 |
 | `003_report_delivery.sql` | 보호자 요약 수신 시각, 주간 묶음, 발송 당시 공유 범위, 준비 실패 횟수 저장 (#52). 발송 준비가 3번 실패하면 해당 줄을 `REPORT_PREPARATION_FAILED`로 종료한다. PR 검증 중 이전 버전의 `003`을 적용한 DB에도 다시 실행할 수 있다. 기존 대기 줄은 발송기가 처음 처리할 때 예약하며, 발송 시각이 이미 지난 유료 일간 요약은 공유 범위를 저장해 앱에만 공개 |
-| `004_expo_push_receipts.sql` | Expo ticket과 기기별 발송 영수증 저장 (#50) |
+| `004_interest_response_snapshot.sql` | 관심사 요청 재시도 시 최초 응답을 재현할 수 있도록 목록 스냅샷을 저장 (#53) |
+| `006_expo_push_receipts.sql` | Expo ticket과 기기별 발송 영수증 저장 (#50) |
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)

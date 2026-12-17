@@ -80,10 +80,10 @@ def test_003_옛_DB에_보호자_시각과_발송_범위_컬럼을_추가(db):
     ).fetchone() == (None,)
 
 
-def test_004_기존_DB에_푸시_영수증_테이블을_추가(db):
+def test_006_기존_DB에_푸시_영수증_테이블을_추가(db):
     query = "SELECT indexdef FROM pg_indexes WHERE tablename = 'expo_push_receipts' ORDER BY indexname"
     fresh = db.execute(query).fetchall()
     db.execute("DROP TABLE expo_push_receipts")
-    migrate(db, "004_expo_push_receipts.sql")
-    migrate(db, "004_expo_push_receipts.sql")
+    migrate(db, "006_expo_push_receipts.sql")
+    migrate(db, "006_expo_push_receipts.sql")
     assert db.execute(query).fetchall() == fresh

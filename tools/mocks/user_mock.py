@@ -14,6 +14,8 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     GET   /usage/{user_id}/today         6-1. 대화 시작 전 확인
     POST  /usage/conversations           6-2. 대화 1회 기록
     GET   /senior/guardians?user_id=     어르신 앱: 보호자 목록 + 번호 (#103, 명세 7이 아닌 B 앱 API. 실제 B와 같은 모양)
+    GET   /senior/sharing?user_id=       어르신 앱: 공유 범위 (#41, 실제 B와 같은 모양. share_*는 sharing과 같은 값)
+    PATCH /senior/sharing                {user_id, sharing: {share_mood: true, emergency_alert: false, …}}
     GET   /guardian/seniors?user_id=     보호자 앱 G1: 어르신 목록 + 호칭·번호 (#51, 실제 B와 같은 모양)
     PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing,
                                          phone: {"phone": "+821012345678"} 또는 null)
@@ -131,6 +133,7 @@ class Store:
         self.lock = threading.Lock()
         self.users = seed_users()
         self.conversations = {}  # request_id → {"user_id", "date", "response"}
+        self.emergency_alerts = {}
         self.phones = {}  # user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians·/guardian/seniors에만
 
     # --- 7. 사용자 ---
@@ -196,6 +199,46 @@ class Store:
                             "display_name": guardian.get("display_name") or None,
                             "phone": self.phones.get(g["guardian_id"])})
             return 200, {"guardians": out}
+
+    # --- 어르신 앱: 공유 범위 (#41) ---
+
+    def _senior_only(self, user_id):
+        user = self._user(user_id)
+        if user["role"] != "senior":
+            raise ApiError(403, "NOT_SENIOR", "어르신 계정만 공유 범위를 바꿀 수 있습니다")
+        return user
+
+    def _sharing_view(self, user):
+        off = {"granted": False, "decided_at": None}
+        out = {f"share_{n}": dict(user["sharing"].get(n, off)) for n in SECTIONS}
+        out["emergency_alert"] = dict(self.emergency_alerts.get(user["user_id"], off))
+        return {"sharing": out}
+
+    def senior_sharing(self, user_id):
+        with self.lock:
+            return 200, self._sharing_view(self._senior_only(user_id))
+
+    def set_senior_sharing(self, body):
+        """실제 B PATCH /senior/sharing과 같은 규칙: 모르는 항목·bool 아닌 값은 400, 같은 값이면 decided_at 그대로."""
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            user = self._senior_only(body.get("user_id"))
+            changes = body.get("sharing")
+            items = {f"share_{n}" for n in SECTIONS} | {"emergency_alert"}
+            if not isinstance(changes, dict) or not changes or any(
+                    k not in items or not isinstance(v, bool) for k, v in changes.items()):
+                raise invalid("sharing에 바꿀 항목을 {항목: true/false}로 보내 주세요")
+            now = self.clock().isoformat()
+            view = self._sharing_view(user)["sharing"]
+            for item, on in changes.items():
+                if view[item]["granted"] == on:
+                    continue
+                if item == "emergency_alert":
+                    self.emergency_alerts[user["user_id"]] = {"granted": on, "decided_at": now}
+                else:
+                    user["sharing"][item.removeprefix("share_")] = {"granted": on, "decided_at": now}
+                user["updated_at"] = now
+            return 200, self._sharing_view(user)
 
     # --- 보호자 앱 G1: 어르신 호칭·번호 (#51) ---
 
@@ -295,6 +338,10 @@ def make_handler(store):
                 return store.record(body)
             if method == "GET" and path == "/senior/guardians":
                 return store.senior_guardians(query.get("user_id", [None])[0])
+            if method == "GET" and path == "/senior/sharing":
+                return store.senior_sharing(query.get("user_id", [None])[0])
+            if method == "PATCH" and path == "/senior/sharing":
+                return store.set_senior_sharing(body)
             if method == "GET" and path == "/guardian/seniors":
                 return store.guardian_seniors(query.get("user_id", [None])[0])
             if method == "PATCH" and len(parts) == 3 and parts[:2] == ["mock", "users"]:
