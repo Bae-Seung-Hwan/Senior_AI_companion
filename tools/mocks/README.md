@@ -256,6 +256,22 @@ curl "http://127.0.0.1:8057/meetups/recommendations?user_id=u_123&hobby=%EC%88%9
 > - 관심사 반영은 모두 `200` (새로 저장한 것이 있어도)
 > - 관심사와 모임 취미는 글자가 같을 때만 맞음 (표준 취미 목록은 회의 후)
 
+### 어르신 앱 관심사: `GET`·`DELETE /senior/interests` (#53)
+
+**B 어르신 앱 API**입니다. 실제 B 서버와 같은 경로·모양이라 어르신 프로필 화면이 여기서 관심사를 보고 지웁니다.
+
+```bash
+curl "http://127.0.0.1:8057/senior/interests?user_id=u_123"
+curl -X DELETE "http://127.0.0.1:8057/senior/interests?user_id=u_123&name=%EC%84%9C%EC%98%88"   # 서예
+```
+
+```json
+{ "user_id": "u_123", "interests": [{ "name": "서예", "source": "manual", "added_at": "2026-11-20T19:10:00+09:00", "original_text": null }] }
+```
+
+- `original_text`는 대화에서 나온 관심사의 원문 (손으로 넣은 것은 `null`). 본인 화면에만 줌
+- 지우면 `200` + 남은 목록. 지금 목록에 없는 이름이면 `404 NOT_FOUND`, `name`이 없으면 `400`. 지운 관심사는 대화로 다시 보내도 `recently_removed`
+
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
 - `GET /mock/interests/{user_id}`: 관심사 전체 (지운 것과 `removed_at` 포함)

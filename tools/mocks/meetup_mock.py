@@ -11,6 +11,8 @@ A가 B의 실제 서버를 기다리지 않고 "대화에서 관심사 추출 �
 엔드포인트:
     POST /interests                               2. 관심사 반영
     GET  /meetups/recommendations?user_id=…       5. 모임 목록 조회 (limit, hobby 선택)
+    GET    /senior/interests?user_id=…            어르신 앱: 내 관심사 + 말씀하신 원문 (#53, 실제 B와 같은 모양)
+    DELETE /senior/interests?user_id=…&name=…     어르신 앱: 관심사 지우기 (#53). 지운 뒤 목록을 돌려줌
     GET  /mock/interests/{user_id}                관심사 보기, 지운 것 포함 (mock 전용)
     POST /mock/interests/{user_id}/remove         어르신이 화면에서 관심사를 지운 것처럼 (mock 전용)
     GET  /mock/meetups                            모임 데이터 전체와 추천에서 빠지는 이유 (mock 전용)
@@ -103,9 +105,10 @@ def seed_meetups(now):
 def seed_interests():
     return {
         "u_123": [
-            {"name": "서예", "source": "manual", "added_at": "2026-11-20T19:10:00+09:00", "removed_at": None},
+            {"name": "서예", "source": "manual", "added_at": "2026-11-20T19:10:00+09:00", "removed_at": None,
+             "original_text": None},
             {"name": "노래교실", "source": "voice", "added_at": "2026-11-10T20:00:00+09:00",
-             "removed_at": "2026-11-21T10:00:00+09:00"},
+             "removed_at": "2026-11-21T10:00:00+09:00", "original_text": "노래교실 다녀왔어"},
         ],
     }
 
@@ -151,6 +154,7 @@ class Store:
             if not isinstance(items, list) or not 1 <= len(items) <= MAX_INTERESTS_PER_REQUEST:
                 raise ApiError(400, "TOO_MANY_INTERESTS", f"interests는 1~{MAX_INTERESTS_PER_REQUEST}개여야 합니다")
             names = []
+            texts = {}
             for item in items:
                 if not isinstance(item, dict):
                     raise invalid("interests의 각 항목은 객체여야 합니다")
@@ -158,6 +162,7 @@ class Store:
                 if not 1 <= len(name) <= MAX_NAME_LENGTH:
                     raise ApiError(400, "INVALID_INTEREST_NAME", f"name은 1~{MAX_NAME_LENGTH}자여야 합니다")
                 require_text(item.get("original_text"), "original_text")
+                texts[name] = item["original_text"]
                 source = item.get("source")
                 if not isinstance(source, dict):
                     raise invalid("source가 필요합니다")
@@ -175,7 +180,8 @@ class Store:
                     status = "recently_removed"
                 else:
                     self.interests.setdefault(user_id, []).append(
-                        {"name": name, "source": "voice", "added_at": now.isoformat(), "removed_at": None})
+                        {"name": name, "source": "voice", "added_at": now.isoformat(), "removed_at": None,
+                         "original_text": texts[name]})
                     status = "added"
                 results.append({"name": name, "status": status})
 
@@ -183,16 +189,28 @@ class Store:
             self.requests[rid] = resp
             return 200, copy.deepcopy(resp)
 
+    def _mine(self, user_id):
+        """본인 화면용: 말씀하신 원문까지 (실제 B GET /senior/interests). 보호자·A에는 원문을 주지 않음."""
+        return {"user_id": user_id, "interests": [{**p, "original_text": i["original_text"]}
+                                                  for p, i in zip(self._public(user_id), self._active(user_id))]}
+
+    def senior_interests(self, user_id):
+        with self.lock:
+            require_user(user_id)
+            return 200, self._mine(user_id)
+
     def remove_interest(self, user_id, body):
-        """mock 전용: 어르신이 화면에서 지운 것처럼."""
+        """mock 전용 POST /mock/interests/{id}/remove와 어르신 앱 DELETE /senior/interests (실제 B와 같은 응답)."""
         with self.lock:
             require_user(user_id)
             name = body.get("name").strip() if isinstance(body, dict) and isinstance(body.get("name"), str) else ""
+            if not name:
+                raise invalid("name이 필요합니다")
             target = next((i for i in self._active(user_id) if i["name"] == name), None)
             if target is None:
                 raise ApiError(404, "NOT_FOUND", "지금 관심사에 없는 이름입니다")
             target["removed_at"] = self.clock().isoformat()
-            return 200, {"user_id": user_id, "interests": self._public(user_id)}
+            return 200, self._mine(user_id)
 
     def list_interests(self, user_id):
         with self.lock:
@@ -282,6 +300,7 @@ class Store:
 def make_handler(store):
     class Handler(MockHandler):
         log_name = "meetup-mock"
+        allowed_methods = ("GET", "POST", "DELETE")
 
         def route(self, method, path, query, body):
             parts = path.strip("/").split("/")
@@ -289,6 +308,10 @@ def make_handler(store):
                 return store.add_interests(body)
             if method == "GET" and path == "/meetups/recommendations":
                 return store.recommend(query)
+            if method == "GET" and path == "/senior/interests":
+                return store.senior_interests(query.get("user_id", [None])[0])
+            if method == "DELETE" and path == "/senior/interests":
+                return store.remove_interest(query.get("user_id", [None])[0], {"name": query.get("name", [None])[0]})
             if method == "GET" and len(parts) == 3 and parts[:2] == ["mock", "interests"]:
                 return store.list_interests(parts[2])
             if method == "POST" and len(parts) == 4 and parts[:2] == ["mock", "interests"] and parts[3] == "remove":

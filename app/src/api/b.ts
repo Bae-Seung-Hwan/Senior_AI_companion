@@ -574,3 +574,25 @@ export type Region = { code: string; name: string };
 export async function searchRegions(q: string): Promise<Region[]> {
   return (await getJson<{ regions: Region[] }>(`${Api.user}/regions?q=${encodeURIComponent(q)}`)).regions;
 }
+
+/** 관심사 (#53, 명세 2). originalText: 대화에서 나왔을 때 하신 말씀 (본인 화면에만, 손으로 넣은 것은 null) */
+export type Interest = { name: string; source: 'voice' | 'manual'; addedAt: string; originalText: string | null };
+
+type InterestRow = { name: string; source: Interest['source']; added_at: string; original_text?: string | null };
+const toInterests = (d: { interests: InterestRow[] }): Interest[] =>
+  d.interests.map((i) => ({ name: i.name, source: i.source, addedAt: i.added_at, originalText: i.original_text ?? null }));
+
+/** 내 관심사. B `GET /senior/interests?user_id=` */
+export async function fetchInterests(userId: string): Promise<Interest[]> {
+  return toInterests(await getJson(`${Api.interest}/senior/interests?user_id=${encodeURIComponent(userId)}`));
+}
+
+/** 관심사 지우기. B `DELETE /senior/interests?user_id=&name=`. 지운 뒤 남은 목록. 지운 것은 90일 동안 대화로 다시 안 들어옴 */
+export async function removeInterest(userId: string, name: string): Promise<Interest[]> {
+  return toInterests(
+    await sendJson(
+      'DELETE',
+      `${Api.interest}/senior/interests?user_id=${encodeURIComponent(userId)}&name=${encodeURIComponent(name)}`,
+    ),
+  );
+}
