@@ -9,7 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer
 from unittest import mock
 from zoneinfo import ZoneInfoNotFoundError
@@ -290,6 +290,50 @@ class SeniorProfileTest(unittest.TestCase):
             self.store.regions(" ")
 
 
+class GuardianInviteTest(unittest.TestCase):
+    """보호자 초대·수락·끊기 (#40). 실제 B connect/invites.py와 같은 규칙."""
+
+    def setUp(self):
+        self.now = NOW
+        self.store = Store(clock=lambda: self.now)
+
+    def test_초대하고_수락하면_그_어르신에게만_연결(self):
+        status, inv = self.store.create_invite({"user_id": "u_456", "relation": " 아들 "})
+        self.assertEqual((status, len(inv["code"]), inv["relation"]), (201, 8, "아들"))
+        self.assertEqual(inv["expires_at"], "2026-11-27T10:00:00+09:00")  # 72시간
+        status, got = self.store.accept_invite({"code": inv["code"].lower(), "name": "김민수", "phone": "010-1111-2222",
+                                                "senior_id": "u_123"})
+        self.assertEqual((status, got["senior_id"], got["senior_name"]), (201, "u_456", "박정호 님"))
+        gid = got["guardian_id"]
+        self.assertEqual(self.store.guardian_seniors(gid)[1]["seniors"][0]["senior_id"], "u_456")
+        self.assertEqual(self.store.senior_guardians("u_456")[1]["guardians"][-1:],  # 시드 보호자 u_789 다음
+                         [{"guardian_id": gid, "relation": "아들", "display_name": "김민수 님", "phone": "+821011112222"}])
+        self.assertEqual([g["guardian_id"] for g in self.store.senior_guardians("u_123")[1]["guardians"]], ["u_789"])
+
+    def test_한_번만_기간_안에만(self):
+        code = self.store.create_invite({"user_id": "u_123"})[1]["code"]
+        self.store.accept_invite({"code": code, "name": "김민수"})
+        self.assertEqual(error_code(self.store.accept_invite, {"code": code, "name": "이수진"}), (409, "INVITE_USED"))
+        code = self.store.create_invite({"user_id": "u_123"})[1]["code"]
+        self.now = NOW + timedelta(hours=72)
+        self.assertEqual(error_code(self.store.accept_invite, {"code": code, "name": "김민수"}), (410, "INVITE_EXPIRED"))
+        self.assertEqual(error_code(self.store.accept_invite, {"code": "ZZZZ2222", "name": "김민수"}),
+                         (404, "INVITE_NOT_FOUND"))
+        self.assertEqual(error_code(self.store.accept_invite, {"name": "김민수"}), (400, "INVALID_REQUEST"))
+
+    def test_이미_연결된_보호자와_어르신_계정(self):
+        code = self.store.create_invite({"user_id": "u_123"})[1]["code"]
+        self.assertEqual(error_code(self.store.accept_invite, {"code": code, "user_id": "u_789"}), (409, "ALREADY_LINKED"))
+        self.assertEqual(error_code(self.store.accept_invite, {"code": code, "user_id": "u_456"}), (403, "NOT_GUARDIAN"))
+        self.assertEqual(error_code(self.store.create_invite, {"user_id": "u_789"}), (403, "NOT_SENIOR"))
+        self.assertEqual(self.store.accept_invite({"code": code, "name": "김민수"})[0], 201)  # 실패해도 코드는 남음
+
+    def test_연결_끊기(self):
+        self.assertEqual(self.store.disconnect_guardian("u_123", "u_789"), (200, {"guardians": []}))
+        self.assertNotIn("u_123", [x["senior_id"] for x in self.store.guardian_seniors("u_789")[1]["seniors"]])
+        self.assertEqual(error_code(self.store.disconnect_guardian, "u_123", "u_789"), (404, "NOT_FOUND"))
+
+
 class SeniorGuardiansTest(unittest.TestCase):
     """어르신 앱 보호자 번호 (#103). 실제 B GET /senior/guardians와 같은 모양."""
 
@@ -484,6 +528,14 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(got, body)
         status, found = self.call("GET", "/regions?q=%ED%95%B4%EC%9A%B4%EB%8C%80")  # 해운대
         self.assertEqual((status, found["regions"][0]["code"]), (200, "2635051000"))
+
+    def test_초대와_끊기_HTTP(self):
+        status, inv = self.call("POST", "/senior/guardian-invites", {"user_id": "u_123"})
+        self.assertEqual(status, 201)
+        status, got = self.call("POST", "/guardian/invites/accept", {"code": inv["code"], "name": "김민수"})
+        self.assertEqual((status, got["senior_id"]), (201, "u_123"))
+        status, left = self.call("DELETE", f"/senior/guardians/{got['guardian_id']}?user_id=u_123")
+        self.assertEqual((status, [g["guardian_id"] for g in left["guardians"]]), (200, ["u_789"]))
 
     def test_없는_경로와_사용자(self):
         status, resp = self.call("GET", "/users/u_unknown")
