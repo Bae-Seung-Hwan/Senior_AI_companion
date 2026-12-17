@@ -8,6 +8,7 @@ from test_guardian_reports import detail, listing, opened, report
 from test_reports import body, consent, error, send
 
 from conftest import KST
+from connect.expo_push import ExpoSender
 from connect.notifier import LogSender, Notifier, SendResult
 from connect.report_delivery import run_due
 
@@ -160,6 +161,30 @@ def test_로그모드는_예약을_보존함(db, db_url, client):
     assert "report_sent" not in tick(db_url, LogSender(), 3, 21)
     assert db.execute("SELECT status FROM notification_deliveries").fetchone() == ("scheduled",)
     assert detail(client, rid).status_code == 404
+
+
+def test_일간_요약_Expo에_brief로_보내고_ticket을_남김(db, db_url, client, monkeypatch):
+    paid(db)
+    consent(db, "health")
+    token = "ExpoPushToken[guardian_report]"
+    assert client.put("/guardian/push-token", json={
+        "user_id": "u_789", "platform": "ios", "token": token,
+    }).status_code == 200
+    rid = send(client, date="2026-12-03").json()["report_id"]
+    sender = ExpoSender()
+
+    def post(path, payload):
+        assert path == "send"
+        [message] = payload
+        assert (message["to"], message["body"], message["channelId"]) == (token, body()["brief"], "normal")
+        assert message["data"] == {"type": "guardian_report", "senior_id": "u_123", "report_id": rid}
+        assert set(detail(client, rid).json()["sections"]) == {"health"}
+        return [{"status": "ok", "id": "daily-ticket"}]
+
+    monkeypatch.setattr(sender, "_post", post)
+    assert tick(db_url, sender, 3, 21)["report_sent"] == 1
+    assert db.execute("SELECT ticket_id FROM expo_push_receipts").fetchone() == ("daily-ticket",)
+    assert detail(client, rid).status_code == 200
 
 
 def test_대상_조회가_실패하면_현재_배치를_중단함():

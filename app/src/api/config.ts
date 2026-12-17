@@ -14,6 +14,8 @@ export const Api = {
    */
   alert: process.env.EXPO_PUBLIC_ALERT_URL ?? local(8049),
   user: process.env.EXPO_PUBLIC_USER_URL ?? local(8042),
+  /** 토큰 등록은 실제 B에서만 지원합니다. 시연용 mock을 쓸 때는 비워 둡니다. */
+  push: process.env.EXPO_PUBLIC_PUSH_URL,
   /** A 대화 API (`python -m companion.api_server`, #21) */
   companion: process.env.EXPO_PUBLIC_COMPANION_URL ?? local(8040),
   /** 로그인(#40) 전까지 쓰는 시연용 사용자. mock의 기본 사용자와 같음 */

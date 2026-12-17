@@ -57,6 +57,7 @@ from psycopg.rows import dict_row
 from . import (
     alerts,
     errors,
+    expo_push,
     guardian_reports,
     guardians,
     interests,
@@ -158,11 +159,12 @@ def setup_logging() -> None:
 
 
 def create_app(settings: Settings | None = None, *, sender: Sender | None = None) -> FastAPI:
-    """sender: 푸시를 보내는 쪽. 없으면 B_NOTIFIER가 log일 때 LogSender, off면 없음 (테스트는 가짜를 넘김)."""
     settings = settings or load_settings()
     setup_logging()
     if sender is None and settings.notifier == "log":
         sender = LogSender()
+    if sender is None and settings.notifier == "expo":
+        sender = expo_push.ExpoSender(settings.expo_access_token)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -189,10 +191,19 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     def health():
         return {"ok": True}
 
+    def delivers_todos(conn, user: User, settings: Settings) -> bool:
+        if not settings.delivers:
+            return False
+        if sender is None or not sender.needs_tokens:
+            return not isinstance(sender, LogSender)
+        return conn.execute(
+            "SELECT 1 FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL LIMIT 1", (user.id,),
+        ).fetchone() is not None
+
     @app.post("/todos", dependencies=[Depends(require_server_key)])
     def create_todo(body: Body, conn: Db, now: Now, settings: Conf):
         user = require_senior(load_user(conn, body.get("user_id")))
-        status, resp = todos.create(conn, user, body, now, delivers=settings.delivers)
+        status, resp = todos.create(conn, user, body, now, delivers=delivers_todos(conn, user, settings))
         return JSONResponse(resp, status_code=status)
 
     def senior(conn, ref, settings) -> User:
@@ -208,17 +219,19 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     def add_todo(body: Body, conn: Db, now: Now, settings: Conf):
         # 검사·중복·request_id는 명세 1과 같고, 근거 발화·대화 출처만 없음 (source_type "manual")
         user = senior(conn, body.get("user_id"), settings)
-        status, resp = todos.create(conn, user, body, now, source_type="manual", delivers=settings.delivers)
+        status, resp = todos.create(conn, user, body, now, source_type="manual",
+                                    delivers=delivers_todos(conn, user, settings))
         return JSONResponse(resp, status_code=status)
 
     @app.get("/senior/todos/{todo_id}")
     def todo_detail(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
-        return todos.detail(conn, senior(conn, user_id, settings), todo_id, now, settings.delivers)
+        user = senior(conn, user_id, settings)
+        return todos.detail(conn, user, todo_id, now, delivers_todos(conn, user, settings))
 
     @app.patch("/senior/todos/{todo_id}")
     def edit_todo(todo_id: str, body: Body, conn: Db, now: Now, settings: Conf):
         user = senior(conn, body.get("user_id"), settings)
-        return todos.update(conn, user, todo_id, body, now, settings.delivers)
+        return todos.update(conn, user, todo_id, body, now, delivers_todos(conn, user, settings))
 
     @app.delete("/senior/todos/{todo_id}")
     def delete_todo(todo_id: str, conn: Db, now: Now, settings: Conf, user_id: str | None = None):
@@ -333,6 +346,12 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
 
     def guardian(conn, ref, settings) -> User:
         return alerts.require_guardian(load_user(conn, app_user_ref(ref, settings)))
+
+    @app.put("/guardian/push-token")
+    def register_guardian_push(body: Body, conn: Db, settings: Conf):
+        user = guardian(conn, body.get("user_id"), settings)
+        expo_push.register(conn, user.id, body.get("platform"), body.get("token"))
+        return {"registered": True}
 
     @app.get("/guardian/preferences")
     def guardian_preferences(conn: Db, settings: Conf, user_id: str | None = None):

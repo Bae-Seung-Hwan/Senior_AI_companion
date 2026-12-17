@@ -429,7 +429,11 @@ class AlertApiTest(unittest.TestCase):
         self.assertEqual(self.b.requests, [("POST", "/alerts"), ("PATCH", "/alerts/al_001")])
 
     def test_보호자_없음_또는_모두_실패(self):
-        for deliveries in ([], [{"kind": "alert", "status": "failed"}, {"kind": "re_alert", "status": "queued"}]):
+        for deliveries in (
+            [],
+            [{"kind": "alert", "status": "failed"}, {"kind": "re_alert", "status": "queued"}],
+            [{"kind": "alert", "status": "queued", "retry_pending": True}],
+        ):
             self.b.responses.append((202, {"alert_id": "al_1", "deliveries": deliveries}))
             self.assertFalse(self.api.create({"request_id": "rid"}).reached_guardian)
 

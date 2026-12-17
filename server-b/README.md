@@ -85,7 +85,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - **줄 만들기**: 시각이 있는 할 일은 회차마다 정한 시각(`due`) 줄 하나. 등록·손으로 추가·고치기·되돌리기 때 **오늘·내일 회차**까지 만들고, 스레드가 10분마다 채워서 날이 바뀌면 다음 날 줄이 생깁니다. 시각 미정·지난 시각·끝낸 회차는 만들지 않음
 - **고치기**: 날짜·시각·반복이 바뀌면 안 보낸 줄을 모두 취소하고 새로 예약. 그 회차가 이미 울렸으면 그날은 다시 울리지 않음
-- **등록 응답의 `reminder`**: **폰에 실제로 보내는 발송기(Expo 푸시, #50)가 없으면 늘 `false`** (`log`·`off`는 보내지 않으므로, A가 "알려 드릴게요"라고 하지 않게). 발송기가 있으면: 다음 알림이 오늘·내일 회차면 그 회차의 `due` 줄이 만들어졌을 때만 `true`, 모레 이후면 스레드가 그날 앞두고 채우므로 `true`, 시각 미정이면 `false`. 할 일과 알림 줄은 한 트랜잭션으로 커밋 (손으로 추가도 같음)
+- **등록 응답의 `reminder`**: Expo 발송기와 활성 기기 토큰이 있어야 `true`가 될 수 있습니다. 다음 알림이 오늘·내일 회차면 그 회차에 `due` 줄이 만들어져 있어야 하며, 모레 이후 회차는 스레드가 그날 앞두고 채웁니다. 시각 미정이면 `false`입니다. 할 일과 알림 줄은 한 트랜잭션으로 커밋합니다.
 - **보내기**: 때가 된 줄을 `FOR UPDATE SKIP LOCKED`로 하나씩 잠가 보냄 (서버가 둘이어도 한 번만). 줄마다 아래 순서 (**최대 한 번**: 약 알림이 두 번 가면 두 번 드실 수 있어서)
   1. 보내기 **전에** 줄을 `sent`로, `notification_deliveries`(subject_type `reminder`)를 `queued`로 넣고 커밋
   2. 보냄 (잠금 없이)
@@ -112,7 +112,16 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 ### 보내는 쪽 (`B_NOTIFIER`)
 - `log` (`CONNECT_ENV=dev`의 기본): 실제로 보내지 않고 로그만 남김. 줄은 `sent`로 적히므로 **로컬 확인용** (배포 기본은 `off`). **로그에는 제목(약 이름)·본문을 남기지 않음** (사용자·알림 ID만)
 - `off`: 스레드를 켜지 않음
-- Expo 푸시: Expo(EAS) 계정과 기기 푸시 토큰(`push_tokens`)이 생기면 `Sender`를 하나 더 만듦. 토큰이 없으면 `failed` + `NO_PUSH_TOKEN`으로 적고 다시 알림을 만들지 않음 (이미 들어 있음)
+- `expo`: 활성 기기에 Expo Push로 보냅니다. 토큰이 없으면 `failed`와 `NO_PUSH_TOKEN`을 기록합니다.
+
+### 보호자 기기 등록과 발송 확인 (#50)
+
+- `PUT /guardian/push-token`은 `user_id`, `platform` (`ios`/`android`), Expo `token`을 받고 `{"registered": true}`를 돌려줍니다. 같은 토큰을 다시 등록하면 마지막에 등록한 보호자 계정에 연결됩니다. 앱 로그인 연동 전에는 다른 앱 API와 마찬가지로 `CONNECT_ENV=dev`에서만 호출할 수 있습니다.
+- 기존 B DB에는 `006_expo_push_receipts.sql`을 적용하고 서버를 `B_NOTIFIER=expo`로 실행합니다. Expo 프로젝트에서 Push Security를 켰다면 서버 환경 변수 `EXPO_ACCESS_TOKEN`을 설정합니다. 앱 설정은 [앱 README](../app/README.md)를 참고하세요.
+- `notification_deliveries.status = 'sent'`는 Expo가 한 기기 이상에 대한 발송 요청을 접수했다는 뜻입니다. 실제 단말 수신이나 열람을 보장하지 않습니다. `expo_push_receipts`에는 기기별 Expo ticket과 APNs·FCM 처리 결과를 저장합니다. 첫 조회는 접수 15분 뒤에 합니다. 긴급 알림의 모든 ticket이 영수증에서 실패하면 해당 발송을 `failed`(`EXPO_RECEIPTS_FAILED`)로 바꿉니다. 처음 A 요청에 반환한 응답에는 이후의 영수증 결과가 소급 적용되지 않습니다. `DeviceNotRegistered` 토큰은 발송 대상에서 제외하고, 발송 뒤 새로 등록된 토큰은 유지합니다.
+- 보호자 토큰 등록만 제공하므로 Expo 모드에서 어르신 할 일 푸시는 현재 비활성입니다. 어르신 토큰이 없으면 등록 응답은 `reminder: false`, 발송 기록은 `NO_PUSH_TOKEN`입니다.
+- 긴급 알림 푸시의 Expo 유효 시간은 30분입니다. 기기가 그보다 오래 오프라인이면 푸시가 만료될 수 있습니다. 오래된 알림이 뒤늦게 울리는 것을 피하기 위한 설정이며, 보호자 앱의 알림 기록은 남습니다.
+- 발송 API가 `429`나 `5xx`를 반환하면 한 번 재시도합니다. 타임아웃처럼 접수 여부를 확인할 수 없으면 같은 푸시를 다시 보내지 않습니다. 푸시 영수증 조회는 24시간 동안 재시도합니다.
 
 ### mock과 다른 점
 - 저장이 DB라 **껐다 켜도 남습니다**. 할 일 ID는 `t_001`이 아니라 `t_1`처럼 DB 번호입니다
@@ -144,11 +153,11 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 
 - **severity 규칙** (서버가 정함): 사기 + `dismissed` → `medium`, 응급 + `no_response` → `high`. 그 밖은 A가 보낸 값 그대로. 4-1에 처음부터 선택이 들어 있으면 이 규칙을 먼저 적용
 - **보내는 법**: `high`는 긴급 푸시를 **방해 금지 시간에도 바로** 보내고 5분 뒤 재알림(`re_alert`) 줄을 예약. `medium`·후속(`follow_up`)은 일반 푸시이고 그 보호자의 방해 금지 시간이면 끝나는 시각까지 `queued`
-- **4-2로 바뀔 때**: `medium`→`high`(응급 무응답)면 그 알림의 안 보낸 줄을 취소하고 긴급으로 다시 보냄. 보호자가 처음 알림을 **받은 적이 있을 때만** "대답이 없으셔서 다시 알려 드려요."를 붙임. `high`→`medium`(사기 괜찮아요)이면 재알림 취소. `dismissed`면 보호자에게 후속 푸시 (응급 "괜찮다고 하셨어요", 사기 "확인은 필요 없다고 하셨어요")
+- **4-2로 바뀔 때**: `medium`→`high`(응급 무응답)면 안 보낸 줄을 취소하고 긴급으로 다시 보냅니다. 그 보호자에게 앞서 발송한 기록이 있을 때만 제목에 “다시 알림”을 붙입니다. `high`→`medium`(사기 괜찮아요)이면 재알림을 취소합니다. `dismissed`면 후속 푸시를 보내고 G5에서 반응을 확인할 수 있습니다.
 - **같은 `request_id`**: 4-1·4-2 모두 새로 만들거나 보내지 않고 **지금 상태**를 같은 모양으로 돌려줌 (그 사이 4-2로 severity가 바뀌었으면 바뀐 값). 다른 사용자·다른 알림에 쓴 `request_id`면 `400`
 - **보낸다고 하지 않음** (#90과 같은 원칙): 폰에 실제로 보내는 발송기(Expo 푸시, #50)가 없으면 `alert` 줄이 모두 `failed` + `NO_PUSH_SENDER`. A는 응급인데 `alert` 줄이 전부 `failed`(또는 보호자가 없어 `deliveries: []`)면 어르신께 119를 직접 안내
 - **처음 푸시는 요청 안에서** 보내고 커밋함 (트랜잭션 안에서 보내므로 커밋이 실패하면 두 번 갈 수 있음. 긴급 알림은 안 가는 것보다 두 번이 나아서 이 순서)
-- **잠금 화면**: 사기 푸시 본문은 `reason`까지, **응급 푸시 본문은 늘 "앱에서 바로 확인해 주세요"** (명세 4의 `category`·`stage`를 아직 저장하지 않아 세부 종류를 알 수 없음. 자해 응급의 `reason`이 잠금 화면에 뜨지 않게). 근거 발화는 푸시에 넣지 않음. 푸시 `data`는 `{"type": "guardian_alert", "alert_id", "senior_id", "kind"}`
+- **잠금 화면**에는 어르신 호칭, 알림 유형, 감지 시각을 표시합니다. 후속 푸시는 호칭과 함께 사기는 ‘이전 알림에 어르신 응답이 있어요’, 응급은 ‘이전 알림에 안심 소식이 있어요’를 표시합니다. 상세 사유, 근거 발화, 어르신의 실제 응답은 G5에서 확인합니다. 푸시 `data`는 `{"type": "guardian_alert", "alert_id", "senior_id", "kind"}`입니다.
 - **기다리던 줄** (할 일 알림과 같은 스레드): 재알림은 한 번. 보낼 때 **연결이 끊긴 보호자**(`UNLINKED`), **이미 `medium`으로 내려간 알림의 재알림**(`SEVERITY_LOWERED`), **30분 넘게 늦은 줄**(`STALE`, 서버가 꺼져 있었음)은 `canceled`
 - **G5 상세**: 근거 발화(`evidence`)는 어르신이 **긴급 알림 동의**(`consent_events`의 `emergency_alert`)를 했을 때만. 그 보호자의 발송 줄(`deliveries`)도 줌
 - **열어 본 기록**: 보호자 화면 문서의 "열어 본 기록" 규칙 그대로 (한 트랜잭션에서 그 보호자의 줄을 잠그고 → 안 보낸 줄 취소 → `opened_at`이 빈 보낸 줄에 지금 시각). 다시 열어도 처음 시각은 그대로. **G5 GET과 나눔**: 화면 데이터를 다시 불러오는 것(새로고침·재시도)이 열어 본 것으로 세지지 않게, 앱이 화면을 보여 준 뒤 한 번 부름 (mock과 같음)
@@ -203,7 +212,8 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `CONNECT_ENV` | `dev`면 로컬 개발. 기본(`prod`)은 아래 두 줄을 지킴 |
 | `B_SERVER_KEY` | A → B 서버끼리 키 (`Authorization: Bearer …`). `prod`에서는 없으면 켜지지 않음 |
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
-| `B_NOTIFIER` | 알림 스레드 (할 일 알림·긴급 알림의 미룬 줄과 재알림). `log`(로그만, `dev` 기본) / `off`(배포 기본) |
+| `B_NOTIFIER` | `expo`(Expo Push 및 영수증 조회) / `log`(로그만, `dev` 기본) / `off`(배포 기본) |
+| `EXPO_ACCESS_TOKEN` | Expo 프로젝트에서 Push Security를 켰을 때 사용하는 선택 설정 |
 
 **로그인(#4) 전이라 앱 API는 `CONNECT_ENV=dev`에서만 열립니다.** 지금은 `user_id`를 그대로 믿어서, 배포한 서버에서 열면 누구나 남의 할 일을 보고 끝낼 수 있기 때문입니다. `prod`에서는 `401 UNAUTHORIZED`이고, Supabase Auth 토큰 확인을 붙이면 엽니다 (`connect/main.py` `app_user_ref`).
 
@@ -229,6 +239,7 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/002_alerts_helpline.sql    # #109 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/003_report_delivery.sql    # #52 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_interest_response_snapshot.sql  # 관심사 응답 스냅샷 이전 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/006_expo_push_receipts.sql  # #50 전에 만든 DB
 ```
 
 | 파일 | 바꾸는 것 |
@@ -237,6 +248,7 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_interest_response_snaps
 | `002_alerts_helpline.sql` | `alerts.user_response` CHECK에 `helpline_requested` 추가 (#109). 안 넣으면 A가 109 선택을 보낼 때 500 |
 | `003_report_delivery.sql` | 보호자 요약 수신 시각, 주간 묶음, 발송 당시 공유 범위, 준비 실패 횟수 저장 (#52). 발송 준비가 3번 실패하면 해당 줄을 `REPORT_PREPARATION_FAILED`로 종료한다. PR 검증 중 이전 버전의 `003`을 적용한 DB에도 다시 실행할 수 있다. 기존 대기 줄은 발송기가 처음 처리할 때 예약하며, 발송 시각이 이미 지난 유료 일간 요약은 공유 범위를 저장해 앱에만 공개 |
 | `004_interest_response_snapshot.sql` | 관심사 요청 재시도 시 최초 응답을 재현할 수 있도록 목록 스냅샷을 저장 (#53) |
+| `006_expo_push_receipts.sql` | Expo ticket과 기기별 발송 영수증 저장 (#50) |
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
@@ -287,7 +299,7 @@ server-b/
 - [x] 할 일 상세·손으로 추가·고치기·지우기 (`docs/screens/senior-todos.md` "B 서버에 필요한 것")
 - [ ] 앱 T2~T4 화면 (#46)
 - [x] 알림 예약·보내기 (#47): `reminders` 줄, 서버 안 스레드, T6 버튼
-- [ ] Expo 푸시로 실제로 보내기, 앱 푸시 토큰 등록 API (#50, Expo 계정이 생기면)
+- [ ] #50 개발 빌드에서 Expo 푸시 수신과 상세 열기 확인
 - [x] 명세 4 긴급 알림, 보호자 G4·G5 API (#49)
 - [x] 명세 6·7 대화 사용량·사용자 조회
 - [x] 명세 3 하루 요약 받기 (#48)
