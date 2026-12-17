@@ -75,12 +75,13 @@ b-stack.md 0장 비교 그대로입니다.
 | --- | --- |
 | A 서버, B 서버 | **VM 한 대 (S)**에 A(8000)·B(8100)와 **Caddy**를 함께 둡니다. VM의 웹 포트는 하나라 Caddy가 받아서 경로 앞부분으로 나눕니다: `https://<VM>.apps.dauai.org/a/…` → A, `/b/…` → B. Caddy가 `/a`·`/b`를 떼고 넘겨서(`handle_path`) **서버 코드와 명세 경로는 그대로**이고, 앱은 서버 주소 환경 변수에 `/a`·`/b`까지 넣습니다. A의 systemd `EnvironmentFile`에 `PORT=8000`을 지정합니다 (코드 기본값은 8040). A가 B를 부를 때는 `http://127.0.0.1:8100`을 씁니다 |
 | 켜 두기·다시 켜기 | **systemd 서비스** (`Restart=always`). 안내서의 `nohup`은 VM을 다시 켜면 사라져서 쓰지 않습니다 |
-| 복약·할 일 알림, 긴급 알림 재알림, 요약 보내기 | 지금처럼 **B 서버 안의 스레드** (`B_NOTIFIER`) |
+| 복약·할 일 알림, 긴급 알림 재알림, 요약 보내기 | **B 서버 안의 스레드**에서 처리합니다. 배포 기본값 `B_NOTIFIER=off`에서는 이 스레드가 꺼집니다. [#127](https://github.com/Bae-Seung-Hwan/Senior_AI_companion/pull/127)이 머지되고 VM에 배포된 뒤, 보호자 기기에 푸시를 보내려면 B의 `.env`에 `B_NOTIFIER=expo`를 설정합니다 |
 | A의 못 보낸 알림 다시 보내기 (30초마다) | A 서버 안의 스레드 그대로 (#79). 큐는 `companion` 스키마 (2장) |
 | 하루 요약 만들기 | 같은 VM의 **systemd timer**(또는 cron). 현재 `companion.reports.batch`는 JSON 파일만 받습니다. `DATABASE_URL` 사용 시 대화 기록이 PostgreSQL에 저장되므로 A가 배치에 `companion` 스키마 조회를 추가하고 검증한 뒤 타이머를 켭니다 |
 | 배포 | **자동 배포가 없습니다.** `main` 머지 뒤 VM에서 `git pull` → `pip install -r requirements.txt` → `systemctl restart`. 시연 전에는 손으로, 자주 바뀌면 GitHub Actions에서 SSH로 같은 명령을 부르는 것을 붙입니다 |
-| 비밀값 (`DATABASE_URL`, `AUTH_JWKS_URL`, 서버 사이 키) | VM의 `.env` (systemd `EnvironmentFile`). 저장소에 올리지 않습니다 |
+| 비밀값 (`DATABASE_URL`, `AUTH_JWKS_URL`, 서버 사이 키) | VM의 `.env` (systemd `EnvironmentFile`)에 둡니다. Expo 프로젝트에서 [Push Security](https://docs.expo.dev/push-notifications/sending-notifications/#additional-security)를 켰다면 B의 `.env`에 `EXPO_ACCESS_TOKEN`도 설정합니다. 비밀값은 저장소에 올리지 않습니다 |
 
+- **Caddy 수신 포트**: `apps.dauai.org` 앞단에서 TLS를 종료하고 VM의 웹 포트로 HTTP 요청을 전달합니다. Caddyfile 사이트 주소는 학교 화면에 등록한 웹 포트에 맞춰 `http://:8080`처럼 씁니다 (8080은 예시). 인증서 관리는 학교 앞단에서 처리합니다. [Caddy 사이트 주소 설정](https://caddyserver.com/docs/caddyfile/concepts#addresses)
 - **A 공개 조건**: A는 기본적으로 루프백에서만 수신하며 앱 요청을 인증하지 않습니다. A가 Supabase JWT를 검증하고 요청의 사용자 ID가 토큰의 사용자와 일치하는지 확인할 때까지 A를 루프백에 두고 Caddy의 공개 `/a/` 라우트를 연결하지 않습니다.
 - **프록시 뒤 API 문서**: B는 `uvicorn connect.main:app --port 8100 --root-path /b`로 실행해 `/b/docs`가 `/b/openapi.json`을 읽도록 합니다. A의 CLI에는 `--root-path` 옵션이 없으므로 A 문서는 로컬에서 확인합니다. 프록시에서 A 문서가 필요해지면 실행 경로에 `root_path="/a"` 지원을 추가하고 `/a/docs`와 `/a/openapi.json`을 함께 확인합니다.
 - **요약 만드는 시각** (A 제안 반영): 만들기는 미리, 보내기는 B가 `report_send_time`에 합니다. 언제 몇 번 만들지는 A가 정합니다. VM 시간대를 `Asia/Seoul`로 두면 timer 시각을 KST로 적습니다 (Render cron은 UTC였음)
