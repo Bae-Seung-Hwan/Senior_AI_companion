@@ -655,6 +655,23 @@ curl "http://127.0.0.1:8042/regions?q=%EC%97%AD%EC%82%BC"   # 역삼
 - `name`(필수)·`display_name`은 20자까지. 기본 호칭(`name` + " 님")은 22자까지. `birth_year`는 1900~올해, `region_code`는 `GET /regions`에서 고른 값. 틀리면 `400 INVALID_REQUEST`, 보호자 계정이면 `403 NOT_SENIOR`
 - mock이 아는 동네는 역삼1동·역삼2동·해운대구 우1동 셋뿐
 
+### 보호자 초대·연결 (#40)
+
+**B 앱 API**입니다. 실제 B 서버와 같은 경로·모양·규칙입니다 (`server-b/README.md` "보호자 초대·연결").
+
+```bash
+curl -X POST http://127.0.0.1:8042/senior/guardian-invites -H "Content-Type: application/json" \
+  -d '{"user_id": "u_123", "relation": "아들"}'        # → 201 {code, expires_at, …}
+curl -X POST http://127.0.0.1:8042/guardian/invites/accept -H "Content-Type: application/json" \
+  -d '{"code": "K7Q2M9XA", "name": "김민수", "phone": "010-1111-2222"}'   # → 201 {guardian_id, senior_id, …}
+curl -X DELETE "http://127.0.0.1:8042/senior/guardians/u_789?user_id=u_123"   # → 남은 보호자 목록
+```
+
+- 코드는 8자, 72시간 뒤 만료, 한 번만. 없는 코드 `404 INVITE_NOT_FOUND`, 쓴 코드 `409 INVITE_USED`, 지난 코드 `410 INVITE_EXPIRED`
+- 수락하면 새 보호자 계정을 만들어 초대한 어르신에게만 연결. `user_id`(보호자)를 주면 그 계정으로 수락 (이미 연결이면 `409 ALREADY_LINKED`)
+- mock에는 보호자 실명 칸이 없어서 호칭을 안 적으면 "이름 님"을 호칭으로 둠
+- 끊으면 명세 7 `guardians`, `GET /senior/guardians`, `GET /guardian/seniors`에서 바로 빠짐
+
 ### 보호자 앱 어르신 호칭·번호: `GET /guardian/seniors?user_id=` (#51)
 
 **B 보호자 앱 API**입니다. 실제 B 서버와 같은 모양이라 보호자 홈(G1)이 호칭을, 요약 상세(G3)가 전화 버튼 번호를 여기서 가져갑니다.

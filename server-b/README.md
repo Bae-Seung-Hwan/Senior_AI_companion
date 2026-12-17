@@ -24,6 +24,9 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `GET /senior/profile?user_id=` | 앱 (프로필) | 내 이름·호칭·생년·동네 (#39) |
 | `PUT /senior/profile` | 앱 (프로필) | 프로필 고치기. 네 칸을 통째로 바꿈 (#39) |
 | `GET /regions?q=` | 앱 (가입·프로필) | 동네(행정동) 이름으로 찾기, 20개까지 (#39) |
+| `POST /senior/guardian-invites` | 앱 (내 보호자) | 보호자 초대 코드 만들기 (#40). `201` + `{invite_id, code, relation, expires_at}` (아래 "보호자 초대·연결") |
+| `DELETE /senior/guardians/{guardian_id}?user_id=` | 앱 (내 보호자) | 보호자 연결 끊기 (#40). `200` + 남은 보호자 목록 (`GET /senior/guardians`와 같은 모양) |
+| `POST /guardian/invites/accept` | 앱 (초대 받기) | 초대 수락, 처음이면 보호자 가입까지 (#40). `201` + `{guardian_id, senior_id, senior_name, relation, linked_at}` |
 | `POST /alerts` | A (서버 키) | 명세 4-1 긴급 알림. `202` + `{alert_id, severity, deliveries}` (아래 "긴급 알림") |
 | `PATCH /alerts/{alert_id}` | A (서버 키) | 명세 4-2 어르신의 선택. `200` + 같은 모양. 이미 대답한 알림이면 `409 ALREADY_RESPONDED`, 없으면 `404 NOT_FOUND` |
 | `POST /guardian-reports/daily` | A (서버 키) | 명세 3 하루 요약. `202` + `{report_id, shared_sections, deliveries}`. 보호자 앱에 이미 공개한 날짜면 `409 ALREADY_SENT` (아래 "하루 요약") |
@@ -215,7 +218,23 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 - 가입: 토큰이 있으면 그 `sub`를 `auth_identities`(`provider='supabase'`)에 넣어 이음. 같은 `sub`로 다시 가입하면 `409 ALREADY_SIGNED_UP` (동시에 눌러도 계정은 하나). `CONNECT_ENV=dev`에서 토큰 없이 부르면 `users`만 만들고 돌려준 `user_id`로 씀
 - 고치기: `PUT`이라 안 보낸 칸은 `null`로 바뀜 (`name`은 늘 필요). 바꾼 시각은 `users.profile_updated_at` (명세 7 `updated_at`)
 - 동네 찾기: `regions.name`에 `q`가 들어간 것. **`regions` 표는 아직 비어 있어서** 행정동 목록을 넣기 전에는 결과가 없음
-- 보호자 계정은 `403 NOT_SENIOR` (보호자 가입은 #40)
+- 보호자 계정은 `403 NOT_SENIOR` (보호자 가입은 아래 "보호자 초대·연결")
+
+## 보호자 초대·연결 (#40)
+
+표는 `schema.sql`에 있던 `guardian_invites`·`guardian_links`를 그대로 써서 **마이그레이션이 없습니다** (`connect/invites.py`).
+
+1. 어르신이 `POST /senior/guardian-invites` `{user_id, relation}` → `{"code": "K7Q2M9XA", "expires_at": "2026-12-06T10:00:00+09:00", …}`. `relation`(예: "딸", 20자까지)은 연결에 그대로 들어감. 앱은 코드와 수락 화면 링크를 휴대폰 공유 창(카카오톡 등)으로 보냄
+2. 자녀가 `POST /guardian/invites/accept` `{code, name, display_name, phone}`. 처음이면 같은 트랜잭션에서 `role = 'guardian'` 계정을 만들고 토큰의 `sub`를 `auth_identities`에 이음. 이미 보호자 계정이면(토큰의 사용자, dev에서는 `user_id`) 이름 칸은 무시
+3. 어르신이 `DELETE /senior/guardians/{guardian_id}` → 연결을 `revoked`(`revoked_at`, `revoked_by` = 어르신)로. 행은 지우지 않음
+
+- **코드**: 8자, 헷갈리는 글자(0·O·1·I·L) 없는 대문자·숫자. 띄어쓰기·하이픈·소문자로 적어도 받음. **72시간 뒤 만료, 한 번만** (`used_at`). 확인은 서버에서만
+- **연결 대상은 코드가 정함**: 본문에 어르신 id를 받지 않아서 초대한 어르신이 아닌 사람에게 붙을 수 없음
+- **실패하면 아무것도 남기지 않음**: 없는 코드 `404 INVITE_NOT_FOUND`(탈퇴한 어르신의 코드 포함), 쓴 코드 `409 INVITE_USED`, 지난 코드 `410 INVITE_EXPIRED`, 이미 연결된 보호자 `409 ALREADY_LINKED`(코드는 안 쓴 채로 남음), 어르신 계정 `403 NOT_GUARDIAN`, 이름 없음·틀린 번호 `400`. 이때 보호자 계정도 만들지 않음. 같은 코드를 동시에 내도 행을 잠가서 한 사람만 연결됨
+- **번호**: `phone`은 `010-1234-5678`처럼 적어도 E.164(`+821012345678`)로 바꿔 `users.phone`에 저장. 비우면 `null`. 연결된 어르신이 응급 때 이 번호로 전화함 (위 "보호자 번호")
+- **끊으면 바로 막힘**: 보호자 API(`/guardian/...`)와 요약·알림 발송이 모두 `status = 'active'` 연결만 보기 때문에, 끊은 다음 요청부터 그 어르신의 요약·알림이 안 보이고(`404`·빈 목록) 기다리던 발송은 보낼 때 `canceled`(`UNLINKED`)가 됨. 다시 초대해서 수락하면 새 연결 행이 생김
+- 보호자 수 제한은 없음. 쓰지 않은 초대 코드를 따로 취소하는 API도 없음 (기한이 지나면 못 씀)
+- 알림톡 초대(`invitee_phone`)는 아직 없음. 카톡 공유(링크)만
 
 ## 설정 (환경 변수)
 
@@ -230,7 +249,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `B_NOTIFIER` | `expo`(Expo Push 및 영수증 조회) / `log`(로그만, `dev` 기본) / `off`(배포 기본) |
 | `EXPO_ACCESS_TOKEN` | Expo 프로젝트에서 Push Security를 켰을 때 사용하는 선택 설정 |
 
-**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). `CONNECT_ENV=dev`에서는 토큰이 없거나 `AUTH_JWKS_URL`이 설정되지 않았을 때 `user_id`를 사용합니다. 배포에서는 유효한 토큰이 필요합니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(`POST /senior/signup`, #39)이 만듭니다. 옛 DB에는 `migrations/005_auth_identities_supabase.sql`을 넣습니다.
+**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). `CONNECT_ENV=dev`에서는 토큰이 없거나 `AUTH_JWKS_URL`이 설정되지 않았을 때 `user_id`를 사용합니다. 배포에서는 유효한 토큰이 필요합니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(`POST /senior/signup`, #39)과 보호자 초대 수락(`POST /guardian/invites/accept`, #40)이 만듭니다. 옛 DB에는 `migrations/005_auth_identities_supabase.sql`을 넣습니다.
 
 ## 로컬에서 띄우기
 
@@ -270,6 +289,7 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/008_users_profile_updated_a
 | `008_users_profile_updated_at.sql` | 어르신 프로필을 바꾼 시각 `users.profile_updated_at` 추가 (#39). 안 넣으면 `PUT /senior/profile`과 명세 7이 500 |
 
 `007`은 모임(#133)이 씁니다. 그 PR이 먼저 병합되지 않아도 `008`은 `007`과 상관없이 넣을 수 있습니다.
+보호자 초대·연결(#40)은 원래 스키마의 `guardian_invites`·`guardian_links`를 써서 더 넣을 것이 없습니다.
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
