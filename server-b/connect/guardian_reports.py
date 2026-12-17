@@ -72,6 +72,19 @@ def shared_with_guardian(conn, report_id: int, senior_id: int, guardian_id: int)
     return sent & shared(conn, senior_id)
 
 
+def has_pending_guardian(conn, report_id: int, guardian_ids: list[int]) -> bool:
+    """발송을 기다리는 줄이 있고 아직 요약이 공개되지 않은 보호자가 있는지 확인."""
+    return conn.execute(
+        f"""SELECT 1 FROM notification_deliveries d
+             WHERE d.subject_type = 'daily_report' AND d.kind = 'report'
+               AND d.subject_id = %s AND d.recipient_id = ANY(%s)
+             GROUP BY d.recipient_id
+            HAVING bool_or(d.status IN ('queued', 'scheduled')) AND NOT bool_or({REPORT_AVAILABLE})
+             LIMIT 1""",
+        (report_id, guardian_ids),
+    ).fetchone() is not None
+
+
 def guardian_detail(conn, guardian: User, report_ref: str) -> dict:
     """G3. 공유한 항목만 (mock report_mock.guardian_view와 같은 규칙). 아무것도 바꾸지 않음."""
     r = _visible_report(conn, guardian, report_ref)

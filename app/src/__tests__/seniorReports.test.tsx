@@ -29,7 +29,7 @@ jest.mock('expo-router', () => {
   const React = jest.requireActual('react');
   return {
     Stack: { Screen: () => null },
-    router: { push: (...a: unknown[]) => mockPush(...a), back: () => mockBack() },
+    router: { push: (...a: unknown[]) => mockPush(...a), back: () => mockBack(), canGoBack: () => true },
     useLocalSearchParams: () => mockParams,
     useFocusEffect: (run: () => void | (() => void)) => React.useEffect(run, [run]),
   };
