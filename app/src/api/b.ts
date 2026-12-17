@@ -388,6 +388,8 @@ export type GuardianAlert = {
   severity: 'high' | 'medium';
   userResponse: string;
   receivedAt: string;
+  /** 감지 시각 (어르신 시간대). 이전 응답에는 없을 수 있음 */
+  detectedAt?: string | null;
   /**
    * 보호자가 앱에서 처음 연 시각. null이면 아직 안 열어 봄.
    * undefined면 서버가 알려 주지 않음 (#76 전의 mock)
@@ -401,6 +403,7 @@ type AlertRow = {
   severity: 'high' | 'medium';
   user_response: string;
   received_at: string;
+  detected_at?: string | null;
   opened_at?: string | null;
 };
 
@@ -411,6 +414,7 @@ function alertFromRow(a: AlertRow): GuardianAlert {
     severity: a.severity,
     userResponse: a.user_response,
     receivedAt: a.received_at,
+    ...(a.detected_at !== undefined && { detectedAt: a.detected_at }),
     ...(a.opened_at !== undefined && { openedAt: a.opened_at }),
   };
 }

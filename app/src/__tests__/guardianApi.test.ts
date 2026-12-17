@@ -73,7 +73,7 @@ describe('fetchAlerts (B GET /guardian/seniors/{id}/alerts)', () => {
     });
     await expect(fetchAlerts('u_789', 'u_123')).resolves.toEqual([
       { alertId: 'al_002', type: 'fraud', severity: 'medium', userResponse: 'pending',
-        receivedAt: '2026-11-27T15:00:01+09:00', openedAt: null },
+        detectedAt: '2026-11-27T15:00:00+09:00', receivedAt: '2026-11-27T15:00:01+09:00', openedAt: null },
     ]);
     expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8049/guardian/seniors/u_123/alerts?user_id=u_789');
   });
