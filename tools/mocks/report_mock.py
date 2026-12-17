@@ -26,8 +26,8 @@ MVP 보호자 전송은 앱 푸시만 한다 (2026-11-24 A·B 합의). 그래서
     POST /guardian/reports/{report_id}/opened                 보호자가 G3을 봄 {"user_id": "u_789"}
     GET  /guardian/preferences?user_id=u_789                 보호자 요약 수신 시각
     PUT  /guardian/preferences                              보호자 요약 수신 시각 설정
-    GET  /senior/reports?user_id=u_123                        어르신 앱 R2 (#30, B 앱 API 가칭)
-    GET  /senior/reports/{report_id}?user_id=u_123            어르신 앱 R1 (#30, B 앱 API 가칭)
+    GET  /senior/reports?user_id=u_123                        어르신 앱 R2 (실제 B와 같은 모양, #121)
+    GET  /senior/reports/{report_id}?user_id=u_123            어르신 앱 R1 (실제 B와 같은 모양, #121)
     GET  /health                                    살아 있는지 확인
 
 테스트용 헤더 (mock 전용, 명세에는 없음):
@@ -327,7 +327,7 @@ class Store:
             r["opened_at"] = r["opened_at"] or self.clock().isoformat()
             return 200, {"report_id": r["report_id"], "opened_at": r["opened_at"]}
 
-    # --- 어르신 앱 API (#30 구성안 docs/screens/senior-reports.md "B 서버에 필요한 것", B 앱 API 가칭) ---
+    # --- 어르신 앱 API (#30 구성안 docs/screens/senior-reports.md "B 서버에 필요한 것", 실제 B와 같은 경로) ---
 
     @staticmethod
     def _require_senior(user_id):

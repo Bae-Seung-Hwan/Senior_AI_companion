@@ -21,6 +21,13 @@ from .users import User
 
 
 def for_senior(conn, senior: User) -> dict:
+    return {"guardians": [
+        {**link, "guardian_id": to_ref("u", link["guardian_id"])}
+        for link in senior_links(conn, senior.id)
+    ]}
+
+
+def senior_links(conn, senior_id: int) -> list[dict]:
     rows = conn.execute(
         """
         SELECT l.guardian_id, l.relation, g.name, g.display_name, g.phone
@@ -29,13 +36,13 @@ def for_senior(conn, senior: User) -> dict:
          WHERE l.senior_id = %s AND l.status = 'active'
          ORDER BY l.linked_at, l.id
         """,
-        (senior.id,),
+        (senior_id,),
     ).fetchall()
-    return {"guardians": [
-        {"guardian_id": to_ref("u", r["guardian_id"]), "relation": _text(r["relation"]),
+    return [
+        {"guardian_id": r["guardian_id"], "relation": _text(r["relation"]),
          "display_name": _text(r["display_name"]) or _honorific(r["name"]), "phone": _text(r["phone"])}
         for r in rows
-    ]}
+    ]
 
 
 def _honorific(name: str | None) -> str | None:
