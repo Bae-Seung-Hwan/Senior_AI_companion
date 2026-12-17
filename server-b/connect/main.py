@@ -325,18 +325,18 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
 
     @app.get("/senior/reports")
     def list_senior_reports(
+        subject: AppSubject,
         conn: Db,
-        settings: Conf,
         user_id: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 60,
         before: date | None = None,
     ):
-        user = reports.require_senior(load_user(conn, app_user_ref(user_id, settings)))
+        user = reports.require_senior(load_user(conn, app_user_ref(conn, subject, user_id)))
         return senior_reports.senior_list(conn, user, limit=limit, before=before)
 
     @app.get("/senior/reports/{report_id}")
-    def senior_report_detail(report_id: str, conn: Db, settings: Conf, user_id: str | None = None):
-        user = reports.require_senior(load_user(conn, app_user_ref(user_id, settings)))
+    def senior_report_detail(report_id: str, subject: AppSubject, conn: Db, user_id: str | None = None):
+        user = reports.require_senior(load_user(conn, app_user_ref(conn, subject, user_id)))
         return senior_reports.senior_detail(conn, user, report_id)
 
     @app.get("/usage/{user_id}/today", dependencies=[Depends(require_server_key)])

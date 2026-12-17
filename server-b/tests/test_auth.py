@@ -77,11 +77,22 @@ def test_POST_본문의_user_id도_무시(prod):
     ("/senior/interests", "sb-123", "u_789"),
     ("/senior/sharing", "sb-123", "u_789"),
     ("/guardian/preferences", "sb-789", "u_123"),
+    ("/senior/reports", "sb-123", "u_789"),
+    ("/guardian/seniors/u_123/reports", "sb-789", "u_123"),
 ])
 def test_app_routes_use_token_identity(prod, path, subject, other_user):
     params = {"user_id": other_user}
     assert error(prod.get(path, params=params)) == (401, "UNAUTHORIZED")
     res = prod.get(path, params=params, headers=bearer(token(subject)))
+    assert res.status_code == 200, res.text
+
+
+def test_어르신_요약_상세도_토큰의_사용자로(prod, db):
+    from test_guardian_reports import report
+    rid = report(db, "2026-12-02", status=None, brief="요약")
+    params = {"user_id": "u_789"}
+    assert error(prod.get(f"/senior/reports/{rid}", params=params)) == (401, "UNAUTHORIZED")
+    res = prod.get(f"/senior/reports/{rid}", params=params, headers=bearer(token("sb-123")))
     assert res.status_code == 200, res.text
 
 
