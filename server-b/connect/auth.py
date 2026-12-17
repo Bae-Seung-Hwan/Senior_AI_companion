@@ -17,6 +17,7 @@ from .errors import ApiError
 PROVIDER = "supabase"
 JWKS_TTL = 300
 JWKS_REFRESH_INTERVAL = 30
+JWKS_FETCH_TIMEOUT = 5
 JWT_LEEWAY = 30
 
 
@@ -30,7 +31,7 @@ def unauthorized() -> ApiError:
 
 class JwksClient(jwt.PyJWKClient):
     def __init__(self, url: str):
-        super().__init__(url, cache_jwk_set=False, timeout=5)
+        super().__init__(url, cache_jwk_set=False, timeout=JWKS_FETCH_TIMEOUT)
         self._lock = Lock()
         self._snapshot: tuple[float, dict[str, jwt.PyJWK]] = (0, {})
         self._retry_at = 0
@@ -40,8 +41,10 @@ class JwksClient(jwt.PyJWKClient):
         expires_at, keys = self._snapshot
         if monotonic() < expires_at and kid in keys:
             return keys[kid]
-        # Only one request fetches keys. Fresh cached keys remain available during refresh.
-        if not self._lock.acquire(blocking=False):
+        # Only one request fetches keys. Requests for an expired cached key can
+        # wait for the refresh while unknown kids still take the nonblocking path.
+        wait = JWKS_FETCH_TIMEOUT if kid in keys else 0
+        if not self._lock.acquire(timeout=wait):
             raise auth_unavailable()
         try:
             now = monotonic()

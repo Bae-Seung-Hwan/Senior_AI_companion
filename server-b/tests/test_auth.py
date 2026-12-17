@@ -3,6 +3,8 @@
 import json
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import jwt
 import pytest
@@ -71,6 +73,18 @@ def test_POST_본문의_user_id도_무시(prod):
     assert res.status_code == 201, res.text
 
 
+@pytest.mark.parametrize(("path", "subject", "other_user"), [
+    ("/senior/interests", "sb-123", "u_789"),
+    ("/senior/sharing", "sb-123", "u_789"),
+    ("/guardian/preferences", "sb-789", "u_123"),
+])
+def test_app_routes_use_token_identity(prod, path, subject, other_user):
+    params = {"user_id": other_user}
+    assert error(prod.get(path, params=params)) == (401, "UNAUTHORIZED")
+    res = prod.get(path, params=params, headers=bearer(token(subject)))
+    assert res.status_code == 200, res.text
+
+
 @pytest.mark.parametrize("bad", [
     token(key=OTHER),  # 다른 키로 서명
     token(kid="k-unknown"),  # JWKS에 없는 키
@@ -120,6 +134,48 @@ def test_key_rotation_after_refresh_interval(prod, fake_jwks, monkeypatch):
     assert error(prod.get("/senior/todos", headers=rotated)) == (401, "UNAUTHORIZED")
     now += auth.JWKS_REFRESH_INTERVAL
     assert prod.get("/senior/todos", headers=rotated).status_code == 200
+    assert error(prod.get("/senior/todos", headers=bearer(token()))) == (401, "UNAUTHORIZED")
+
+
+def test_concurrent_requests_with_known_key_wait_for_expired_jwks_refresh(prod, fake_jwks, monkeypatch):
+    now = 100.0
+    refresh_started = Event()
+    finish_refresh = Event()
+    concurrent_lookup = Event()
+    fetches = 0
+
+    def fetch(self):
+        nonlocal fetches
+        fetches += 1
+        if fetches == 2:
+            refresh_started.set()
+            assert finish_refresh.wait(timeout=5)
+        return fake_jwks
+
+    def lookup_time():
+        if refresh_started.is_set():
+            concurrent_lookup.set()
+        return now
+
+    monkeypatch.setattr(auth, "monotonic", lookup_time)
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", fetch)
+    headers = bearer(token())
+    assert prod.get("/senior/todos", headers=headers).status_code == 200
+    now += auth.JWKS_TTL
+
+    with ThreadPoolExecutor(max_workers=2) as requests:
+        refreshing = requests.submit(prod.get, "/senior/todos", headers=headers)
+        try:
+            assert refresh_started.wait(timeout=5)
+            concurrent = requests.submit(prod.get, "/senior/todos", headers=headers)
+            assert concurrent_lookup.wait(timeout=5)
+            with pytest.raises(TimeoutError):
+                concurrent.result(timeout=0.2)
+        finally:
+            finish_refresh.set()
+        assert refreshing.result(timeout=5).status_code == 200
+        assert concurrent.result(timeout=5).status_code == 200
+    assert fetches == 2
 
 
 def test_small_clock_skew_is_allowed(prod):

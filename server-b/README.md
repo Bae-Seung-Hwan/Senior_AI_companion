@@ -207,7 +207,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본 `http://localhost:8081` |
 | `B_NOTIFIER` | 알림 스레드 (할 일 알림·긴급 알림의 미룬 줄과 재알림). `log`(로그만, `dev` 기본) / `off`(배포 기본) |
 
-**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). `CONNECT_ENV=dev`에서는 토큰이 없거나 `AUTH_JWKS_URL`이 설정되지 않았을 때 `user_id`를 사용합니다. 배포에서는 유효한 토큰이 필요합니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(#39)이 만듭니다. 옛 DB에는 `migrations/005_auth_identities_supabase.sql`을 넣습니다. `003`과 `004`는 각각 #123과 #127에서 사용하는 번호입니다. `005`는 두 변경에 의존하지 않으므로 PR 병합 순서와 관계없이 적용할 수 있습니다.
+**앱 API 사용자 (#4)**: `Authorization: Bearer <JWT>`가 있으면 토큰의 `sub`를 `auth_identities`(`provider='supabase'`)로 찾아 그 사용자로 봅니다 (본문·쿼리의 `user_id`는 무시). `CONNECT_ENV=dev`에서는 토큰이 없거나 `AUTH_JWKS_URL`이 설정되지 않았을 때 `user_id`를 사용합니다. 배포에서는 유효한 토큰이 필요합니다 (`connect/auth.py`, `connect/main.py` `app_user_ref`). `auth_identities` 행은 가입(#39)이 만듭니다. 옛 DB에는 `migrations/005_auth_identities_supabase.sql`을 넣습니다.
 
 ## 로컬에서 띄우기
 
@@ -231,6 +231,7 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/001_todos_repeat_dup.sql   
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/002_alerts_helpline.sql    # #109 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/003_report_delivery.sql    # #52 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_interest_response_snapshot.sql  # 관심사 응답 스냅샷 이전 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/005_auth_identities_supabase.sql   # JWT 인증 이전 DB
 ```
 
 | 파일 | 바꾸는 것 |
@@ -239,6 +240,9 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_interest_response_snaps
 | `002_alerts_helpline.sql` | `alerts.user_response` CHECK에 `helpline_requested` 추가 (#109). 안 넣으면 A가 109 선택을 보낼 때 500 |
 | `003_report_delivery.sql` | 보호자 요약 수신 시각, 주간 묶음, 발송 당시 공유 범위, 준비 실패 횟수 저장 (#52). 발송 준비가 3번 실패하면 해당 줄을 `REPORT_PREPARATION_FAILED`로 종료한다. PR 검증 중 이전 버전의 `003`을 적용한 DB에도 다시 실행할 수 있다. 기존 대기 줄은 발송기가 처음 처리할 때 예약하며, 발송 시각이 이미 지난 유료 일간 요약은 공유 범위를 저장해 앱에만 공개 |
 | `004_interest_response_snapshot.sql` | 관심사 요청 재시도 시 최초 응답을 재현할 수 있도록 목록 스냅샷을 저장 (#53) |
+| `005_auth_identities_supabase.sql` | 앱 JWT의 Supabase 계정을 연결할 수 있도록 `auth_identities.provider`에 `supabase`를 추가 (#4) |
+
+다음 마이그레이션은 Expo 푸시가 `006` (#127), 모임이 `007` (#133)로 예정되어 있습니다.
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다
 - A: `python -m companion.api_server --todos-url http://127.0.0.1:8100 --alerts-url http://127.0.0.1:8100 --users-url http://127.0.0.1:8100` (할 일·긴급 알림·사용량·사용자). A는 환경 변수 `B_SERVER_KEY`가 있으면 `Authorization: Bearer`로 보내므로, B를 키와 함께 띄웠으면 A에도 같은 값을 줍니다 (`CONNECT_ENV=dev`에서 키 없이 띄우면 둘 다 필요 없음)
