@@ -36,6 +36,9 @@
     GET    /senior/profile?user_id=…                       내 프로필: 이름·호칭·생년·동네 (#39, 앱)
     PUT    /senior/profile                                 프로필 고치기 (#39, 앱)
     GET    /regions?q=…                                    동네(행정동) 찾기 (#39, 앱)
+    POST   /senior/guardian-invites                        보호자 초대 코드 만들기 (#40, 앱)
+    DELETE /senior/guardians/{guardian_id}?user_id=…       보호자 연결 끊기 (#40, 앱)
+    POST   /guardian/invites/accept                        초대 수락, 처음이면 보호자 가입 (#40, 앱)
     GET    /senior/interests?user_id=…                     내 관심사 (본인만, 앱)
     DELETE /senior/interests?user_id=…&name=…              관심사 지우기 (본인, 앱)
     GET    /health                                         살아 있는지
@@ -66,6 +69,7 @@ from . import (
     guardian_reports,
     guardians,
     interests,
+    invites,
     profile,
     reminders,
     report_delivery,
@@ -278,6 +282,25 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         # 응급 때 앱이 "보호자분께 전화하기"로 여는 번호 (#103). 명세 7이 아니라 앱 API로만 줌
         user = require_senior(load_user(conn, app_user_ref(conn, subject, user_id)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
         return guardians.for_senior(conn, user)
+
+    # ─── 보호자 초대·연결 (#40) ───
+
+    @app.post("/senior/guardian-invites")
+    def create_invite(body: Body, subject: AppSubject, conn: Db, now: Now):
+        user = require_senior(load_user(conn, app_user_ref(conn, subject, body.get("user_id"))),
+                              "어르신 계정만 보호자를 초대할 수 있습니다")
+        return JSONResponse(invites.create(conn, user, body, now), status_code=201)
+
+    @app.delete("/senior/guardians/{guardian_id}")
+    def disconnect_guardian(guardian_id: str, subject: AppSubject, conn: Db, now: Now, user_id: str | None = None):
+        user = require_senior(load_user(conn, app_user_ref(conn, subject, user_id)),
+                              "어르신 계정만 보호자 연결을 끊을 수 있습니다")
+        return invites.disconnect(conn, user, guardian_id, now)
+
+    @app.post("/guardian/invites/accept")
+    def accept_invite(body: Body, subject: AppSubject, conn: Db, now: Now):
+        # 연결할 어르신은 초대 코드로만 정함. 토큰이 있으면 본문의 user_id는 쓰지 않음
+        return JSONResponse(invites.accept(conn, subject, body.get("user_id"), body, now), status_code=201)
 
     # ─── 가입·프로필 (#39) ───
 
