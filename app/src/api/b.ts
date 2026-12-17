@@ -516,3 +516,61 @@ export async function setSharing(userId: string, item: SharingItem, on: boolean)
     await sendJson<SharingRow>('PATCH', `${Api.user}/senior/sharing`, { user_id: userId, sharing: { [item]: on } }),
   );
 }
+
+/** 어르신 프로필 (#39). 이름은 실명(필수), 호칭은 AI·보호자 화면이 부르는 말 (예: "김영자 님") */
+export type Profile = {
+  userId: string;
+  name: string;
+  displayName: string | null;
+  birthYear: number | null;
+  regionCode: string | null;
+  regionName: string | null;
+};
+export type ProfileFields = Pick<Profile, 'name' | 'displayName' | 'birthYear' | 'regionCode'>;
+
+type ProfileRow = {
+  user_id: string;
+  name: string;
+  display_name: string | null;
+  birth_year: number | null;
+  region_code: string | null;
+  region_name: string | null;
+};
+const toProfile = (r: ProfileRow): Profile => ({
+  userId: r.user_id,
+  name: r.name,
+  displayName: r.display_name,
+  birthYear: r.birth_year,
+  regionCode: r.region_code,
+  regionName: r.region_name,
+});
+const profileBody = (f: ProfileFields) => ({
+  name: f.name,
+  display_name: f.displayName,
+  birth_year: f.birthYear,
+  region_code: f.regionCode,
+});
+
+/** 어르신 가입. B `POST /senior/signup`. 이미 가입한 로그인이면 `409 ALREADY_SIGNED_UP` */
+export async function signUpSenior(fields: ProfileFields): Promise<Profile> {
+  return toProfile(await sendJson<ProfileRow>('POST', `${Api.user}/senior/signup`, profileBody(fields)));
+}
+
+/** 내 프로필. B `GET /senior/profile?user_id=` */
+export async function fetchProfile(userId: string): Promise<Profile> {
+  return toProfile(await getJson<ProfileRow>(`${Api.user}/senior/profile?user_id=${encodeURIComponent(userId)}`));
+}
+
+/** 프로필 고치기. B `PUT /senior/profile` (네 칸을 통째로 보냄) */
+export async function saveProfile(userId: string, fields: ProfileFields): Promise<Profile> {
+  return toProfile(
+    await sendJson<ProfileRow>('PUT', `${Api.user}/senior/profile`, { user_id: userId, ...profileBody(fields) }),
+  );
+}
+
+export type Region = { code: string; name: string };
+
+/** 동네(행정동) 찾기. B `GET /regions?q=` */
+export async function searchRegions(q: string): Promise<Region[]> {
+  return (await getJson<{ regions: Region[] }>(`${Api.user}/regions?q=${encodeURIComponent(q)}`)).regions;
+}
