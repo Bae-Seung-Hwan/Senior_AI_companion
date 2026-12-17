@@ -35,7 +35,7 @@ export async function loadHome(guardianId: string, seniorId: string) {
 
 /**
  * G1 보호자 홈 (#51, 구성안 `docs/screens/guardian.md`).
- * 진행 중 긴급 알림 배너(누르면 G5) + 어르신께 전화 + 요약 목록(누르면 G3).
+ * 진행 중 긴급 알림 배너와 최근 요약에서 상세로, 지난 요약과 긴급 알림 기록에서 목록으로 이동.
  * 호칭·번호는 `GET /guardian/seniors`. 번호가 없으면 전화 버튼을 누를 때 안내.
  */
 export default function GuardianHome() {
@@ -46,6 +46,7 @@ export default function GuardianHome() {
   if (state.status === 'error') return <Screen><LoadFailed onRetry={reload} /></Screen>;
 
   const { senior, reports, alerts } = state.data;
+  const latestReport = reports[0];
   const name = seniorName(senior?.seniorName ?? null);
   const open = ongoingAlerts(alerts);
   const today = todayIn();
@@ -70,21 +71,20 @@ export default function GuardianHome() {
       <CallButton label="어르신께 전화" number={senior?.phone ?? null} hint="휴대폰 전화 앱을 엽니다" />
       <LinkButton label="요약 받는 시간 설정" onPress={() => router.push('/guardian/settings')} />
 
-      {reports.length === 0 ? (
-        <Txt variant="secondary">아직 받은 하루 요약이 없어요</Txt>
+      {latestReport ? (
+        <Card
+          label={`${dateLabel(latestReport.date, today)} 하루 요약 보기: ${latestReport.brief}`}
+          onPress={() => router.push({ pathname: '/guardian/reports/[id]', params: { id: latestReport.reportId } })}
+        >
+          <Txt variant="secondary">{dateLabel(latestReport.date, today)} 하루 요약</Txt>
+          <Txt variant="large">{latestReport.brief}</Txt>
+          <Txt variant="secondary">요약 보기 ›</Txt>
+        </Card>
       ) : (
-        reports.map((r) => (
-          <Card
-            key={r.reportId}
-            label={`${dateLabel(r.date, today)} 하루 요약 보기: ${r.brief}`}
-            onPress={() => router.push({ pathname: '/guardian/reports/[id]', params: { id: r.reportId } })}
-          >
-            <Txt variant="secondary">{dateLabel(r.date, today)} 하루 요약</Txt>
-            <Txt variant="large">{r.brief}</Txt>
-            <Txt variant="secondary">요약 보기 ›</Txt>
-          </Card>
-        ))
+        <Txt variant="secondary">아직 받은 하루 요약이 없어요</Txt>
       )}
+      <LinkButton label="지난 요약" onPress={() => router.push('/guardian/reports')} />
+      <LinkButton label="긴급 알림 기록" onPress={() => router.push('/guardian/alerts')} />
     </Screen>
   );
 }
