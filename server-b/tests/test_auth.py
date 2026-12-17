@@ -85,6 +85,13 @@ def test_app_routes_use_token_identity(prod, path, subject, other_user):
     assert res.status_code == 200, res.text
 
 
+def test_푸시_토큰_등록도_토큰의_보호자로(prod, db):
+    body = {"user_id": "u_123", "platform": "android", "token": "ExpoPushToken[auth]"}
+    assert error(prod.put("/guardian/push-token", json=body)) == (401, "UNAUTHORIZED")
+    assert prod.put("/guardian/push-token", json=body, headers=bearer(token("sb-789"))).json() == {"registered": True}
+    assert db.execute("SELECT user_id FROM push_tokens").fetchall() == [(789,)]
+
+
 @pytest.mark.parametrize("bad", [
     token(key=OTHER),  # 다른 키로 서명
     token(kid="k-unknown"),  # JWKS에 없는 키

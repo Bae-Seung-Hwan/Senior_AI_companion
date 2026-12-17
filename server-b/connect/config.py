@@ -8,17 +8,16 @@
 | `CORS_ORIGINS` | 웹으로 띄운 앱 주소 (쉼표로 여럿). 기본은 Expo 웹 개발 주소 |
 | `AUTH_JWKS_URL` | 앱 로그인 토큰(JWT, ES256)을 확인할 공개 키 주소 (#4, 예: `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`). 없으면 토큰을 받지 않아서 배포에서는 앱 API가 401 |
 | `AUTH_JWT_AUDIENCE` | 토큰의 `aud`. 기본 `authenticated` (Supabase가 로그인한 사용자 토큰에 넣는 값) |
-| `B_NOTIFIER` | 할 일 알림 스레드 (#47). `log`: 보낼 때가 되면 로그만 남김 (`dev`의 기본), `off`: 켜지 않음 (그 밖의 기본). Expo 푸시는 계정이 생기면. **`log`·`off`는 폰에 보내지 않아서** 등록 응답의 `reminder`는 늘 false |
+| `B_NOTIFIER` | `expo`: Expo Push 발송, `log`: 로그만 (`dev`의 기본), `off`: 끔 (그 밖의 기본) |
+| `EXPO_ACCESS_TOKEN` | Expo 프로젝트에서 Push Security를 켠 경우 사용하는 서버 전용 토큰 |
 """
 
 import os
 from dataclasses import dataclass
 
 DEFAULT_CORS = ("http://localhost:8081", "http://127.0.0.1:8081")
-NOTIFIERS = ("off", "log")
-# 폰에 실제로 보내는 발송기. 아직 없음 (Expo 푸시가 생기면 "expo"). 이게 아니면 A에게 reminder: false를 줌:
-# "알려 드릴게요"라고 했는데 폰이 안 울리면 안 되므로 (#90 A 재리뷰)
-DELIVERING: frozenset[str] = frozenset()
+NOTIFIERS = ("off", "log", "expo")
+DELIVERING = frozenset({"expo"})
 
 
 class ConfigError(RuntimeError):
@@ -34,6 +33,7 @@ class Settings:
     auth_jwks_url: str | None = None
     auth_jwt_audience: str = "authenticated"
     notifier: str = "off"  # 테스트에서 create_app(Settings(...))으로 만들 때는 스레드를 켜지 않음
+    expo_access_token: str | None = None
 
     def __post_init__(self):
         if not self.database_url:
@@ -62,4 +62,5 @@ def load_settings(env=os.environ) -> Settings:
         cors_origins=tuple(o.strip() for o in origins.split(",") if o.strip()) if origins else DEFAULT_CORS,
         # 배포에서는 기본으로 끔: log는 보내지 않고 줄을 "보냄"으로 적어서, 켜 두면 기록만 보냄이 되고 폰은 안 울림
         notifier=env.get("B_NOTIFIER") or ("log" if dev else "off"),
+        expo_access_token=env.get("EXPO_ACCESS_TOKEN") or None,
     )

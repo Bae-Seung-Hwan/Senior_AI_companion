@@ -94,3 +94,12 @@ def test_005_옛_DB에_넣으면_새로_만든_DB와_같은_CHECK(db):
     assert checks(db, "auth_identities") == fresh
     migrate(db, "005_auth_identities_supabase.sql")  # 두 번 넣어도 같음
     assert checks(db, "auth_identities") == fresh
+
+
+def test_006_기존_DB에_푸시_영수증_테이블을_추가(db):
+    query = "SELECT indexdef FROM pg_indexes WHERE tablename = 'expo_push_receipts' ORDER BY indexname"
+    fresh = db.execute(query).fetchall()
+    db.execute("DROP TABLE expo_push_receipts")
+    migrate(db, "006_expo_push_receipts.sql")
+    migrate(db, "006_expo_push_receipts.sql")
+    assert db.execute(query).fetchall() == fresh
