@@ -45,7 +45,9 @@ class AlertResult:
     def reached_guardian(self) -> bool:
         """보호자에게 긴급 푸시가 갔거나 갈 예정인지. 보호자가 없거나 전부 실패했으면 False (명세 4-1)."""
         deliveries = (self.body or {}).get("deliveries") or []
-        return any(isinstance(d, dict) and d.get("kind") == "alert" and d.get("status") in ("sent", "queued")
+        return any(isinstance(d, dict) and d.get("kind") == "alert" and (
+            d.get("status") == "sent" or (d.get("status") == "queued" and not d.get("retry_pending"))
+        )
                    for d in deliveries)
 
 

@@ -1,11 +1,8 @@
-"""푸시 한 건과 보내는 쪽 (할 일 알림 #47, 긴급 알림 #49가 같이 씀).
-
-실제로 폰에 보내는 Sender는 아직 없음 (Expo 계정·기기 푸시 토큰이 생기면 Expo 푸시 API로, #50).
-지금은 로그만 남기는 LogSender. 로그에는 제목·본문(약 이름, 사기·응급 내용)을 남기지 않음.
-"""
+"""할 일, 하루 요약, 긴급 알림이 공유하는 발송 인터페이스."""
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Protocol
 
 log = logging.getLogger("connect.notifier")
@@ -18,6 +15,14 @@ class Push:
     title: str
     body: str
     data: dict = field(default_factory=dict)  # 앱이 T6을 열 때 쓰는 값 (reminder_id, todo_id, occurrence_date, …)
+    urgent: bool = False
+
+
+@dataclass(frozen=True)
+class ExpoAttempt:
+    started_at: datetime
+    tickets: tuple[tuple[str, str], ...]  # (Expo ticket ID, push token)
+    invalid_tokens: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -25,6 +30,7 @@ class SendResult:
     ok: bool
     error_code: str | None = None
     provider_message_id: str | None = None
+    expo: ExpoAttempt | None = None
 
 
 class Sender(Protocol):

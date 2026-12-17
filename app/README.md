@@ -59,6 +59,13 @@ EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
 **푸시 알림·결제·음성 인식**은 Expo Go에서 제대로 안 됩니다. 그 기능을 붙일 때는 development build(`npx eas-cli@latest build --profile development`)로 시험합니다.
 대화 화면의 음성 인식(`expo-speech-recognition`)은 Expo Go에 없어서 **폰에서는 development build에서만** 됩니다. 웹은 브라우저 음성 인식(Chrome)을 씁니다.
 
+## 보호자 푸시 시험 (#50)
+
+1. [Expo 푸시 설정](https://docs.expo.dev/push-notifications/push-notifications-setup/)에 따라 개발 빌드를 Expo 프로젝트에 연결하고 Android FCM v1 또는 iOS APNs 자격 증명을 설정합니다. Android 빌드에서 `GOOGLE_SERVICES_JSON`에 `google-services.json` 파일 경로를 지정합니다. Expo 프로젝트 ID를 빌드 설정에서 읽지 못할 때는 `.env.local`에 `EXPO_PUBLIC_EAS_PROJECT_ID`를 넣습니다.
+2. [B 서버](../server-b/README.md)에 마이그레이션 `004`를 적용하고 `CONNECT_ENV=dev`, `B_NOTIFIER=expo`로 실행합니다. `.env.local`의 `EXPO_PUBLIC_PUSH_URL`, `EXPO_PUBLIC_ALERT_URL`, `EXPO_PUBLIC_REPORT_URL`에 휴대폰에서 접근 가능한 B 서버 주소를 넣습니다.
+3. 개발 빌드에서 보호자 홈의 **이 휴대폰에서 보호자 알림 받기**를 누르고 알림을 허용합니다. 긴급 알림은 G5, 일간 요약은 G3, 주간 알림은 보호자 홈을 엽니다. 앱이 닫힌 상태와 열린 상태에서 각각 눌러 봅니다.
+4. `high` 알림의 긴급 채널과 `medium`·요약의 일반 채널을 확인합니다. 기기의 방해 금지 예외는 OS에서 사용자가 허용한 설정을 따릅니다. 서버의 영수증 기록과 G3·G5의 열람 기록을 확인합니다.
+
 ## 실기기에서 보기 (development build)
 
 앱 ID는 두 플랫폼 모두 `kr.senioraicompanion.app`입니다 (`app.json`). `android/`·`ios/`는 만들어지는 폴더라 커밋하지 않습니다.
