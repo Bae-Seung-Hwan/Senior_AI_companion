@@ -31,7 +31,7 @@ export default function SeniorReportScreen() {
         {state.status === 'ok' && !report && (
           <>
             <Txt variant="large">{REPORT_GONE}</Txt>
-            <LinkButton label="지난 요약" hint="지난 요약 목록으로 돌아갑니다" onPress={() => router.back()} />
+            <LinkButton label="지난 요약" hint="지난 요약 목록으로 돌아갑니다" onPress={() => router.canGoBack() ? router.back() : router.replace('/senior/reports/past')} />
           </>
         )}
         {report && <SeniorReportView report={report} onRetry={stale ? reload : undefined} checking={checking} />}

@@ -507,13 +507,29 @@ describe('말로 등록 확인 카드 (T5)', () => {
     expect(mockPush).toHaveBeenCalledWith({ pathname: '/senior/todos/[id]', params: { id: 't_1' } });
   });
 
-  it('지난 카드면(이미 말로 대답함) 카드만 닫음', async () => {
+  it('CARD_GONE 뒤 다음 말에서 지난 결과와 현재 카드를 복구한다', async () => {
     await cardShown();
-    mockSendTodoAnswer.mockResolvedValue(null);
+    mockSendTodoAnswer.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'offline')).mockResolvedValueOnce(null);
+    await fireEvent.press(screen.getByRole('button', { name: '네' }));
     await fireEvent.press(screen.getByRole('button', { name: '아니요' }));
     expect(screen.queryByText('등록해 드릴까요?')).toBeNull();
-    expect(screen.queryByText('등록하지 않음')).toBeNull();
-    expect(screen.queryByText('아니요')).toBeNull(); // 받지 않은 버튼을 대화에 남기지 않음
+    expect(screen.queryByText('네')).toBeNull();
+    expect(screen.queryByText('아니요')).toBeNull();
+
+    mockSendTurn.mockResolvedValue(reply({
+      reply: '혈압약은 몇 시로 알려 드릴까요?',
+      handledBy: 'todos',
+      todoCard: pill,
+      todoResult: {
+        cardId: 'tc_1', result: 'registered', todoId: 't_1',
+        nextAt: '2026-11-29T06:30:00Z', reminder: true, existingTodoId: null,
+      },
+    }));
+    await talk({ kind: 'text', text: '지금 어떤 할 일이에요?' });
+    expect(mockSendTurn).toHaveBeenLastCalledWith('u_123', '지금 어떤 할 일이에요?', expect.stringMatching(/^m_/), 'tc_1');
+    expect(screen.getByText('✔ 등록해 두었어요')).toBeTruthy();
+    expect(screen.getByText('오후 3시 반에 알려 드려요')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '아침' })).toBeTruthy();
   });
 
   it('응답을 못 받으면 같은 버튼을 다시 누를 때 같은 message_id로', async () => {

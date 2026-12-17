@@ -44,7 +44,7 @@ export default function SeniorLatestReport() {
               // 최근 요약을 못 열었어도 지난 요약은 있음 (여기서 막히지 않게)
               <LinkButton label="지난 요약 보기" hint="지난 날의 하루 요약을 봅니다" onPress={() => router.push('/senior/reports/past')} />
             )}
-            <LinkButton label="홈으로" hint="앞 화면으로 돌아갑니다" onPress={() => router.back()} />
+            <LinkButton label="홈으로" hint="앞 화면으로 돌아갑니다" onPress={() => router.canGoBack() ? router.back() : router.replace('/senior')} />
           </>
         )}
         {report && (
