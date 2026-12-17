@@ -332,8 +332,10 @@ def _deliver(conn, delivery: Delivery, alert: dict, senior_name: str, guardian: 
 
 
 def _push(conn, sender: Sender, alert: dict, senior_name: str, guardian_id: int, kind: str, again: bool) -> SendResult:
-    tokens = tuple(r["token"] for r in conn.execute(
-        "SELECT token FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL ORDER BY id", (guardian_id,)))
+    # 트랜잭션 블록 안에서 읽음: 밖에서 읽으면 암묵적 트랜잭션이 열려 뒤의 conn.transaction()이 savepoint가 됨 (#123 리뷰)
+    with conn.transaction():
+        tokens = tuple(r["token"] for r in conn.execute(
+            "SELECT token FROM push_tokens WHERE user_id = %s AND revoked_at IS NULL ORDER BY id", (guardian_id,)))
     if not tokens and sender.needs_tokens:
         return SendResult(ok=False, error_code="NO_PUSH_TOKEN")
     title, body = message(alert, senior_name, kind, again=again)

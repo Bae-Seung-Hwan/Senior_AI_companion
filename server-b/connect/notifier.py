@@ -29,11 +29,11 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 from psycopg.rows import dict_row
 
-from . import alerts, reminders
+from . import alerts, reminders, report_delivery
 from .errors import ApiError
 from .ids import to_ref
 from .occurrences import clock_of
-from .push import LogSender, Push, Sender, SendResult  # noqa: F401 - 테스트·main이 여기서 가져다 씀
+from .push import LogSender, Push, Sender, SendResult
 from .speech import reminder_message
 from .users import load_user
 
@@ -142,6 +142,17 @@ class Notifier:
                         counts[f"alert_{k}"] = n
                 except Exception as e:  # noqa: BLE001 - 할 일 알림과 따로
                     log.error("긴급 알림 차례 실패 (%s)", _fail(e))
+            # 로그 발송기는 예약을 소비하지 않음. 앱 공개는 실제 발송 작업에서 처리.
+            if not conn.broken and not isinstance(self.sender, LogSender):
+                # 앞 단계가 남긴 트랜잭션을 닫음: 열린 채면 요약 발송의 트랜잭션이 savepoint가 되어
+                # "푸시 전에 공개"가 커밋되지 않은 채 푸시가 나가고, 어르신 행 잠금도 끝까지 잡힘 (#123 리뷰)
+                try:
+                    conn.commit()
+                    for k, n in report_delivery.run_due(conn, self.sender, now, BATCH).items():
+                        if n:
+                            counts[f"report_{k}"] = n
+                except Exception as e:  # noqa: BLE001 - 앞 단계의 집계 로그가 남게
+                    log.error("요약 발송 차례 실패 (%s)", _fail(e))
         if any(counts.values()):
             log.info("알림: %s", counts)
         return counts
