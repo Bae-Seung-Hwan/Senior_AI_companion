@@ -15,7 +15,7 @@
     DELETE /senior/todos/{todo_id}/completions/{날짜}?user_id=…   끝냄 되돌리기 (T2, 앱)
     POST   /alerts                                         명세 4-1 긴급 알림 (A → B, 서버 키)
     PATCH  /alerts/{alert_id}                              명세 4-2 어르신의 선택 (A → B, 서버 키)
-    POST   /guardian-reports/daily                         명세 3 하루 요약 (A → B, 서버 키). 저장만, 발송은 #52
+    POST   /guardian-reports/daily                         명세 3 하루 요약 저장·예약 (A → B, 서버 키)
     GET    /guardian/seniors?user_id=…                     연결된 어르신의 호칭·번호 (G1, 앱)
     GET    /guardian/alerts?user_id=…                      연결된 어르신들의 알림, 최근 것부터 (G1 배너, 앱)
     GET    /guardian/seniors/{senior_id}/alerts?user_id=…  한 어르신의 알림 기록 (G4, 앱)
@@ -24,9 +24,14 @@
     GET    /guardian/seniors/{senior_id}/reports?user_id=… 받은 하루 요약 목록, 최근 날짜부터 (G2, 앱)
     GET    /guardian/reports/{report_id}?user_id=…         요약 상세, 공유한 항목만 (G3, 앱). 아무것도 바꾸지 않음
     POST   /guardian/reports/{report_id}/opened            보호자가 G3을 봄 → 안 보낸 줄 취소, opened_at (앱)
+    GET    /guardian/preferences?user_id=…                보호자 요약 수신 시각 (G6, 앱)
+    PUT    /guardian/preferences                          보호자 요약 수신 시각 변경 (G6, 앱)
     GET    /usage/{user_id}/today                          명세 6-1 대화 시작 전 확인 (A → B, 서버 키)
     POST   /usage/conversations                            명세 6-2 대화 1회 기록 (A → B, 서버 키)
     GET    /users/{user_id}                                명세 7 사용자·공유 범위 (A → B, 서버 키)
+    POST   /interests                                      명세 2 관심사 반영 (A → B, 서버 키)
+    GET    /senior/interests?user_id=…                     내 관심사 (본인만, 앱)
+    DELETE /senior/interests?user_id=…&name=…              관심사 지우기 (본인, 앱)
     GET    /health                                         살아 있는지
 
 할 일 알림과 긴급 알림의 기다리던 줄은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
@@ -53,9 +58,12 @@ from . import (
     errors,
     guardian_reports,
     guardians,
+    interests,
     profile,
     reminders,
+    report_delivery,
     reports,
+    sharing,
     todos,
     usage,
 )
@@ -178,7 +186,7 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(app.state.settings.cors_origins),
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Authorization"],
     )
 
@@ -250,6 +258,32 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         user = require_senior(load_user(conn, app_user_ref(conn, subject, user_id)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
         return guardians.for_senior(conn, user)
 
+    # ─── 관심사 (명세 2, #53) ───
+
+    @app.post("/interests", dependencies=[Depends(require_server_key)])
+    def add_interests(body: Body, conn: Db, now: Now):
+        user = require_senior(load_user(conn, body.get("user_id")), "어르신 계정만 관심사를 저장할 수 있습니다")
+        status, resp = interests.add(conn, user, body, now)
+        return JSONResponse(resp, status_code=status)
+
+    @app.get("/senior/interests")
+    def list_interests(subject: AppSubject, conn: Db, user_id: str | None = None):
+        user = senior(conn, user_id, subject)
+        return {"user_id": user.ref, "interests": interests.current(conn, user, with_text=True)}
+
+    @app.delete("/senior/interests")
+    def remove_interest(subject: AppSubject, conn: Db, now: Now, user_id: str | None = None, name: str | None = None):
+        return interests.remove(conn, senior(conn, user_id, subject), name, now)
+
+    @app.get("/senior/sharing")
+    def get_sharing(subject: AppSubject, conn: Db, user_id: str | None = None):
+        # 공유 범위 (#41). 보호자는 보거나 바꿀 수 없음 (require_senior)
+        return sharing.current(conn, senior(conn, user_id, subject))
+
+    @app.patch("/senior/sharing")
+    def set_sharing(body: Body, subject: AppSubject, conn: Db):
+        return sharing.update(conn, senior(conn, body.get("user_id"), subject), body)
+
     # ─── 긴급 알림 (명세 4, #49) ───
 
     def delivery(settings: Settings) -> alerts.Delivery:
@@ -267,10 +301,10 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         return alerts.respond(conn, alert_id, body, now, delivery(settings))
 
     @app.post("/guardian-reports/daily", dependencies=[Depends(require_server_key)])
-    def daily_report(body: Body, conn: Db):
+    def daily_report(body: Body, conn: Db, now: Now):
         # 보호자 계정에는 요약을 만들지 않음 (403)
         user = reports.require_senior(load_user(conn, body.get("user_id")))
-        status, resp = reports.submit(conn, user, body)
+        status, resp = reports.submit(conn, user, body, now)
         return JSONResponse(resp, status_code=status)
 
     @app.get("/usage/{user_id}/today", dependencies=[Depends(require_server_key)])
@@ -288,6 +322,14 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
 
     def guardian(conn, ref, subject) -> User:
         return alerts.require_guardian(load_user(conn, app_user_ref(conn, subject, ref)))
+
+    @app.get("/guardian/preferences")
+    def guardian_preferences(subject: AppSubject, conn: Db, user_id: str | None = None):
+        return report_delivery.preferences(conn, guardian(conn, user_id, subject))
+
+    @app.put("/guardian/preferences")
+    def save_guardian_preferences(body: Body, subject: AppSubject, conn: Db):
+        return report_delivery.save_preferences(conn, guardian(conn, body.get("user_id"), subject), body)
 
     @app.get("/guardian/seniors")
     def guardian_seniors(subject: AppSubject, conn: Db, user_id: str | None = None):

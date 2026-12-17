@@ -1,7 +1,7 @@
 """하루 요약 수신 (명세 3, #48). A가 매일 요약 배치를 돌린 뒤 어르신마다 한 번 부름.
 
-- `POST /guardian-reports/daily`: 요약을 저장하고 연결된 보호자마다 발송 줄(`report`)을 `queued`로 걸어 둠
-- 사용자·날짜당 요약 하나. 아직 안 보냈으면 같은 날짜로 다시 올 때 덮어씀. 보냈으면(`sent_at`) 409 ALREADY_SENT
+- `POST /guardian-reports/daily`: 요약을 저장하고 연결된 보호자마다 발송 예정 시각을 기록함
+- 사용자·날짜당 요약 하나. 보호자에게 공개하기 전에는 같은 날짜로 다시 올 때 덮어씀. 공개 후에는 409 ALREADY_SENT
 - `generated_at`이 저장된 요약보다 이르면 덮어쓰지 않고 지금 요약으로 202 (늦게 도착한 옛 판, 같으면 덮어씀)
 - 받은 `request_id`는 덮어쓴 뒤에도 모두 기억함(daily_report_requests). 예전 request_id로 재시도가 오면 새로 처리하지
   않고 지금 저장된 결과를 202로 돌려줌 (mock tools/mocks/report_mock.py와 같음)
@@ -11,9 +11,7 @@ share_* 동의) section. 내용은 보지 않음: section이 비어도 기분 �
 보호자에게 감. 한 번도 정하지 않은 항목은 공유하지 않음. 응답을 만들 때마다 지금 동의로 셈해서, 재시도 사이에 동의를
 바꿨으면 바뀐 값이 나감.
 
-**발송은 여기서 하지 않음.** 줄만 `queued`로 만들고, 정해진 시각(users의 report_send_time)에 보내는 일은 요약 발송
-스케줄(#52)에서 함. 그래서 지금은 보낸 요약이 없어 409 ALREADY_SENT가 나올 일이 없음. 무료 등급 주 1회 묶음
-(`scheduled`)도 등급 전환(#61)과 같이 함. 지금은 모두 매일 `queued`.
+발송은 알림 스레드에서 처리함 (#52).
 """
 
 import re
@@ -22,6 +20,7 @@ from datetime import date, datetime
 
 from psycopg.types.json import Jsonb
 
+from . import report_delivery
 from .alerts import _guardians, _iso
 from .errors import ApiError, invalid
 from .ids import to_ref
@@ -105,7 +104,7 @@ def _validate(body: dict) -> dict:
 # ─── 받기 ────────────────────────────────
 
 
-def submit(conn, senior: User, body: dict) -> tuple[int, dict]:
+def submit(conn, senior: User, body: dict, now: datetime) -> tuple[int, dict]:
     """POST /guardian-reports/daily. 202 + {report_id, shared_sections, deliveries}."""
     rid = _request_id(body.get("request_id"))
     seen = _report_of_request(conn, rid)
@@ -116,6 +115,11 @@ def submit(conn, senior: User, body: dict) -> tuple[int, dict]:
         # savepoint: request_id가 겹치면 덮어쓴 것까지 되돌림. 같은 request_id 재전송이 요약 줄 잠금을 기다리는 사이
         # 첫 요청이 커밋되고 더 새 요약이 덮어썼으면, 재전송이 옛 내용을 다시 쓰면 안 됨 (#110 A 리뷰)
         with conn.transaction():
+            # 요약 발송 스레드와 같은 어르신 행을 잠가 발송 중에는 원본이 바뀌지 않게 함.
+            conn.execute("SELECT id FROM users WHERE id = %s FOR NO KEY UPDATE", (senior.id,))
+            seen = _report_of_request(conn, rid)
+            if seen is not None:
+                return _same_request(conn, seen, senior)
             report_id, written = _upsert(conn, senior, v)
             inserted = conn.execute(
                 "INSERT INTO daily_report_requests (request_id, report_id) VALUES (%s, %s) ON CONFLICT DO NOTHING"
@@ -127,7 +131,7 @@ def submit(conn, senior: User, body: dict) -> tuple[int, dict]:
     except _SameRequest:
         return _same_request(conn, _report_of_request(conn, rid), senior)
     if written:
-        _queue(conn, report_id, senior.id)
+        _queue(conn, report_id, senior, v["date"], now)
     return 202, _response(conn, report_id, senior)
 
 
@@ -135,12 +139,27 @@ class _SameRequest(Exception):
     pass
 
 
+# 보호자 앱 공개와 요약 원본 확정에 함께 적용. 실패한 기존 발송은 스냅샷 없이 기본 요약만 공개.
+REPORT_PUBLISHED = (
+    "d.report_shared_sections IS NOT NULL OR "
+    "(d.status IN ('sent', 'failed') AND d.error_code IS DISTINCT FROM 'REPORT_PREPARATION_FAILED')"
+)
+REPORT_AVAILABLE = f"({REPORT_PUBLISHED} OR d.opened_at IS NOT NULL)"
+
+
 def _upsert(conn, senior: User, v: dict) -> tuple[int, bool]:
     """(요약 id, 덮어썼는지). 같은 날짜가 동시에 와도 한 줄만 생기게 upsert.
 
-    이미 보낸 요약은 409. 저장된 것보다 generated_at이 이른 요약(늦게 도착한 옛 판)은 덮어쓰지 않음.
+    이미 공개한 요약은 409. 저장된 것보다 generated_at이 이른 요약(늦게 도착한 옛 판)은 덮어쓰지 않음.
     WHERE에 걸려도 ON CONFLICT가 줄을 잠그므로 뒤의 SELECT는 그대로 믿을 수 있음.
     """
+    published = conn.execute(
+        "SELECT 1 FROM daily_reports r JOIN notification_deliveries d ON d.subject_id = r.id"
+        " WHERE r.user_id = %s AND r.date = %s AND d.subject_type = 'daily_report'"
+        f" AND d.kind = 'report' AND ({REPORT_PUBLISHED}) LIMIT 1", (senior.id, v["date"]),
+    ).fetchone()
+    if published:
+        raise ApiError(409, "ALREADY_SENT", "이미 보호자 앱에 공개한 요약입니다")
     row = conn.execute(
         """
         INSERT INTO daily_reports (user_id, date, brief, section_schedule, section_health, section_mood, mood_level,
@@ -182,21 +201,27 @@ def _same_request(conn, seen: dict, senior: User) -> tuple[int, dict]:
     return 202, _response(conn, seen["id"], senior)
 
 
-def _queue(conn, report_id: int, senior_id: int) -> None:
+def _queue(conn, report_id: int, senior: User, day: date, now: datetime) -> None:
     """연결된 보호자마다 발송 줄 하나. 덮어쓸 때는 이미 줄이 있는 보호자에게 더 만들지 않음 (그 사이 새로 연결된
     보호자만 더함). 발송 줄은 지우지 않으므로 그 사이 연결이 끊긴 보호자의 줄은 남고, 응답에서 빼고 보낼 때(#52) 거름.
 
-    보호자가 보내기 전에 앱에서 미리 열어 봐서 `canceled`가 된 줄도 덮어쓸 때 다시 `queued`로 돌리지 않음 (일부러).
+    보호자가 보내기 전에 앱에서 미리 열어 봐서 `canceled`가 된 줄도 덮어쓸 때 다시 예약하지 않음.
     그 보호자는 그날 요약을 이미 봤고, 앱은 열 때마다 지금 저장된 요약을 보여 줌. 고칠 때마다 푸시가 또 가지 않게."""
-    for g in _guardians(conn, senior_id):
+    guardians = _guardians(conn, senior.id)
+    for guardian_id in sorted(g.id for g in guardians):
+        report_delivery.lock_guardian(conn, guardian_id)
+    for g in guardians:
+        due, week = report_delivery.plan(conn, senior, g, day, now)
         conn.execute(
             """
-            INSERT INTO notification_deliveries (recipient_id, channel, subject_type, subject_id, kind, priority, status)
-            SELECT %(g)s, 'push', 'daily_report', %(r)s, 'report', 'normal', 'queued'
+            INSERT INTO notification_deliveries (recipient_id, channel, subject_type, subject_id, kind, priority,
+                                                 status, scheduled_at, report_week)
+            SELECT %(g)s, 'push', 'daily_report', %(r)s, 'report', 'normal', 'scheduled', %(due)s, %(week)s
              WHERE NOT EXISTS (SELECT 1 FROM notification_deliveries
-                                WHERE subject_type = 'daily_report' AND subject_id = %(r)s AND recipient_id = %(g)s)
+                                WHERE subject_type = 'daily_report' AND subject_id = %(r)s AND recipient_id = %(g)s
+                                  AND error_code IS DISTINCT FROM 'UNLINKED')
             """,
-            {"g": g.id, "r": report_id},
+            {"g": g.id, "r": report_id, "due": due, "week": week},
         )
 
 
@@ -217,7 +242,7 @@ def _response(conn, report_id: int, senior: User) -> dict:
     # 그 사이 연결이 끊긴 보호자의 줄은 남아 있지만 보내지 않으므로 A에게 알리지 않음 (#110 A 리뷰)
     linked = [g.id for g in _guardians(conn, senior.id)]
     deliveries = conn.execute(
-        "SELECT recipient_id, channel, kind, priority, status, scheduled_at FROM notification_deliveries"
+        "SELECT recipient_id, channel, kind, priority, status, scheduled_at, error_code FROM notification_deliveries"
         " WHERE subject_type = 'daily_report' AND subject_id = %s AND recipient_id = ANY(%s) ORDER BY id",
         (report_id, linked),
     ).fetchall()
@@ -226,7 +251,8 @@ def _response(conn, report_id: int, senior: User) -> dict:
         "shared_sections": [n for n in SECTIONS if n in granted],
         "deliveries": [
             {"guardian_id": to_ref("u", d["recipient_id"]), "channel": d["channel"], "kind": d["kind"],
-             "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz)}
+             "priority": d["priority"], "status": d["status"], "scheduled_at": _iso(d["scheduled_at"], senior.tz),
+             **({"push_result": "unconfirmed"} if d["error_code"] == report_delivery.UNCONFIRMED else {})}
             for d in deliveries
         ],
     }
