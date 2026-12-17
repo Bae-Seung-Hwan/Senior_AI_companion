@@ -103,3 +103,10 @@ def test_006_기존_DB에_푸시_영수증_테이블을_추가(db):
     migrate(db, "006_expo_push_receipts.sql")
     migrate(db, "006_expo_push_receipts.sql")
     assert db.execute(query).fetchall() == fresh
+
+
+def test_008_옛_DB에_프로필_수정_시각_컬럼을_추가(db):
+    db.execute("ALTER TABLE users DROP COLUMN profile_updated_at")
+    migrate(db, "008_users_profile_updated_at.sql")
+    migrate(db, "008_users_profile_updated_at.sql")
+    assert db.execute("SELECT profile_updated_at FROM users WHERE id = 123").fetchone() == (None,)

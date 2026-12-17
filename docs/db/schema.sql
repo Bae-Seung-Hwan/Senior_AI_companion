@@ -31,6 +31,7 @@ CREATE TABLE users (
     region_code   text        REFERENCES regions(code), -- 동네(행정동). null이면 아직 안 정함 → 명세 5 empty_reason "no_region"
     timezone      text        NOT NULL DEFAULT 'Asia/Seoul',
     created_at    timestamptz NOT NULL DEFAULT now(),
+    profile_updated_at timestamptz,                    -- 이름·호칭·생년·동네를 마지막으로 바꾼 시각 (#39). null이면 가입 뒤 안 바꿈
     suspended_at  timestamptz,                          -- 신고(user_reports)로 이용 정지. 정지된 주최자의 모임은 추천에서 뺌 (명세 5)
     deleted_at    timestamptz                           -- 탈퇴. 개인정보는 탈퇴 처리 때 지움
 );

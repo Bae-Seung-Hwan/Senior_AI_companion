@@ -618,6 +618,27 @@ curl "http://127.0.0.1:8042/senior/guardians?user_id=u_123"
 - 사람·순서는 `GET /users/{user_id}`의 `guardians`와 같음. 보호자 계정이면 `403 NOT_SENIOR`
 - 보호자 번호는 처음엔 없음(`null`). 전화 앱 열기를 확인할 때 `PATCH /mock/users/u_789` `{"phone": "+821012345678"}`로 넣음 (E.164만). 명세 7 응답에는 나오지 않음
 
+### 어르신 가입·프로필 (#39)
+
+**B 어르신 앱 API**입니다. 실제 B 서버와 같은 경로·모양입니다 (`server-b/README.md` "어르신 가입·프로필").
+
+```bash
+curl -X POST http://127.0.0.1:8042/senior/signup -H "Content-Type: application/json" \
+  -d '{"name": "이순자", "display_name": "순자 님", "birth_year": 1948, "region_code": "1168064000"}'
+curl "http://127.0.0.1:8042/senior/profile?user_id=u_123"
+curl "http://127.0.0.1:8042/regions?q=%EC%97%AD%EC%82%BC"   # 역삼
+```
+
+```json
+{ "user_id": "u_123", "name": "김영자", "display_name": "김영자 님", "birth_year": 1948,
+  "region_code": "1168064000", "region_name": "서울 강남구 역삼1동" }
+```
+
+- 가입은 `201` + 프로필. mock은 로그인 토큰을 보지 않고 새 `user_id`를 만들어 돌려줌 (보호자 없음)
+- `PUT /senior/profile` `{user_id, name, display_name, birth_year, region_code}`: 네 칸을 통째로 바꿈 (안 보낸 칸은 `null`). 명세 7의 `display_name`·`area_name`에도 바로 반영
+- `name`(필수)·`display_name`은 20자까지, `birth_year`는 1900~올해, `region_code`는 `GET /regions`에서 고른 값. 틀리면 `400 INVALID_REQUEST`, 보호자 계정이면 `403 NOT_SENIOR`
+- mock이 아는 동네는 역삼1동·역삼2동·해운대구 우1동 셋뿐
+
 ### 보호자 앱 어르신 호칭·번호: `GET /guardian/seniors?user_id=` (#51)
 
 **B 보호자 앱 API**입니다. 실제 B 서버와 같은 모양이라 보호자 홈(G1)이 호칭을, 요약 상세(G3)가 전화 버튼 번호를 여기서 가져갑니다.

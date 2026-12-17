@@ -237,6 +237,45 @@ class SeniorSharingTest(unittest.TestCase):
                 self.store.set_senior_sharing({"user_id": "u_123", "sharing": bad})
 
 
+class SeniorProfileTest(unittest.TestCase):
+    """어르신 가입·프로필 (#39). 실제 B POST /senior/signup, GET·PUT /senior/profile, GET /regions와 같은 모양."""
+
+    def setUp(self):
+        self.store = Store(clock=lambda: NOW)
+
+    def test_가입하면_새_어르신과_명세_7(self):
+        status, body = self.store.signup({"name": " 이순자 ", "display_name": "순자 님", "birth_year": 1948,
+                                          "region_code": "2635051000"})
+        self.assertEqual(status, 201)
+        self.assertEqual(body, {"user_id": body["user_id"], "name": "이순자", "display_name": "순자 님",
+                                "birth_year": 1948, "region_code": "2635051000", "region_name": "부산 해운대구 우1동"})
+        _, user = self.store.get_user(body["user_id"])
+        self.assertEqual((user["display_name"], user["area_name"], user["guardians"]), ("순자 님", "부산 해운대구", []))
+
+    def test_고치기는_통째로(self):
+        self.assertEqual(self.store.senior_profile("u_123")[1]["region_name"], "서울 강남구 역삼1동")
+        _, body = self.store.set_senior_profile({"user_id": "u_123", "name": "김영자"})
+        self.assertEqual((body["display_name"], body["birth_year"], body["region_code"]), (None, None, None))
+        self.assertIsNone(self.store.get_user("u_123")[1]["area_name"])
+
+    def test_틀린_값과_보호자(self):
+        for bad in ({}, {"name": " "}, {"name": "가" * 21}, {"name": "가", "birth_year": 1899},
+                    {"name": "가", "birth_year": NOW.year + 1}, {"name": "가", "birth_year": True},
+                    {"name": "가", "region_code": "0"}, {"name": 1}):
+            with self.assertRaises(ApiError) as e:
+                self.store.signup(bad)
+            self.assertEqual(e.exception.code, "INVALID_REQUEST")
+        with self.assertRaises(ApiError) as e:
+            self.store.senior_profile("u_789")
+        self.assertEqual(e.exception.code, "NOT_SENIOR")
+
+    def test_동네_찾기(self):
+        self.assertEqual([r["name"] for r in self.store.regions("역삼")[1]["regions"]],
+                         ["서울 강남구 역삼1동", "서울 강남구 역삼2동"])
+        with self.assertRaises(ApiError):
+            self.store.regions(" ")
+
+
 class SeniorGuardiansTest(unittest.TestCase):
     """어르신 앱 보호자 번호 (#103). 실제 B GET /senior/guardians와 같은 모양."""
 
@@ -420,6 +459,17 @@ class HttpTest(unittest.TestCase):
     def test_보호자_앱_어르신_목록(self):
         status, body = self.call("GET", "/guardian/seniors?user_id=u_789")
         self.assertEqual((status, body["seniors"][0]["senior_id"]), (200, "u_123"))
+
+    def test_가입과_프로필_HTTP(self):
+        status, body = self.call("POST", "/senior/signup", {"name": "이순자"})
+        self.assertEqual(status, 201)
+        status, body = self.call("PUT", "/senior/profile", {"user_id": body["user_id"], "name": "이순자",
+                                                            "region_code": "1168064000"})
+        self.assertEqual((status, body["region_name"]), (200, "서울 강남구 역삼1동"))
+        _, got = self.call("GET", f"/senior/profile?user_id={body['user_id']}")
+        self.assertEqual(got, body)
+        status, found = self.call("GET", "/regions?q=%ED%95%B4%EC%9A%B4%EB%8C%80")  # 해운대
+        self.assertEqual((status, found["regions"][0]["code"]), (200, "2635051000"))
 
     def test_없는_경로와_사용자(self):
         status, resp = self.call("GET", "/users/u_unknown")
