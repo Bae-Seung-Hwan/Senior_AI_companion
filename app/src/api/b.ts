@@ -309,7 +309,7 @@ export async function markReportOpened(guardianId: string, reportId: string): Pr
 }
 
 // ─── R1·R2: 어르신 본인의 하루 요약 (#30, 구성안 `docs/screens/senior-reports.md`) ─────────────
-// B 앱 API(#121)가 병합되기 전까지 report mock(`tools/mocks/report_mock.py`)의 같은 경로에 붙습니다 (`Api.seniorReport`).
+// B `GET /senior/reports`(#121)와 report mock의 같은 경로에 붙습니다 (`Api.report`, #48).
 
 export type ReportSectionKey = 'schedule' | 'health' | 'mood';
 
@@ -334,7 +334,7 @@ const seniorQuery = (userId: string) => `user_id=${encodeURIComponent(userId)}`;
 
 const SHARE_STATES: readonly string[] = ['delivered', 'pending', 'private'];
 
-/** 모르는 상태(B API가 가칭이라 바뀔 수 있음)는 공유 안 함으로 봄: 보여 준 적 없는 것을 "보였어요"라고 하지 않게 */
+/** 모르는 상태(B가 나중에 늘릴 수 있음)는 공유 안 함으로 봄: 보여 준 적 없는 것을 "보였어요"라고 하지 않게 */
 function toShared(raw: Record<string, unknown> | null | undefined): SeniorReport['shared'] {
   if (!raw) return null;
   const out: NonNullable<SeniorReport['shared']> = {};
@@ -347,8 +347,9 @@ function toShared(raw: Record<string, unknown> | null | undefined): SeniorReport
 /** R2: 내 요약, 최근 날짜부터 (보호자에게 아직 안 간 것도). B `GET /senior/reports?user_id=` */
 export async function fetchSeniorReports(userId: string): Promise<SeniorReportSummary[]> {
   const data = await getJson<{ reports: { report_id: string; date: string; brief: string }[] }>(
-    `${Api.seniorReport}/senior/reports?${seniorQuery(userId)}`,
+    `${Api.report}/senior/reports?${seniorQuery(userId)}`,
   );
+  // shortcut: B 기본 limit(60)만 받고 next_before는 안 따라감, 지난 요약이 60개를 넘으면 페이지 넘기기 추가
   return data.reports.map((r) => ({ reportId: r.report_id, date: r.date, brief: r.brief }));
 }
 
@@ -364,7 +365,7 @@ export async function fetchSeniorReport(userId: string, reportId: string): Promi
     guardian_label: string | null;
   };
   try {
-    r = await getJson(`${Api.seniorReport}/senior/reports/${encodeURIComponent(reportId)}?${seniorQuery(userId)}`);
+    r = await getJson(`${Api.report}/senior/reports/${encodeURIComponent(reportId)}?${seniorQuery(userId)}`);
   } catch (e) {
     // 없는 요약(NOT_FOUND)만 null. 경로가 없는 404(ROUTE_NOT_FOUND, 주소·포트 설정 문제)는 오류로 보여 줌
     if (e instanceof ApiError && e.status === 404 && e.code === 'NOT_FOUND') return null;

@@ -78,6 +78,7 @@ export function useTalk(userId: string) {
   /** 대답을 기다리는 할 일 확인 카드. 결과가 오면 이 카드의 내용으로 결과 줄을 만듦 */
   const [todoCard, setTodoCard] = useState<TodoCard | null>(null);
   const activeCard = useRef<TodoCard | null>(null);
+  const hiddenCard = useRef<TodoCard | null>(null);
   /** A가 기다리는 카드의 card_id (앱이 모르는 단계라 그리지 않은 카드도). 말에 실어 보냄 */
   const seenCardId = useRef<string | null>(null);
   /** 응답을 못 받은 카드 버튼. 같은 카드의 같은 버튼을 다시 누르면 같은 message_id로 (A가 두 번 등록하지 않음) */
@@ -123,11 +124,12 @@ export function useTalk(userId: string) {
   /** A의 답에 따라 확인 카드를 맞춤: 끝난 카드는 결과 줄로, 새 카드(또는 없음)로 바꿈 */
   const showTodo = useCallback((answer: TurnReply) => {
     const r = answer.todoResult;
-    const done = activeCard.current;
+    const done = activeCard.current ?? hiddenCard.current;
     if (r && r.result !== 'failed' && done && done.cardId === r.cardId) {
       const id = nextId.current++;
       setTurns((ts) => [...ts, { id, who: 'todo', card: done, result: r }]);
     }
+    hiddenCard.current = null;
     activeCard.current = answer.todoCard;
     seenCardId.current = answer.todoCardId ?? answer.todoCard?.cardId ?? null;
     setTodoCard(answer.todoCard);
@@ -191,7 +193,9 @@ export function useTalk(userId: string) {
       setCall(answer.action);
       showWarning(answer);
       showTodo(answer);
-      unsentAnswer.current = null; // 말로 대답했으면 못 보낸 카드 버튼은 지난 것 (아래 unsentChoice와 같은 이유)
+      const pending = unsentAnswer.current;
+      if (pending) dropTurn(pending.turnId);
+      unsentAnswer.current = null;
       // 말로 대답한 뒤에는 못 보낸 버튼의 message_id를 쓰지 않음 (그 경고는 끝났거나 바뀌었을 수 있어서,
       // 다시 쓰면 A가 지난 답을 돌려주고 새 경고에 대한 선택은 B에 가지 않음)
       unsentChoice.current = null;
@@ -199,7 +203,7 @@ export function useTalk(userId: string) {
       // 119·109는 다 읽은 뒤 바로 전화 앱을 엶 (읽는 중에 말하기를 누르셨으면 열지 않고 버튼만). 보호자는 번호가 없어서 버튼으로 안내만
       if (heardAll && answer.action && answer.action !== 'call_guardian') await placeCall(answer.action);
     },
-    [userId, addTurn, say, tell, placeCall, showWarning, showTodo],
+    [userId, addTurn, dropTurn, say, tell, placeCall, showWarning, showTodo],
   );
 
   /** 큰 버튼 "말하기" */
@@ -317,6 +321,7 @@ export function useTalk(userId: string) {
       setUnsent(null);
       const prev = unsentAnswer.current;
       const retry = prev !== null && prev.cardId === card.cardId && prev.answer === answer;
+      if (prev && !retry) dropTurn(prev.turnId);
       const messageId = retry ? prev.messageId : newMessageId();
       // 다시 누른 것은 대화에 또 쌓지 않음
       const turnId = retry ? prev.turnId : addTurn('senior', TODO_ANSWER_LABEL[answer]);
@@ -344,7 +349,9 @@ export function useTalk(userId: string) {
         // 지난 카드 (이미 말로 대답하셨거나 대화가 끝남). A는 아무것도 하지 않음 → 카드를 닫고 누른 것도 뺌
         dropTurn(turnId);
         activeCard.current = null;
-        seenCardId.current = null;
+        // 다음 말의 응답에서 지난 카드의 결과를 그릴 수 있도록 남긴다.
+        hiddenCard.current = card;
+        seenCardId.current = card.cardId;
         setTodoCard(null);
         setPhase('idle');
         return;

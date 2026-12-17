@@ -4,6 +4,7 @@
  */
 import type { TodoAnswer, TodoCard, TodoResult } from '@/api/companion';
 import { timePhrase, wallClock } from '@/lib/speech';
+import { nowWallClock } from '@/lib/todoDone';
 
 /** 버튼 글자. 누르면 A에는 이 말을 한 것과 같이 넘어감 (A `todos/flow.py` BUTTON_SAID와 같은 말) */
 export const TODO_ANSWER_LABEL: Record<TodoAnswer, string> = {
@@ -60,7 +61,12 @@ export type CardOutcome = {
 export function cardOutcome(card: TodoCard, result: TodoResult, today: string): CardOutcome | null {
   switch (result.result) {
     case 'registered': {
-      const at = result.nextAt ? wallClock(result.nextAt) : null;
+      let nextAt = result.nextAt;
+      if (nextAt && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(nextAt)) {
+        const instant = new Date(nextAt);
+        nextAt = Number.isNaN(instant.getTime()) ? null : nowWallClock('Asia/Seoul', instant);
+      }
+      const at = nextAt ? wallClock(nextAt) : null;
       let detail: string;
       if (!at) detail = '알림 없음';
       else if (!result.reminder) detail = '알림은 아직 준비 중이에요';
