@@ -35,8 +35,8 @@ def checks(db, table):
     return [(r[0], r[1]) for r in rows]
 
 
-def indexes(db):
-    rows = db.execute("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'todos' ORDER BY 1").fetchall()
+def indexes(db, table="todos"):
+    rows = db.execute("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = %s ORDER BY 1", (table,)).fetchall()
     return [(r[0], r[1]) for r in rows]
 
 
@@ -103,6 +103,21 @@ def test_006_기존_DB에_푸시_영수증_테이블을_추가(db):
     migrate(db, "006_expo_push_receipts.sql")
     migrate(db, "006_expo_push_receipts.sql")
     assert db.execute(query).fetchall() == fresh
+
+
+def test_007_restores_meetup_request_column_and_index(db):
+    fresh = indexes(db, "meetups")
+    db.execute("ALTER TABLE meetups DROP COLUMN request_id")
+    assert indexes(db, "meetups") != fresh
+
+    migrate(db, "007_meetups_request_id.sql")
+    migrate(db, "007_meetups_request_id.sql")
+
+    assert indexes(db, "meetups") == fresh
+    assert db.execute(
+        "SELECT data_type, is_nullable FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'meetups' AND column_name = 'request_id'",
+    ).fetchone() == ("uuid", "YES")
 
 
 def test_008_옛_DB에_프로필_수정_시각_컬럼을_추가(db):

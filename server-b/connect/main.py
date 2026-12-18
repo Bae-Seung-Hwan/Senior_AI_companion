@@ -41,6 +41,10 @@
     POST   /guardian/invites/accept                        초대 수락, 처음이면 보호자 가입 (#40, 앱)
     GET    /senior/interests?user_id=…                     내 관심사 (본인만, 앱)
     DELETE /senior/interests?user_id=…&name=…              관심사 지우기 (본인, 앱)
+    GET    /meetups/recommendations?user_id=…              명세 5 모임 목록 조회 (A → B, 서버 키)
+    GET    /senior/meetups?user_id=…                       내 동네·관심사 모임 (#54, 앱. 명세 5와 같은 모양)
+    POST   /senior/meetups                                 모임 만들기 (#54, 앱)
+    POST   /senior/meetups/{meetup_id}/join|leave          참여·나가기 (#54, 앱)
     GET    /health                                         살아 있는지
 
 할 일 알림과 긴급 알림의 기다리던 줄은 서버 안 스레드가 보냄 (connect/notifier.py, B_NOTIFIER).
@@ -70,6 +74,7 @@ from . import (
     guardians,
     interests,
     invites,
+    meetups,
     profile,
     reminders,
     report_delivery,
@@ -346,6 +351,30 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     @app.patch("/senior/sharing")
     def set_sharing(body: Body, subject: AppSubject, conn: Db):
         return sharing.update(conn, senior(conn, body.get("user_id"), subject), body)
+
+    # ─── 모임 (#54, 명세 5 #57) ───
+
+    @app.get("/meetups/recommendations", dependencies=[Depends(require_server_key)])
+    def meetup_recommendations(conn: Db, now: Now, user_id: str | None = None, limit: str | None = None,
+                               hobby: str | None = None):
+        user = require_senior(load_user(conn, user_id), "어르신 계정만 모임을 추천받을 수 있습니다")
+        return meetups.recommend(conn, user, now, limit, hobby)
+
+    @app.get("/senior/meetups")
+    def senior_meetups(conn: Db, now: Now, settings: Conf, user_id: str | None = None, limit: str | None = None):
+        return meetups.recommend(conn, senior(conn, user_id, settings), now, limit)
+
+    @app.post("/senior/meetups")
+    def create_meetup(body: Body, conn: Db, now: Now, settings: Conf):
+        return JSONResponse(meetups.create(conn, senior(conn, body.get("user_id"), settings), body, now), 201)
+
+    @app.post("/senior/meetups/{meetup_id}/join")
+    def join_meetup(meetup_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return meetups.join(conn, senior(conn, body.get("user_id"), settings), meetup_id, now)
+
+    @app.post("/senior/meetups/{meetup_id}/leave")
+    def leave_meetup(meetup_id: str, body: Body, conn: Db, now: Now, settings: Conf):
+        return meetups.leave(conn, senior(conn, body.get("user_id"), settings), meetup_id, now)
 
     # ─── 긴급 알림 (명세 4, #49) ───
 
