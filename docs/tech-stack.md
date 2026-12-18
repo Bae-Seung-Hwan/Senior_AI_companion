@@ -55,7 +55,7 @@ b-stack.md 0장 비교 그대로입니다.
 - **같은 저장소, 같은 언어, 서버는 둘**: `server/`(A, 지금 그대로), `server-b/`(B, 새로). 연결 지점 명세가 이미 HTTP라 A 코드의 B 호출(`b_http.py`, 각 `b_client.py`)을 바꿀 것이 없습니다. B가 멈춰도 A 대화는 계속된다는 명세 규칙도 그대로 지켜집니다
 - **FastAPI를 쓰는 이유**: A와 B 모두 요청 본문을 Pydantic으로 검사하고, 앱 개발 중에는 `/docs`에서 API를 확인할 수 있습니다 (A는 `--docs`로 켬).
 - **A ↔ B 서버 사이 인증**: 서버끼리만 아는 키를 `Authorization: Bearer …`로 보냄 (VM의 `.env`). 명세 공통 규칙에 한 줄 더합니다
-- **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰(JWT)을 보냅니다. A·B의 토큰 검증과 사용자 ID 확인은 각 앱 API의 공개 배포 선행 작업입니다 (3장).
+- **앱 ↔ 서버 인증**: 앱은 Supabase Auth 토큰(JWT)을 보냅니다. A·B의 토큰 검증과 사용자 ID 확인은 각 앱 API의 공개 배포 선행 작업입니다 (B는 #135, 3장).
 - **A의 대화 기록과 재전송할 것들(4-1·4-2·6-2)**: 지금은 로컬 파일과 메모리에 있습니다. 대화 기록은 `.conversations/`, B에 못 보낸 6-2는 파일 큐(`RecordQueue`, `--queue-dir ../.queue`), 못 보낸 4-1·4-2(긴급 알림)는 `SafetyFlow.flush()`가 **메모리**에 들고 다시 보냅니다 (#79). Render였다면 배포·재시작마다 디스크를 지우고(VM 디스크는 남지만 VM을 다시 만들면 사라짐), 메모리에 든 것은 A가 다시 켜지기만 해도 사라져서, 그대로 두면 B 장애 중에 쌓인 기록과 긴급 알림이 사라집니다 (명세 6은 큐를 "A 서버에 두어 다시 켜도 남게" 함). 그래서 **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 같은 Supabase의 A 전용 `companion` 스키마로 옮깁니다** (B는 읽지 않음). **A 결정** (#82 A 리뷰, #82 A 재리뷰) → `DATABASE_URL`을 주면 셋 다 `companion` 스키마에 둡니다 (#18, [server/README.md "저장"](../server/README.md#저장-18)). 메모리에만 있던 4-1·4-2도 이제 서버를 다시 켜면 넘겨받아 보냅니다
 - 검사: `ruff` + `pytest` (A가 이미 씀). CI `server` 검사 자리를 이걸로 채웁니다
 - **CI의 B 서버 검사**: `.github/workflows/ci.yml`은 이미 `server-b/**` 변경에 `server-b` 검사를 실행합니다. 경로 필터에서 빠져 검사를 건너뛴 변경이 `main`에 머지되면 다음 수동 배포나 추후 Actions 배포에 포함될 수 있습니다.
@@ -97,7 +97,7 @@ B_MEETUPS_URL=http://127.0.0.1:8100
 - **B DB 마이그레이션**: B 시작 시에는 DB 스키마를 적용하지 않습니다. 기존 DB는 저장소 루트에서 아직 적용하지 않은 [`server-b/migrations/`](../server-b/migrations) SQL 파일만 번호순으로 `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"`로 적용합니다. `migration`에는 적용할 SQL 파일 경로를, `DATABASE_URL`에는 B의 운영 DB 접속 주소를 넣습니다. 모든 파일이 성공한 뒤 서비스를 재시작합니다. 새 DB는 [`docs/db/schema.sql`](db/schema.sql)로 초기화합니다. [B 서버 DB 설정](../server-b/README.md)
 - **Caddy 수신 포트**: `apps.dauai.org` 앞단에서 TLS를 종료하고 VM의 웹 포트로 HTTP 요청을 전달합니다. Caddyfile 사이트 주소는 학교 화면에 등록한 웹 포트에 맞춰 `http://:8080`처럼 씁니다 (8080은 예시). 인증서 관리는 학교 앞단에서 처리합니다. [Caddy 사이트 주소 설정](https://caddyserver.com/docs/caddyfile/concepts#addresses)
 - **A 공개 조건**: A는 기본적으로 루프백에서만 수신하며 앱 요청을 인증하지 않습니다. A가 Supabase JWT를 검증하고 요청의 사용자 ID가 토큰의 사용자와 일치하는지 확인할 때까지 A를 루프백에 두고 Caddy의 공개 `/a/` 라우트를 연결하지 않습니다.
-- **B 공개 조건**: VM에서는 `CONNECT_ENV=prod`(기본값)와 `B_SERVER_KEY`를 설정하고 `uvicorn connect.main:app --host 127.0.0.1 --port 8100`으로 실행합니다. `app_user_ref`를 사용하는 앱 API는 prod에서 401을 반환합니다. `dev`는 요청의 `user_id`를 그대로 사용하므로 로컬 개발에서만 씁니다. B가 Supabase JWT를 검증하고 토큰의 사용자에 맞춰 요청을 처리할 때까지 B는 루프백에 두고 Caddy의 공개 `/b/` 라우트와 앱의 B 연결을 보류합니다. A와 배치는 계속 루프백으로 B를 호출합니다.
+- **B 공개 조건**: VM에서는 `CONNECT_ENV=prod`(기본값)와 `B_SERVER_KEY`를 설정하고 `uvicorn connect.main:app --host 127.0.0.1 --port 8100`으로 실행합니다. `app_user_ref`를 사용하는 앱 API는 prod에서 유효한 앱 로그인 토큰이 없으면 401을 반환합니다. `dev`는 요청의 `user_id`를 그대로 사용하므로 로컬 개발에서만 씁니다. Caddy의 공개 `/b/` 라우트와 앱의 B 연결은 #135(앱 로그인 JWT 확인)가 병합된 뒤 엽니다. 이때 B의 `.env`에 `AUTH_JWKS_URL`(`https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`)을 설정해야 하며, 없으면 prod의 앱 API는 모두 401입니다. 그 전까지 B는 루프백에 둡니다. A와 배치는 계속 루프백으로 B를 호출합니다.
 - **API 문서**: A는 로컬에서 `--docs`로 확인합니다. B는 기본으로 `/docs`, `/redoc`, `/openapi.json`을 제공하므로 이 경로는 루프백에서 확인합니다. B 앱 API를 공개할 때도 Caddy는 앱 경로만 프록시해 `/b/docs`, `/b/docs/oauth2-redirect`, `/b/redoc`, `/b/openapi.json`에 대해 404를 반환하도록 확인합니다.
 - **요약 만드는 시각** (A 제안 반영): 만들기는 미리, 보내기는 B가 `report_send_time`에 합니다. 언제 몇 번 만들지는 A가 정합니다. VM 시간대를 `Asia/Seoul`로 두면 timer 시각을 KST로 적습니다 (Render cron은 UTC였음)
 - **바꾼 이유**
@@ -142,7 +142,7 @@ B_MEETUPS_URL=http://127.0.0.1:8100
 | 1 | B | Supabase 프로젝트(서울) 만들고 `schema.sql` 넣기, 두 사람 초대 |
 | 2 | B | `server-b/` FastAPI 뼈대 + 할 일 API(#44)를 mock 대신 실제 DB로. CI의 `server-b` 검사도 확인 (2장) |
 | 3 | A | `api_server.py`를 FastAPI로 옮기기, **대화 기록과 재전송할 것들(4-1·4-2·6-2)을 `companion` 스키마로** (2장) |
-| 4 | A·B | 동아 클라우드 VM 한 대에 A·B 서버와 Caddy 올리기 (systemd, 서버 사이 키). 공개 `/a/`·`/b/`는 각 서버의 JWT 및 사용자 ID 검증을 배포한 뒤 연결 (3장) |
+| 4 | A·B | 동아 클라우드 VM 한 대에 A·B 서버와 Caddy 올리기 (systemd, 서버 사이 키). 공개 `/a/`·`/b/`는 각 서버의 JWT 및 사용자 ID 검증을 배포한 뒤 연결 (B는 #135 병합 및 `AUTH_JWKS_URL` 설정 뒤, 3장) |
 | 5 | A | 3번 뒤에 요약 배치에 `companion` DB 입력을 추가하고, PostgreSQL 기록으로 요약 생성을 검증한 뒤 VM에서 timer 켜기 (3장) |
 | 6 | B | `app/` Expo 뼈대 + development build, 카카오 로그인·푸시 채널 시험. 카카오 비즈 앱 여부·"Allow users without an email"·OpenID Connect 확인 (5장 위험) |
 | 7 | A | 기기 STT → `POST /conversation/turns` → TTS를 앱에 붙이기 |
