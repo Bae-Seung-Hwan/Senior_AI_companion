@@ -652,7 +652,7 @@ curl "http://127.0.0.1:8042/regions?q=%EC%97%AD%EC%82%BC"   # 역삼
 
 - 가입은 `201` + 프로필. mock은 로그인 토큰을 보지 않고 새 `user_id`를 만들어 돌려줌 (보호자 없음)
 - `PUT /senior/profile` `{user_id, name, display_name, birth_year, region_code}`: 네 칸을 통째로 바꿈 (안 보낸 칸은 `null`). 명세 7의 `display_name`·`area_name`에도 바로 반영
-- `name`(필수)·`display_name`은 20자까지, `birth_year`는 1900~올해, `region_code`는 `GET /regions`에서 고른 값. 틀리면 `400 INVALID_REQUEST`, 보호자 계정이면 `403 NOT_SENIOR`
+- `name`(필수)·`display_name`은 20자까지. 기본 호칭(`name` + " 님")은 22자까지. `birth_year`는 1900~올해, `region_code`는 `GET /regions`에서 고른 값. 틀리면 `400 INVALID_REQUEST`, 보호자 계정이면 `403 NOT_SENIOR`
 - mock이 아는 동네는 역삼1동·역삼2동·해운대구 우1동 셋뿐
 
 ### 보호자 앱 어르신 호칭·번호: `GET /guardian/seniors?user_id=` (#51)

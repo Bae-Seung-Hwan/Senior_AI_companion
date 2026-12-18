@@ -258,10 +258,24 @@ class SeniorProfileTest(unittest.TestCase):
         self.assertEqual((body["display_name"], body["birth_year"], body["region_code"]), (None, None, None))
         self.assertIsNone(self.store.get_user("u_123")[1]["area_name"])
 
+    def test_긴_이름의_기본_호칭으로_가입하고_수정할_수_있음(self):
+        for length in (19, 20):
+            with self.subTest(length=length):
+                name = "가" * length
+                status, body = self.store.signup({"name": name, "display_name": f"{name} 님"})
+                self.assertEqual(status, 201)
+                self.assertEqual(body["display_name"], f"{name} 님")
+                name = "나" * length
+                status, body = self.store.set_senior_profile(
+                    {"user_id": body["user_id"], "name": name, "display_name": f"{name} 님"})
+                self.assertEqual(status, 200)
+                self.assertEqual(body["display_name"], f"{name} 님")
+
     def test_틀린_값과_보호자(self):
         for bad in ({}, {"name": " "}, {"name": "가" * 21}, {"name": "가", "birth_year": 1899},
                     {"name": "가", "birth_year": NOW.year + 1}, {"name": "가", "birth_year": True},
-                    {"name": "가", "region_code": "0"}, {"name": 1}):
+                    {"name": "가", "region_code": "0"}, {"name": 1},
+                    {"name": "가" * 20, "display_name": f"{'나' * 20} 님"}):
             with self.assertRaises(ApiError) as e:
                 self.store.signup(bad)
             self.assertEqual(e.exception.code, "INVALID_REQUEST")

@@ -45,7 +45,9 @@ type Props = {
  */
 export function ProfileForm({ initial, submitLabel, onSubmit }: Props) {
   const [name, setName] = useState(initial?.name ?? '');
-  const [displayName, setDisplayName] = useState(initial?.displayName ?? '');
+  const [displayName, setDisplayName] = useState(
+    initial && initial.displayName !== defaultCall(initial.name) ? initial.displayName ?? '' : '',
+  );
   const [birthYear, setBirthYear] = useState(initial?.birthYear ? String(initial.birthYear) : '');
   const [region, setRegion] = useState<Region | null>(
     initial?.regionCode ? { code: initial.regionCode, name: initial.regionName ?? initial.regionCode } : null,

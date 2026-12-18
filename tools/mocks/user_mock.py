@@ -235,7 +235,8 @@ class Store:
             value = (value or "").strip() or None
             if value is None and field == "name":
                 raise invalid("name가 필요합니다")
-            if value is not None and len(value) > MAX_NAME_LENGTH:
+            default_call = field == "display_name" and value == f"{out['name']} 님"
+            if value is not None and len(value) > MAX_NAME_LENGTH and not default_call:
                 raise invalid(f"{field}는 {MAX_NAME_LENGTH}자 이하여야 합니다")
             out[field] = value
         year = body.get("birth_year")

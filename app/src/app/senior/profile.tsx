@@ -11,6 +11,7 @@ import {
   type ProfileFields,
 } from '@/api/b';
 import { Api } from '@/api/config';
+import { ApiError } from '@/api/http';
 import { BigButton } from '@/components/BigButton';
 import { Card } from '@/components/Card';
 import { LoadFailed, Loading } from '@/components/LoadState';
@@ -60,14 +61,19 @@ export default function SeniorProfile() {
     }
   };
 
-  const remove = async (name: string) => {
+  const remove = async (name: string, list: Interest[]) => {
     setRemoving(true);
     setRemoveFailed(false);
     try {
       setInterestsLeft(await removeInterest(userId, name));
       setAsking(null);
-    } catch {
-      setRemoveFailed(true);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404 && e.code === 'NOT_FOUND') {
+        setInterestsLeft((current) => (current ?? list).filter((interest) => interest.name !== name));
+        setAsking(null);
+      } else {
+        setRemoveFailed(true);
+      }
     } finally {
       setRemoving(false);
     }
@@ -93,7 +99,7 @@ export default function SeniorProfile() {
           <>
             <Txt>{`"${i.name}" 지울까요? 지우면 이야기 중에 다시 나와도 한동안 넣지 않아요.`}</Txt>
             <BigButton label="네, 지울게요" hint={`${i.name} 지웁니다`} tone="urgent" disabled={removing}
-              onPress={() => void remove(i.name)} />
+              onPress={() => void remove(i.name, list)} />
             <BigButton label="그만두기" hint="지우지 않고 둡니다" disabled={removing}
               onPress={() => { setAsking(null); setRemoveFailed(false); }} />
             {removeFailed && <Txt>{REMOVE_FAILED}</Txt>}

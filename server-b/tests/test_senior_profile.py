@@ -60,12 +60,27 @@ def test_dev에서는_토큰_없이_가입하고_user_id로_씀(client):
     assert client.get("/senior/profile", params={"user_id": body["user_id"]}).json() == body
 
 
+@pytest.mark.parametrize("length", [19, 20])
+def test_긴_이름의_기본_호칭으로_가입하고_수정할_수_있음(client, length):
+    name = "가" * length
+    res = client.post("/senior/signup", json={"name": name, "display_name": f"{name} 님"})
+    assert res.status_code == 201, res.text
+    assert res.json()["display_name"] == f"{name} 님"
+    user_id = res.json()["user_id"]
+
+    new_name = "나" * length
+    res = client.put("/senior/profile", json={"user_id": user_id, "name": new_name, "display_name": f"{new_name} 님"})
+    assert res.status_code == 200, res.text
+    assert client.get(f"/users/{user_id}", headers=AUTH).json()["display_name"] == f"{new_name} 님"
+
+
 @pytest.mark.parametrize("bad", [
     {},
     {"name": "   "},
     {"name": 3},
     {"name": "가" * 21},
     {"name": "이순자", "display_name": "가" * 21},
+    {"name": "가" * 20, "display_name": f"{'나' * 20} 님"},
     {"name": "이순자", "birth_year": 1899},
     {"name": "이순자", "birth_year": 2027},  # 테스트 시각은 2026년
     {"name": "이순자", "birth_year": "1948"},

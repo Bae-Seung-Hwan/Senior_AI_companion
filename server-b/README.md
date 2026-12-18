@@ -211,6 +211,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 ## 어르신 가입·프로필 (#39)
 
 - 칸: `name`(실명, 필수, 20자까지), `display_name`(AI와 보호자 화면이 부르는 호칭, 예: "김영자 님", 비우면 `null`), `birth_year`(1900~올해), `region_code`(`GET /regions`에서 고른 행정동 코드). 응답에는 `user_id`와 `region_name`("서울 강남구 역삼1동")을 더 줌
+- `display_name`은 20자까지 받으며, 앱이 생성한 기본 호칭(`name` + " 님")은 22자까지 받을 수 있음
 - 가입: 토큰이 있으면 그 `sub`를 `auth_identities`(`provider='supabase'`)에 넣어 이음. 같은 `sub`로 다시 가입하면 `409 ALREADY_SIGNED_UP` (동시에 눌러도 계정은 하나). `CONNECT_ENV=dev`에서 토큰 없이 부르면 `users`만 만들고 돌려준 `user_id`로 씀
 - 고치기: `PUT`이라 안 보낸 칸은 `null`로 바뀜 (`name`은 늘 필요). 바꾼 시각은 `users.profile_updated_at` (명세 7 `updated_at`)
 - 동네 찾기: `regions.name`에 `q`가 들어간 것. **`regions` 표는 아직 비어 있어서** 행정동 목록을 넣기 전에는 결과가 없음

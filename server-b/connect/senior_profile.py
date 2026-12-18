@@ -20,7 +20,7 @@ MAX_REGION_QUERY = 20
 MAX_REGIONS = 20
 
 
-def _text(value, field: str, *, required: bool = False) -> str | None:
+def _text(value, field: str, *, required: bool = False, default_call: str | None = None) -> str | None:
     if value is not None and not isinstance(value, str):
         raise invalid(f"{field}는 글자여야 합니다")
     value = (value or "").strip()
@@ -28,7 +28,7 @@ def _text(value, field: str, *, required: bool = False) -> str | None:
         if required:
             raise invalid(f"{field}가 필요합니다")
         return None
-    if len(value) > MAX_NAME_LENGTH:
+    if len(value) > MAX_NAME_LENGTH and value != default_call:
         raise invalid(f"{field}는 {MAX_NAME_LENGTH}자 이하여야 합니다")
     return value
 
@@ -44,9 +44,10 @@ def _fields(conn, body: dict, now: datetime) -> dict:
         or conn.execute("SELECT 1 FROM regions WHERE code = %s", (region_code,)).fetchone() is None
     ):
         raise invalid("없는 동네입니다. /regions에서 고른 region_code를 보내 주세요")
+    name = _text(body.get("name"), "name", required=True)
     return {
-        "name": _text(body.get("name"), "name", required=True),
-        "display_name": _text(body.get("display_name"), "display_name"),
+        "name": name,
+        "display_name": _text(body.get("display_name"), "display_name", default_call=f"{name} 님"),
         "birth_year": birth_year,
         "region_code": region_code,
     }

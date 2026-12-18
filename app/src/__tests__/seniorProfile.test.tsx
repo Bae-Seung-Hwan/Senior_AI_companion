@@ -134,6 +134,22 @@ test('내 정보: 동네를 지우고 저장, 실패하면 고치던 칸을 그�
   expect(screen.getByLabelText('성함')).toBeTruthy();
 });
 
+test.each([
+  ['김영자 님', '', '김영순 님'],
+  ['영자 씨', '영자 씨', '영자 씨'],
+])('내 정보: 이름을 바꿀 때 기존 호칭이 %s인 경우', async (displayName, initialValue, savedDisplayName) => {
+  mockApi.fetchProfile.mockResolvedValue({ ...KIM, displayName });
+  mockApi.saveProfile.mockResolvedValue({ ...KIM, name: '김영순', displayName: savedDisplayName });
+  await render(<SeniorProfile />);
+  await fireEvent.press(await screen.findByRole('button', { name: '고치기' }));
+  expect(screen.getByLabelText('어떻게 불러 드릴까요?')).toHaveProp('value', initialValue);
+  await fireEvent.changeText(screen.getByLabelText('성함'), '김영순');
+  await fireEvent.press(screen.getByRole('button', { name: '저장하기' }));
+  expect(mockApi.saveProfile).toHaveBeenCalledWith('u_123',
+    expect.objectContaining({ name: '김영순', displayName: savedDisplayName }));
+  expect(await screen.findByText(`부르는 말: ${savedDisplayName}`)).toBeTruthy();
+});
+
 test('API는 B 모양을 앱 값으로 바꿈', async () => {
   const real = jest.requireActual('@/api/b') as typeof import('@/api/b');
   const row = { user_id: 'u_1', name: '이순자', display_name: null, birth_year: 1948, region_code: null, region_name: null };
@@ -186,6 +202,19 @@ describe('좋아하시는 것 (#53)', () => {
     await fireEvent.press(screen.getByRole('button', { name: '지우기' }));
     await fireEvent.press(screen.getByRole('button', { name: '네, 지울게요' }));
     expect(await screen.findByText(REMOVE_FAILED)).toBeTruthy();
+    expect(screen.getByText('서예')).toBeTruthy();
+  });
+
+  test('이미 삭제된 관심사는 목록과 확인창에서 사라짐', async () => {
+    mockApi.fetchInterests.mockResolvedValue([SEOYE, HIKE]);
+    mockApi.removeInterest.mockRejectedValue(new ApiError(404, 'NOT_FOUND', '지금 관심사에 없는 이름입니다'));
+    await render(<SeniorProfile />);
+    await screen.findByText('등산');
+    await fireEvent.press(screen.getAllByRole('button', { name: '지우기' })[1]);
+    await fireEvent.press(screen.getByRole('button', { name: '네, 지울게요' }));
+    await waitFor(() => expect(screen.queryByText('등산')).toBeNull());
+    expect(screen.queryByText(REMOVE_FAILED)).toBeNull();
+    expect(screen.queryByRole('button', { name: '네, 지울게요' })).toBeNull();
     expect(screen.getByText('서예')).toBeTruthy();
   });
 
