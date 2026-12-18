@@ -1,21 +1,34 @@
 import { fireEvent, waitFor } from '@testing-library/react-native';
 import { renderRouter, screen, testRouter } from 'expo-router/testing-library';
 
+import { AppState } from 'react-native';
+
 import * as api from '@/api/b';
+import * as reportPreferences from '@/api/reportPreferences';
 import GuardianAlertScreen from '@/app/guardian/alerts/[id]';
-import GuardianAlertsScreen from '@/app/guardian/alerts/index';
-import GuardianHome from '@/app/guardian/index';
+import GuardianAlertsScreen from '@/app/guardian/(tabs)/alerts';
+import GuardianHome from '@/app/guardian/(tabs)/index';
 import GuardianReportScreen from '@/app/guardian/reports/[id]';
-import GuardianReportsScreen from '@/app/guardian/reports/index';
+import GuardianReportsScreen from '@/app/guardian/(tabs)/reports';
+import GuardianTabs from '@/app/guardian/(tabs)/_layout';
+import GuardianSettings from '@/app/guardian/(tabs)/settings';
+import GuardianLayout from '@/app/guardian/_layout';
 
 jest.mock('@/api/b');
 const b = jest.mocked(api);
 
+jest.mock('@/api/reportPreferences');
+const prefs = jest.mocked(reportPreferences);
+
+// 실제 레이아웃(스택 + 아래 탭 바)으로 렌더: 목록은 탭, 상세는 탭 위에 쌓임
 const routes = {
-  'guardian/index': GuardianHome,
-  'guardian/reports/index': GuardianReportsScreen,
+  'guardian/_layout': GuardianLayout,
+  'guardian/(tabs)/_layout': GuardianTabs,
+  'guardian/(tabs)/index': GuardianHome,
+  'guardian/(tabs)/reports': GuardianReportsScreen,
+  'guardian/(tabs)/alerts': GuardianAlertsScreen,
+  'guardian/(tabs)/settings': GuardianSettings,
   'guardian/reports/[id]': GuardianReportScreen,
-  'guardian/alerts/index': GuardianAlertsScreen,
   'guardian/alerts/[id]': GuardianAlertScreen,
 };
 
@@ -47,13 +60,16 @@ beforeEach(() => {
     b.fetchGuardianReports.mockResolvedValue([{ ...latest, openedAt: '2026-11-23' }, older]);
   });
   b.markAlertOpened.mockResolvedValue();
+  prefs.fetchReportTime.mockResolvedValue(null);
+  // resetAllMocks가 jest-expo의 AppState 목 반환값까지 지워서 다시 넣음
+  jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
 });
 
-it('홈 → 지난 요약 → 요약 상세 → 목록으로 돌아오면 읽음 표시가 갱신됨', async () => {
+it('홈 → 지난 요약 탭 → 요약 상세 → 목록으로 돌아오면 읽음 표시가 갱신됨', async () => {
   const { getPathname } = await renderRouter(routes, { initialUrl: '/guardian' });
   await screen.findByText(latest.brief);
   expect(screen.queryByText(older.brief)).toBeNull();
-  await fireEvent.press(screen.getByRole('button', { name: '지난 요약' }));
+  await fireEvent.press(screen.getByRole('tab', { name: '지난 요약' }));
   expect(getPathname()).toBe('/guardian/reports');
 
   const unread = await screen.findByRole('button', { name: /안 읽은 요약.*최근에 이야기를/ });
@@ -72,10 +88,10 @@ it('홈 → 지난 요약 → 요약 상세 → 목록으로 돌아오면 읽음
   expect(screen.getByRole('button', { name: /최근에 이야기를/ })).toBeTruthy();
 });
 
-it('홈 → 긴급 알림 기록에서 지난 알림의 감지 시각과 반응을 보고 상세로 이동', async () => {
+it('홈 → 알림 기록 탭에서 지난 알림의 감지 시각과 반응을 보고 상세로 이동', async () => {
   const { getPathname } = await renderRouter(routes, { initialUrl: '/guardian' });
-  expect(await screen.findByRole('button', { name: '긴급 알림 기록' })).toBeTruthy();
-  await fireEvent.press(screen.getByRole('button', { name: '긴급 알림 기록' }));
+  expect(await screen.findByRole('tab', { name: '알림 기록' })).toBeTruthy();
+  await fireEvent.press(screen.getByRole('tab', { name: '알림 기록' }));
   expect(getPathname()).toBe('/guardian/alerts');
 
   const row = await screen.findByRole('button', { name: /높은 긴급도, 사기 의심.*오후 2시 5분.*확인은 필요 없다고 하셨어요/ });
@@ -112,4 +128,23 @@ it('감지 시각이 없는 알림은 목록에 수신 시각을 표시하지 �
   expect(await screen.findByRole('button', {
     name: '높은 긴급도, 사기 의심, 확인은 필요 없다고 하셨어요',
   })).toBeTruthy();
+});
+
+it('보호자 탭 바: 홈 · 알림 기록 · 지난 요약 · 설정, 지금 탭만 선택됨, 마이크 없음', async () => {
+  const { getPathname } = await renderRouter(routes, { initialUrl: '/guardian' });
+  await screen.findByText(latest.brief);
+  const tabs = screen.getAllByRole('tab');
+  expect(tabs.map((t) => t.props.accessibilityLabel)).toEqual(['홈', '알림 기록', '지난 요약', '설정']);
+  expect(screen.getByRole('tab', { name: '홈' }).props.accessibilityState).toEqual({ selected: true });
+  expect(screen.queryByRole('button', { name: '말벗과 이야기하기' })).toBeNull();
+
+  await fireEvent.press(screen.getByRole('tab', { name: '설정' }));
+  expect(getPathname()).toBe('/guardian/settings');
+  expect(screen.getByRole('tab', { name: '설정' }).props.accessibilityState).toEqual({ selected: true });
+});
+
+it('푸시 알림이 여는 알림 상세 주소는 그대로 열림', async () => {
+  const { getPathname } = await renderRouter(routes, { initialUrl: '/guardian/alerts/al_1' });
+  expect(await screen.findByText('사칭 연락이 의심돼요.')).toBeTruthy();
+  expect(getPathname()).toBe('/guardian/alerts/al_1');
 });

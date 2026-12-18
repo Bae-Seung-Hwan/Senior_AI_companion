@@ -19,7 +19,7 @@ import type { Heard } from '@/voice/recognizer';
 
 jest.mock('react-native-safe-area-context', () => {
   const { View } = jest.requireActual('react-native');
-  return { SafeAreaView: View };
+  return { SafeAreaView: View, useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) };
 });
 
 // 기기 STT: 테스트가 듣기 결과를 직접 정함
@@ -388,8 +388,8 @@ describe('위험 경고 화면 (#27)', () => {
     await talk({ kind: 'text', text: '아들이라는데 돈 보내 달래' });
     await talk({ kind: 'text', text: '오늘 날씨 좋네' });
     expect(screen.getByText('잠깐만요, 확인이 필요해요')).toBeTruthy();
-    // 경고 카드와 대화에 경고 말이 그대로 있고, 말벗 답도 대화에 보임
-    expect(screen.getAllByText(FRAUD_WARNING.reply)).toHaveLength(2);
+    // 경고 말은 경고 카드 안에 그대로 있고(말풍선으로 또 쌓지 않음), 말벗 답은 대화에 보임
+    expect(screen.getAllByText(FRAUD_WARNING.reply)).toHaveLength(1);
     expect(screen.getByText('날씨가 좋네요.')).toBeTruthy();
   });
 

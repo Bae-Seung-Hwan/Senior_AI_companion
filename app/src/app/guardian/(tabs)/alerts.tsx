@@ -22,7 +22,7 @@ export default function GuardianAlertsScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: `${seniorName(profile?.seniorName ?? null)} 긴급 알림 기록` }} />
+      <Stack.Screen options={{ headerTitle: `${seniorName(profile?.seniorName ?? null)} 긴급 알림 기록` }} />
       <Screen>
         {state.status === 'loading' && <Loading />}
         {state.status === 'error' && <LoadFailed onRetry={reload} />}

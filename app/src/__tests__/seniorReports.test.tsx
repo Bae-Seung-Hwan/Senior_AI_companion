@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { fetchSeniorReport, type SeniorReport, type SeniorReportSummary } from '@/api/b';
 import { Api } from '@/api/config';
 import SeniorReportScreen from '@/app/senior/reports/[id]';
-import SeniorLatestReport from '@/app/senior/reports/index';
+import SeniorLatestReport from '@/app/senior/(tabs)/reports';
 import SeniorPastReports from '@/app/senior/reports/past';
 import { SeniorReportView } from '@/components/SeniorReportView';
 import {

@@ -227,7 +227,7 @@ export function TodoWizard({ mode, initial, startStep, save }: Props) {
           <Txt variant="title">{mode === 'add' ? '✔ 등록해 두었어요' : '✔ 고쳐 두었어요'}</Txt>
           {fields && <Txt variant="large">{describe(fields, today)}</Txt>}
           {fields && <Txt>{alertLine(!!(fields.time || fields.timeHint), saved.nextAt, saved.reminder, today)}</Txt>}
-          <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior')} />
+          <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior/todos')} />
         </>
       );
     case 'unchanged':

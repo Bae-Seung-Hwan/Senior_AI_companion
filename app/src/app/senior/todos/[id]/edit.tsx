@@ -38,7 +38,7 @@ export default function EditTodoScreen() {
           ) : (
             <>
               <Txt variant="large">이 할 일을 찾지 못했어요. 지웠을 수도 있어요.</Txt>
-              <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior')} />
+              <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior/todos')} />
             </>
           ))}
       </Screen>

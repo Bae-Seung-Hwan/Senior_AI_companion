@@ -18,7 +18,7 @@ import { useTodoDone } from '@/lib/useTodoDone';
 const NO_TODOS: Todo[] = [];
 
 /**
- * T1 오늘 할 일 (#46, 구성안 `docs/screens/senior-todos.md`).
+ * T1 오늘 할 일 (#46, 구성안 `docs/screens/senior-todos.md`). 어르신 탭 바의 "할 일" 탭 (`/senior/todos`).
  * 목록 + 끝냄 버튼("먹었어요"·"다녀왔어요"·"했어요"). 할 일을 누르면 T2 상세, 시간 안 정한 일은 "시간 정하기 >"로 T3 몇 시 단계.
  * 읽어 주기, 말로 추가하기(A #19), 내일 보기는 다음에 붙입니다.
  */
@@ -47,10 +47,6 @@ export default function SeniorTodos() {
     <>
       <LinkButton label="손으로 추가하기" hint="할 일을 하나씩 골라서 넣습니다" onPress={() => router.push('/senior/todos/new')} />
       <LinkButton label="오늘의 추천 보기" hint="오늘 해 볼 만한 활동을 봅니다" onPress={() => router.push('/senior/recommendations')} />
-      <LinkButton label="오늘 하루 요약" hint="AI가 쓴 하루 요약을 봅니다" onPress={() => router.push('/senior/reports')} />
-      <LinkButton label="내 정보" hint="성함·부르는 말·동네를 보고 고칩니다" onPress={() => router.push('/senior/profile')} />
-      <LinkButton label="내 보호자" hint="보호자를 초대하거나 연결을 끊습니다" onPress={() => router.push('/senior/guardians')} />
-      <LinkButton label="보호자에게 보여 줄 것" hint="일정·건강·기분을 보호자에게 보여 줄지 정합니다" onPress={() => router.push('/senior/sharing')} />
     </>
   );
 

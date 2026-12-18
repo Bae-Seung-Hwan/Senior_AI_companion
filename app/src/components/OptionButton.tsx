@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-import { Colors, FontSize, MinTouch, Spacing } from '@/constants/theme';
+import { Colors, FontSize, MinTouch, Radius, Spacing } from '@/constants/theme';
 
 type Props = {
   label: string;
@@ -34,10 +34,10 @@ const styles = StyleSheet.create({
   button: {
     minHeight: MinTouch,
     minWidth: MinTouch,
-    borderRadius: 16,
+    borderRadius: Radius.button,
     borderWidth: 2,
     borderColor: Colors.primary,
-    backgroundColor: Colors.background,
+    backgroundColor: Colors.card,
     paddingHorizontal: Spacing.medium,
     paddingVertical: Spacing.small,
     alignItems: 'center',
@@ -45,6 +45,6 @@ const styles = StyleSheet.create({
   },
   selected: { backgroundColor: Colors.primary },
   pressed: { opacity: 0.7 },
-  label: { color: Colors.primary, fontSize: FontSize.large, fontWeight: '700', textAlign: 'center' },
+  label: { color: Colors.primary, fontSize: FontSize.button, fontWeight: '700', textAlign: 'center' },
   selectedLabel: { color: Colors.onPrimary },
 });

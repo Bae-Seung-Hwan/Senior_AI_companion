@@ -33,7 +33,7 @@ export default function SeniorLatestReport() {
 
   return (
     <>
-      <Stack.Screen options={{ title: report ? `${reportDayTitle(report.date, todayIn())} 하루` : '하루 요약' }} />
+      <Stack.Screen options={{ headerTitle: report ? `${reportDayTitle(report.date, todayIn())} 하루` : '하루 요약' }} />
       <Screen>
         {state.status === 'loading' && <Loading />}
         {state.status === 'error' && <LoadFailed onRetry={reload} />}

@@ -170,7 +170,7 @@ describe('T4 지우기', () => {
     expect(screen.getByText('내일 오후 3시 반')).toBeTruthy();
     await fireEvent.press(screen.getByText('네, 지울게요'));
     expect(mockApi.deleteTodo).toHaveBeenCalledWith('u_123', 't_1');
-    await waitFor(() => expect(mockRouter.dismissTo).toHaveBeenCalledWith('/senior'));
+    await waitFor(() => expect(mockRouter.dismissTo).toHaveBeenCalledWith('/senior/todos'));
   });
 
   it('반복은 "앞으로 다 지울까요?"', async () => {
@@ -238,7 +238,7 @@ describe('T3 손으로 추가', () => {
     expect(await screen.findByText('✔ 등록해 두었어요')).toBeTruthy();
     expect(screen.getByText('알림: 내일 오전 8시에 소리로 알려 드려요')).toBeTruthy();
     await fireEvent.press(screen.getByText('오늘 할 일로'));
-    expect(mockRouter.dismissTo).toHaveBeenCalledWith('/senior');
+    expect(mockRouter.dismissTo).toHaveBeenCalledWith('/senior/todos');
   });
 
   it('B가 폰으로 알림을 못 보내면(reminder: false) 알려 드린다고 하지 않음', async () => {

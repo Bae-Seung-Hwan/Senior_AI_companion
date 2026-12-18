@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
-import GuardianSettings from '@/app/guardian/settings';
+import GuardianSettings from '@/app/guardian/(tabs)/settings';
 
 jest.mock('expo-router', () => {
   const React = jest.requireActual('react');

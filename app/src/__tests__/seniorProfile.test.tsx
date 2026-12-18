@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 
 import type { Interest, Profile, ProfileFields } from '@/api/b';
 import { ApiError } from '@/api/http';
-import SeniorProfile, { INTERESTS_FAILED, NO_INTERESTS, REMOVE_FAILED, SAVE_FAILED } from '@/app/senior/profile';
+import SeniorProfile, { INTERESTS_FAILED, NO_INTERESTS, REMOVE_FAILED, SAVE_FAILED } from '@/app/senior/(tabs)/profile';
 import SeniorSignup, { ALREADY, SIGNUP_FAILED } from '@/app/senior/signup';
 import { BAD_YEAR, checkProfile, NEED_NAME, NO_REGION } from '@/components/ProfileForm';
 
@@ -119,6 +119,15 @@ test('내 정보: 가입 화면이 넘긴 user_id로 보고, 고쳐서 저장', 
   expect(mockApi.saveProfile).toHaveBeenCalledWith('u_new',
     { name: '김영자', displayName: '영자 씨', birthYear: null, regionCode: YEOKSAM.code });
   expect(await screen.findByText('부르는 말: 영자 씨')).toBeTruthy();
+});
+
+test('내 정보 탭에서 보호자 관리·보여 줄 것 설정으로 감', async () => {
+  mockApi.fetchProfile.mockResolvedValue(KIM);
+  await render(<SeniorProfile />);
+  await fireEvent.press(await screen.findByRole('button', { name: '내 보호자' }));
+  expect(mockRouter.push).toHaveBeenCalledWith('/senior/guardians');
+  await fireEvent.press(screen.getByRole('button', { name: '보호자에게 보여 줄 것' }));
+  expect(mockRouter.push).toHaveBeenCalledWith('/senior/sharing');
 });
 
 test('내 정보: 동네를 지우고 저장, 실패하면 고치던 칸을 그대로 둠', async () => {

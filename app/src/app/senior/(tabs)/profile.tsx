@@ -1,4 +1,4 @@
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 
 import {
@@ -14,6 +14,7 @@ import { Api } from '@/api/config';
 import { ApiError } from '@/api/http';
 import { BigButton } from '@/components/BigButton';
 import { Card } from '@/components/Card';
+import { LinkButton } from '@/components/LinkButton';
 import { LoadFailed, Loading } from '@/components/LoadState';
 import { defaultCall, ProfileForm } from '@/components/ProfileForm';
 import { Screen } from '@/components/Screen';
@@ -27,8 +28,9 @@ export const INTERESTS_FAILED = '좋아하시는 것을 불러오지 못했어�
 export const REMOVE_FAILED = '지우지 못했어요. 잠시 뒤 다시 눌러 주세요.';
 
 /**
- * 내 정보 (#39, docs/screens/senior-profile.md P2). 성함·부를 호칭·태어난 해·사는 동네를 보고 고침.
+ * 내 정보 탭 (#39, docs/screens/senior-profile.md P2). 성함·부를 호칭·태어난 해·사는 동네를 보고 고침.
  * 아래에 대화에서 모은 관심사를 보여 주고, 본인이 지움 (#53). 관심사를 못 불러와도 프로필은 보임.
+ * 보호자 관리(초대·끊기)와 보여 줄 것 설정은 여기서 들어감.
  * user_id: 가입 직후에는 가입 화면이 넘겨 줌. 없으면 시연용 사용자 (앱 로그인이 생기면 토큰으로 바뀜)
  */
 export default function SeniorProfile() {
@@ -114,7 +116,6 @@ export default function SeniorProfile() {
 
   return (
     <Screen keyboardShouldPersistTaps="handled">
-      <Stack.Screen options={{ title: '내 정보' }} />
       {editing ? (
         <>
           <ProfileForm initial={p} submitLabel="저장하기" onSubmit={save} />
@@ -132,6 +133,9 @@ export default function SeniorProfile() {
           <Txt variant="title">좋아하시는 것</Txt>
           <Txt variant="secondary">말벗과 이야기하며 알게 된 것이에요. 모임을 추천할 때 써요.</Txt>
           {interests()}
+          <Txt variant="title">보호자</Txt>
+          <LinkButton label="내 보호자" hint="보호자를 초대하거나 연결을 끊습니다" onPress={() => router.push('/senior/guardians')} />
+          <LinkButton label="보호자에게 보여 줄 것" hint="일정·건강·기분을 보호자에게 보여 줄지 정합니다" onPress={() => router.push('/senior/sharing')} />
         </>
       )}
     </Screen>
