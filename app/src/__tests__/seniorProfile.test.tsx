@@ -179,6 +179,17 @@ test('API는 B 모양을 앱 값으로 바꿈', async () => {
   spy.mockRestore();
 });
 
+test('홈 호칭은 앱 토큰 경로 GET /senior/profile에서 (서버 키가 필요한 /users/{id} 아님)', async () => {
+  const real = jest.requireActual('@/api/b') as typeof import('@/api/b');
+  const row = { user_id: 'u_1', name: '이순자', display_name: '순자 씨', birth_year: null, region_code: null, region_name: null };
+  const spy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, status: 200, json: async () => row } as Response);
+  expect(await real.fetchMyName('u_1')).toBe('순자 씨');
+  expect(String(spy.mock.calls[0][0])).toMatch(/\/senior\/profile\?user_id=u_1$/);
+  spy.mockResolvedValue({ ok: true, status: 200, json: async () => ({ ...row, display_name: null }) } as Response);
+  expect(await real.fetchMyName('u_1')).toBe('이순자 님');
+  spy.mockRestore();
+});
+
 describe('좋아하시는 것 (#53)', () => {
   const SEOYE: Interest = { name: '서예', source: 'manual', addedAt: '2026-11-20T19:10:00+09:00', originalText: null };
   const HIKE: Interest = { name: '등산', source: 'voice', addedAt: '2026-11-21T10:00:00+09:00', originalText: '주말마다 산에 가요' };

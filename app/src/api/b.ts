@@ -218,10 +218,13 @@ export type MoodLevel = 'good' | 'normal' | 'low';
 
 const guardianQuery = (guardianId: string) => `user_id=${encodeURIComponent(guardianId)}`;
 
-/** 화면에서 부를 내 호칭 ("김순자 님"). B `GET /users/{user_id}` (명세 7). 정하지 않았으면 null */
-export async function fetchMyName(userId: string): Promise<string | null> {
-  const data = await getJson<{ display_name: string | null }>(`${Api.user}/users/${encodeURIComponent(userId)}`);
-  return data.display_name || null;
+/**
+ * 화면에서 부를 내 호칭 ("김순자 님"). B `GET /senior/profile` (#39, 앱 토큰 경로).
+ * `GET /users/{id}`(명세 7)는 서버 키가 필요해서 앱에서는 못 씀. 호칭이 없으면 내 정보 화면처럼 "성함 + 님"
+ */
+export async function fetchMyName(userId: string): Promise<string> {
+  const p = await fetchProfile(userId);
+  return p.displayName || `${p.name.trim()} 님`;
 }
 
 /** 보호자와 연결된 어르신 하나. 호칭(없으면 B가 실명 + " 님")과 번호(없으면 null) */
