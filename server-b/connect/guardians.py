@@ -39,19 +39,19 @@ def senior_links(conn, senior_id: int) -> list[dict]:
         (senior_id,),
     ).fetchall()
     return [
-        {"guardian_id": r["guardian_id"], "relation": _text(r["relation"]),
-         "display_name": _text(r["display_name"]) or _honorific(r["name"]), "phone": _text(r["phone"])}
+        {"guardian_id": r["guardian_id"], "relation": optional_text(r["relation"]),
+         "display_name": optional_text(r["display_name"]) or honorific(r["name"]), "phone": optional_text(r["phone"])}
         for r in rows
     ]
 
 
-def _honorific(name: str | None) -> str | None:
+def honorific(name: str | None) -> str | None:
     """호칭이 없으면 실명 + " 님" (alerts._senior_name과 같은 규칙). A가 "○○ 님께 전화할게요"라고 말할 이름 (#104 A 리뷰)"""
-    name = _text(name)
+    name = optional_text(name)
     return f"{name} 님" if name else None
 
 
-def _text(value: str | None) -> str | None:
+def optional_text(value: str | None) -> str | None:
     """빈 글자는 null로 (앱이 빈 이름·번호로 버튼을 만들지 않게)."""
     return (value.strip() or None) if value else None
 
@@ -73,7 +73,7 @@ def for_guardian(conn, guardian: User) -> dict:
         (guardian.id,),
     ).fetchall()
     return {"seniors": [
-        {"senior_id": to_ref("u", r["senior_id"]), "senior_name": _text(r["display_name"]) or _honorific(r["name"]),
-         "phone": _text(r["phone"])}
+        {"senior_id": to_ref("u", r["senior_id"]), "senior_name": optional_text(r["display_name"]) or honorific(r["name"]),
+         "phone": optional_text(r["phone"])}
         for r in rows
     ]}

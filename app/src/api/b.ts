@@ -596,3 +596,62 @@ export async function removeInterest(userId: string, name: string): Promise<Inte
     ),
   );
 }
+
+// ─── 보호자 초대·연결 (#40). B와 user mock의 같은 경로 (`Api.user`) ───
+
+/** 어르신에게 연결된 보호자. B `GET /senior/guardians` (#103) */
+export type SeniorGuardian = { guardianId: string; relation: string | null; displayName: string | null; phone: string | null };
+
+type SeniorGuardianRow = { guardian_id: string; relation: string | null; display_name: string | null; phone: string | null };
+const toGuardians = (d: { guardians: SeniorGuardianRow[] }): SeniorGuardian[] =>
+  d.guardians.map((g) => ({ guardianId: g.guardian_id, relation: g.relation, displayName: g.display_name, phone: g.phone }));
+
+/** 내 보호자 목록, 연결한 순서. B `GET /senior/guardians?user_id=` */
+export async function fetchSeniorGuardians(userId: string): Promise<SeniorGuardian[]> {
+  return toGuardians(await getJson(`${Api.user}/senior/guardians?user_id=${encodeURIComponent(userId)}`));
+}
+
+/** 연결 끊기. B `DELETE /senior/guardians/{id}?user_id=`. 끊은 뒤 남은 목록. 보호자는 그때부터 요약·알림을 못 봄 */
+export async function disconnectGuardian(userId: string, guardianId: string): Promise<SeniorGuardian[]> {
+  return toGuardians(
+    await sendJson(
+      'DELETE',
+      `${Api.user}/senior/guardians/${encodeURIComponent(guardianId)}?user_id=${encodeURIComponent(userId)}`,
+    ),
+  );
+}
+
+/** 초대 코드. 한 번만 쓰고 expiresAt(ISO 8601)이 지나면 못 씀 */
+export type GuardianInvite = { code: string; relation: string | null; expiresAt: string };
+
+/** 초대 코드 만들기. B `POST /senior/guardian-invites` */
+export async function createGuardianInvite(userId: string, relation: string | null): Promise<GuardianInvite> {
+  const r = await sendJson<{ code: string; relation: string | null; expires_at: string }>(
+    'POST',
+    `${Api.user}/senior/guardian-invites`,
+    { user_id: userId, relation },
+  );
+  return { code: r.code, relation: r.relation, expiresAt: r.expires_at };
+}
+
+/** 처음 가입하는 보호자가 적는 칸. 이미 보호자 계정이 있으면(로그인 뒤) B가 무시함 */
+export type GuardianSignup = { name: string; displayName: string | null; phone: string | null };
+export type AcceptedInvite = { guardianId: string; seniorId: string; seniorName: string; relation: string | null };
+
+/**
+ * 초대 수락. B `POST /guardian/invites/accept`. 연결할 어르신은 코드로만 정해짐.
+ * 오류 code: INVITE_NOT_FOUND(404) · INVITE_USED(409) · INVITE_EXPIRED(410) · ALREADY_LINKED(409)
+ */
+export async function acceptGuardianInvite(code: string, signup: GuardianSignup): Promise<AcceptedInvite> {
+  const r = await sendJson<{ guardian_id: string; senior_id: string; senior_name: string; relation: string | null }>(
+    'POST',
+    `${Api.user}/guardian/invites/accept`,
+    {
+      code,
+      name: signup.name,
+      display_name: signup.displayName,
+      phone: signup.phone,
+    },
+  );
+  return { guardianId: r.guardian_id, seniorId: r.senior_id, seniorName: r.senior_name, relation: r.relation };
+}

@@ -21,6 +21,10 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     GET   /senior/profile?user_id=       내 프로필: 이름·호칭·생년·동네 (#39, 실제 B와 같은 모양)
     PUT   /senior/profile                {user_id, name, display_name, birth_year, region_code}. 네 칸을 통째로 바꿈
     GET   /regions?q=                    동네 찾기 (#39). mock은 아래 REGIONS 세 곳만 앎
+    POST  /senior/guardian-invites       보호자 초대 코드 (#40) {user_id, relation} → 201 {code, expires_at, …}. 72시간, 한 번만
+    DELETE /senior/guardians/{id}?user_id=  보호자 연결 끊기 (#40) → 남은 보호자 목록
+    POST  /guardian/invites/accept       초대 수락 (#40) {code, name, display_name, phone} → 201. 새 보호자 계정을 만듦.
+                                         user_id(보호자)를 주면 그 계정으로 수락 (실제 B dev와 같음)
     GET   /guardian/seniors?user_id=     보호자 앱 G1: 어르신 목록 + 호칭·번호 (#51, 실제 B와 같은 모양)
     PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing,
                                          phone: {"phone": "+821012345678"} 또는 null)
@@ -45,6 +49,7 @@ Windows에는 시간대 데이터(tzdata)가 없을 수 있어서, 그때 Asia/S
 
 import copy
 import re
+import secrets
 import threading
 import uuid
 from datetime import datetime, time, timedelta
@@ -75,6 +80,8 @@ GUARDIAN_QUIET_HOURS = {"start": "22:00", "end": "07:00"}  # 보호자 기본값
 # 동네 찾기용 행정동 (실제 B는 regions 표)
 REGIONS = {"1168064000": "서울 강남구 역삼1동", "1168065000": "서울 강남구 역삼2동", "2635051000": "부산 해운대구 우1동"}
 MAX_NAME_LENGTH = 20  # 실제 B와 같음
+INVITE_TTL = timedelta(hours=72)  # 실제 B connect/invites.py와 같음
+INVITE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
 
 def area_name(region_name):
@@ -156,6 +163,7 @@ class Store:
         self.emergency_alerts = {}
         self.phones = {}  # user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians·/guardian/seniors에만
         self.profiles = seed_profiles()  # user_id → 실명·생년·동네. 호칭은 users의 display_name
+        self.invites = {}  # 초대 코드 → {"senior_id", "relation", "expires_at", "used"}
 
     # --- 7. 사용자 ---
 
@@ -209,17 +217,89 @@ class Store:
     def senior_guardians(self, user_id):
         """실제 B GET /senior/guardians와 같은 모양. 명세 7 guardians와 같은 사람·같은 순서에 호칭·번호를 더함."""
         with self.lock:
-            user = self._user(user_id)
-            if user["role"] != "senior":
-                raise ApiError(403, "NOT_SENIOR", "어르신 계정만 보호자 목록을 볼 수 있습니다")
-            out = []
-            for g in user["guardians"]:
-                guardian = self.users.get(g["guardian_id"], {})
-                # 빈 글자는 B처럼 null로 (#104 A 리뷰)
-                out.append({"guardian_id": g["guardian_id"], "relation": g["relation"] or None,
-                            "display_name": guardian.get("display_name") or None,
-                            "phone": self.phones.get(g["guardian_id"])})
-            return 200, {"guardians": out}
+            return 200, self._guardians_view(self._senior_only(user_id, "어르신 계정만 보호자 목록을 볼 수 있습니다"))
+
+    def _guardians_view(self, user):
+        out = []
+        for g in user["guardians"]:
+            guardian = self.users.get(g["guardian_id"], {})
+            # 빈 글자는 B처럼 null로 (#104 A 리뷰)
+            out.append({"guardian_id": g["guardian_id"], "relation": g["relation"] or None,
+                        "display_name": guardian.get("display_name") or None,
+                        "phone": self.phones.get(g["guardian_id"])})
+        return {"guardians": out}
+
+    # --- 보호자 초대·연결 (#40). 실제 B connect/invites.py와 같은 규칙 ---
+
+    def create_invite(self, body):
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            user = self._senior_only(body.get("user_id"), "어르신 계정만 보호자를 초대할 수 있습니다")
+            relation = body.get("relation")
+            if relation is not None and not isinstance(relation, str):
+                raise invalid("relation은 글자여야 합니다")
+            relation = (relation or "").strip() or None
+            if relation and len(relation) > MAX_NAME_LENGTH:
+                raise invalid(f"relation은 {MAX_NAME_LENGTH}자 이하여야 합니다")
+            code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(8))
+            expires_at = self.clock() + INVITE_TTL
+            self.invites[code] = {"senior_id": user["user_id"], "relation": relation, "expires_at": expires_at,
+                                  "used": False}
+            return 201, {"invite_id": f"gi_{len(self.invites)}", "code": code, "relation": relation,
+                         "expires_at": expires_at.isoformat()}
+
+    def accept_invite(self, body):
+        body = body if isinstance(body, dict) else {}
+        with self.lock:
+            code = body.get("code")
+            code = re.sub(r"[\s-]", "", code).upper() if isinstance(code, str) else ""
+            if not code:
+                raise invalid("code가 필요합니다")
+            invite = self.invites.get(code)
+            if invite is None:
+                raise ApiError(404, "INVITE_NOT_FOUND", "없는 초대 코드입니다")
+            if invite["used"]:
+                raise ApiError(409, "INVITE_USED", "이미 쓴 초대 코드입니다. 어르신께 새 코드를 받아 주세요")
+            if invite["expires_at"] <= self.clock():
+                raise ApiError(410, "INVITE_EXPIRED", "기간이 지난 초대 코드입니다. 어르신께 새 코드를 받아 주세요")
+            senior = self.users[invite["senior_id"]]
+            now = self.clock().isoformat()
+            if body.get("user_id") is not None:
+                guardian = self._user(body["user_id"])
+                if guardian["role"] != "guardian":
+                    raise ApiError(403, "NOT_GUARDIAN", "어르신 계정으로는 보호자 초대를 받을 수 없습니다")
+                if any(g["guardian_id"] == guardian["user_id"] for g in senior["guardians"]):
+                    raise ApiError(409, "ALREADY_LINKED", "이미 연결된 어르신입니다")
+            else:
+                f = self._profile_fields({"name": body.get("name"), "display_name": body.get("display_name")})
+                phone = body.get("phone")
+                if phone is not None and not isinstance(phone, str):
+                    raise invalid("phone은 글자여야 합니다")
+                phone = re.sub(r"[\s()-]", "", phone or "")
+                if re.fullmatch(r"0[0-9]{8,10}", phone):
+                    phone = "+82" + phone[1:]
+                if phone and not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+                    raise invalid("phone은 휴대폰 번호여야 합니다 (예: 010-1234-5678)")
+                gid = f"u_{secrets.token_hex(4)}"
+                # mock에는 보호자 실명 칸이 없어서 호칭이 없으면 B 규칙대로 이름 + " 님"을 호칭에 넣음
+                guardian = self.users[gid] = {**copy.deepcopy(self.users[GUARDIAN_ID]), "user_id": gid,
+                                              "display_name": f["display_name"] or f"{f['name']} 님", "updated_at": now}
+                self.phones[gid] = phone or None
+            senior["guardians"].append({"guardian_id": guardian["user_id"], "relation": invite["relation"],
+                                        "linked_at": now})
+            invite["used"] = True
+            return 201, {"guardian_id": guardian["user_id"], "senior_id": senior["user_id"],
+                         "senior_name": senior["display_name"] or "어르신", "relation": invite["relation"],
+                         "linked_at": now}
+
+    def disconnect_guardian(self, user_id, guardian_id):
+        with self.lock:
+            user = self._senior_only(user_id, "어르신 계정만 보호자 연결을 끊을 수 있습니다")
+            left = [g for g in user["guardians"] if g["guardian_id"] != guardian_id]
+            if len(left) == len(user["guardians"]):
+                raise ApiError(404, "NOT_FOUND", "연결된 보호자가 아닙니다")
+            user["guardians"] = left
+            return 200, self._guardians_view(user)
 
     # --- 어르신 앱: 가입·프로필 (#39) ---
 
@@ -411,7 +491,7 @@ class Store:
 def make_handler(store):
     class Handler(MockHandler):
         log_name = "user-mock"
-        allowed_methods = ("GET", "POST", "PATCH", "PUT")
+        allowed_methods = ("GET", "POST", "PATCH", "PUT", "DELETE")
 
         def route(self, method, path, query, body):
             parts = path.strip("/").split("/")
@@ -435,6 +515,12 @@ def make_handler(store):
                 return store.set_senior_profile(body)
             if method == "GET" and path == "/regions":
                 return store.regions(query.get("q", [None])[0])
+            if method == "POST" and path == "/senior/guardian-invites":
+                return store.create_invite(body)
+            if method == "DELETE" and len(parts) == 3 and parts[:2] == ["senior", "guardians"]:
+                return store.disconnect_guardian(query.get("user_id", [None])[0], parts[2])
+            if method == "POST" and path == "/guardian/invites/accept":
+                return store.accept_invite(body)
             if method == "GET" and path == "/guardian/seniors":
                 return store.guardian_seniors(query.get("user_id", [None])[0])
             if method == "PATCH" and len(parts) == 3 and parts[:2] == ["mock", "users"]:

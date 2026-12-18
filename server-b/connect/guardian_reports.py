@@ -9,19 +9,20 @@
 
 from datetime import datetime
 
-from .alerts import _iso, _senior_name, _tz_of
+from .alerts import _iso, _senior_name, tz_of
 from .errors import ApiError
 from .ids import from_ref, to_ref
 from .reports import REPORT_AVAILABLE, SECTIONS, shared
 from .users import User
 
-# 그 보호자가 받은 요약 (연결이 끊기면 안 보임)
+# 그 보호자가 지금 연결된 뒤 받은 요약 (alerts._ACTIVE_ALERT_LINK와 같은 이유: 연결 전·끊긴 동안 것은 안 보임).
+# 요약 자체가 아니라 발송 줄 시각을 봄: 연결 뒤 덮어쓴 요약은 새로 연결된 보호자에게도 발송 줄이 생김 (reports._queue)
 _VISIBLE = f"""
   FROM daily_reports r
   JOIN guardian_links l ON l.senior_id = r.user_id AND l.guardian_id = %(g)s AND l.status = 'active'
  WHERE EXISTS (SELECT 1 FROM notification_deliveries d
                 WHERE d.subject_type = 'daily_report' AND d.subject_id = r.id AND d.recipient_id = %(g)s
-                  AND d.kind = 'report' AND {REPORT_AVAILABLE})
+                  AND d.kind = 'report' AND d.created_at >= l.linked_at AND {REPORT_AVAILABLE})
 """
 
 
@@ -42,7 +43,7 @@ def guardian_list(conn, guardian: User, senior_ref: str, limit: int = 60) -> dic
         f"SELECT r.id, r.user_id, r.date, r.brief {_VISIBLE} AND r.user_id = %(s)s ORDER BY r.date DESC LIMIT %(n)s",
         {"g": guardian.id, "s": sid, "n": limit},
     ).fetchall()
-    tz = _tz_of(conn, sid)
+    tz = tz_of(conn, sid)
     return {"reports": [
         {"report_id": to_ref("r", r["id"]), "date": r["date"].isoformat(), "brief": r["brief"],
          "opened_at": _iso(_opened_at(conn, r["id"], guardian.id), tz)}
@@ -104,7 +105,7 @@ def guardian_detail(conn, guardian: User, report_ref: str) -> dict:
                      if n in visible_sections and (r[f"section_{n}"] or "").strip()},
         "stats": stats,
         "mood_level": r["mood_level"] if "mood" in visible_sections else None,
-        "opened_at": _iso(_opened_at(conn, r["id"], guardian.id), _tz_of(conn, r["user_id"])),
+        "opened_at": _iso(_opened_at(conn, r["id"], guardian.id), tz_of(conn, r["user_id"])),
     }
 
 
@@ -124,5 +125,5 @@ def guardian_opened(conn, guardian: User, report_ref: str, now: datetime) -> dic
         "   AND status NOT IN ('queued', 'scheduled')",
         args,
     )
-    tz = _tz_of(conn, r["user_id"])
+    tz = tz_of(conn, r["user_id"])
     return {"report_id": to_ref("r", r["id"]), "opened_at": _iso(_opened_at(conn, r["id"], guardian.id), tz)}

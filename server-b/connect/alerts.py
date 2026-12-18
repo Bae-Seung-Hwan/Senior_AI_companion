@@ -67,6 +67,13 @@ _COLUMNS = ("id", "user_id", "type", "severity", "requested_severity", "reason",
             "created_at")
 _ALERT_COLUMNS = ", ".join(_COLUMNS)
 
+_ACTIVE_ALERT_LINK = "l.status = 'active' AND a.created_at >= l.linked_at"
+# 대기 중이거나 푸시가 실패했어도 발송 대상으로 기록된 보호자는 앱에서 볼 수 있음.
+_ALERT_RECIPIENT = """
+EXISTS (SELECT 1 FROM notification_deliveries d
+         WHERE d.subject_type = 'alert' AND d.subject_id = a.id AND d.recipient_id = l.guardian_id AND d.kind = 'alert')
+"""
+
 
 def adjusted_severity(alert_type: str, severity: str, user_response: str) -> str:
     """명세 4 "severity 규칙" (B가 적용): 사기 + 괜찮아요 → medium, 응급 + 무응답 → high, 그 밖에는 그대로.
@@ -183,7 +190,7 @@ def create(conn, senior: User, body: dict, now: datetime, delivery: Delivery) ->
     ).fetchone()
     if row is None:  # 같은 request_id가 동시에 와서 다른 요청이 먼저 넣음 (그 요청이 커밋된 뒤라 보임)
         return _same_request(conn, _by_request_id(conn, rid), senior)
-    for guardian in _guardians(conn, senior.id):
+    for guardian in _alert_guardians(conn, row["id"], initial=True):
         _deliver(conn, delivery, row, guardian, "alert", _priority(severity), now, deadline=deadline)
     return 202, _response(conn, row, senior.tz)
 
@@ -215,7 +222,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     rid = _uuid(body.get("request_id"))
     alert = _alert_for_update(conn, alert_ref)
     if alert["response_request_id"] is not None and str(alert["response_request_id"]) == rid:
-        return _response(conn, alert, _tz_of(conn, alert["user_id"]))
+        return _response(conn, alert, tz_of(conn, alert["user_id"]))
     other = conn.execute("SELECT id FROM alerts WHERE response_request_id = %s", (rid,)).fetchone()
     if other is not None:
         raise invalid(f"request_id가 이미 다른 알림({to_ref('al', other['id'])})에 쓰였습니다")
@@ -242,7 +249,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     except pg_errors.UniqueViolation:  # 같은 request_id가 동시에 다른 알림에 쓰임
         raise invalid("request_id가 이미 다른 알림에 쓰였습니다") from None
 
-    guardians = _guardians(conn, alert["user_id"])
+    guardians = _alert_guardians(conn, alert["id"])
     if before == "medium" and after == "high":
         _cancel_unsent(conn, alert["id"], kinds=("alert",))
         for g in guardians:
@@ -253,7 +260,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     if choice == "dismissed":
         for g in guardians:
             _deliver(conn, delivery, alert, g, "follow_up", "normal", now, deadline=deadline)
-    return _response(conn, alert, _tz_of(conn, alert["user_id"]))
+    return _response(conn, alert, tz_of(conn, alert["user_id"]))
 
 
 def _alert_for_update(conn, alert_ref: str) -> dict:
@@ -273,12 +280,31 @@ def _priority(severity: str) -> str:
 
 
 def _guardians(conn, senior_id: int) -> list[User]:
-    """연결된(active) 보호자. 탈퇴한 보호자는 뺌. 연결한 순서 (GET /senior/guardians, 명세 7 guardians와 같음)."""
-    out = []
-    for r in conn.execute(
+    """요약 발송에 쓰는 활성 보호자 목록을 연결한 순서로 반환."""
+    rows = conn.execute(
         "SELECT guardian_id FROM guardian_links WHERE senior_id = %s AND status = 'active' ORDER BY linked_at, id",
         (senior_id,),
-    ).fetchall():
+    ).fetchall()
+    return _load_guardians(conn, rows)
+
+
+def _alert_guardians(conn, alert_id: int, *, initial: bool = False) -> list[User]:
+    """알림 생성 때부터 연결된 보호자. 후속 발송은 기존 발송 대상에게만 보냄."""
+    rows = conn.execute(
+        f"""
+        SELECT l.guardian_id
+          FROM alerts a JOIN guardian_links l ON l.senior_id = a.user_id AND {_ACTIVE_ALERT_LINK}
+         WHERE a.id = %s AND (%s OR {_ALERT_RECIPIENT})
+         ORDER BY l.linked_at, l.id
+        """,
+        (alert_id, initial),
+    ).fetchall()
+    return _load_guardians(conn, rows)
+
+
+def _load_guardians(conn, rows: list[dict]) -> list[User]:
+    out = []
+    for r in rows:
         try:
             out.append(load_user(conn, to_ref("u", r["guardian_id"])))
         except ApiError:
@@ -294,7 +320,7 @@ def _senior_name(conn, senior_id: int) -> str:
     return r["display_name"] or f"{r['name']} 님"
 
 
-def _tz_of(conn, user_id: int) -> ZoneInfo:
+def tz_of(conn, user_id: int) -> ZoneInfo:
     r = conn.execute("SELECT timezone FROM users WHERE id = %s", (user_id,)).fetchone()
     try:
         return ZoneInfo(r["timezone"]) if r else SEOUL
@@ -355,7 +381,7 @@ def _build(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, prior
                  else "이전 알림에 안심 소식이 있어요")
     elif again:
         title = f"{title} · 다시 알림"
-    detected = alert["detected_at"].astimezone(_tz_of(conn, guardian_id))  # 받는 보호자의 현지 시각
+    detected = alert["detected_at"].astimezone(tz_of(conn, guardian_id))  # 받는 보호자의 현지 시각
     body = f"감지 시각 {detected.month}월 {detected.day}일 {korean_time(detected.time())}"
     return Push(guardian_id, tokens, f"{_senior_name(conn, alert['user_id'])} · {title}", body, {
         "type": "guardian_alert",  # 앱이 G5를 엶
@@ -460,14 +486,14 @@ def require_guardian(user: User) -> User:
 
 
 def _linked_alert(conn, guardian: User, alert_ref: str) -> dict:
-    """연결된 어르신의 알림만. 연결이 없거나 끊겼으면 없는 알림으로 봄 (남의 알림이 있는지도 알려 주지 않음)."""
+    """현재 연결 기간에 이 보호자에게 전달 대상으로 지정된 알림만 조회."""
     aid = from_ref("al", alert_ref)
     row = None if aid is None else conn.execute(
         f"""
         SELECT {", ".join("a." + c for c in _COLUMNS)}
           FROM alerts a
-          JOIN guardian_links l ON l.senior_id = a.user_id AND l.guardian_id = %s AND l.status = 'active'
-         WHERE a.id = %s
+          JOIN guardian_links l ON l.senior_id = a.user_id AND l.guardian_id = %s AND {_ACTIVE_ALERT_LINK}
+         WHERE a.id = %s AND {_ALERT_RECIPIENT}
         """,
         (guardian.id, aid),
     ).fetchone()
@@ -501,7 +527,7 @@ def guardian_detail(conn, guardian: User, alert_ref: str) -> dict:
     """
     a = _linked_alert(conn, guardian, alert_ref)
     senior = conn.execute("SELECT phone, timezone FROM users WHERE id = %s", (a["user_id"],)).fetchone()
-    tz = _tz_of(conn, a["user_id"])
+    tz = tz_of(conn, a["user_id"])
     consent = _consents_to_evidence(conn, a["user_id"])
     return {
         "alert_id": to_ref("al", a["id"]),
@@ -527,7 +553,7 @@ def guardian_detail(conn, guardian: User, alert_ref: str) -> dict:
 
 
 def guardian_list(conn, guardian: User, senior_ref: str | None = None, limit: int = 50) -> dict:
-    """G4 알림 기록·G1 진행 중 알림. 연결된 어르신들의 알림, 최근 것부터."""
+    """G4 알림 기록·G1 진행 중 알림. 현재 연결 기간에 이 보호자가 받을 알림, 최근 것부터."""
     args: list = [guardian.id, guardian.id]
     where = ""
     if senior_ref is not None:
@@ -542,9 +568,9 @@ def guardian_list(conn, guardian: User, senior_ref: str | None = None, limit: in
                (SELECT min(d.opened_at) FROM notification_deliveries d
                  WHERE d.subject_type = 'alert' AND d.subject_id = a.id AND d.recipient_id = %s) AS opened_at
           FROM alerts a
-          JOIN guardian_links l ON l.senior_id = a.user_id AND l.guardian_id = %s AND l.status = 'active'
+          JOIN guardian_links l ON l.senior_id = a.user_id AND l.guardian_id = %s AND {_ACTIVE_ALERT_LINK}
           JOIN users u ON u.id = a.user_id
-         WHERE true{where}
+         WHERE {_ALERT_RECIPIENT}{where}
          ORDER BY a.created_at DESC, a.id DESC
          LIMIT {int(limit)}
         """,
@@ -552,7 +578,7 @@ def guardian_list(conn, guardian: User, senior_ref: str | None = None, limit: in
     ).fetchall()
     out = []
     for r in rows:
-        tz = _tz_of(conn, r["user_id"])
+        tz = tz_of(conn, r["user_id"])
         out.append({"alert_id": to_ref("al", r["id"]), "senior_id": to_ref("u", r["user_id"]), "type": r["type"],
                     "severity": r["severity"], "user_response": r["user_response"],
                     "detected_at": _iso(r["detected_at"], tz), "received_at": _iso(r["created_at"], tz),
@@ -579,18 +605,18 @@ def guardian_opened(conn, guardian: User, alert_ref: str, now: datetime) -> dict
         "   AND status NOT IN ('queued', 'scheduled')",
         (now, a["id"], guardian.id),
     )
-    tz = _tz_of(conn, a["user_id"])
+    tz = tz_of(conn, a["user_id"])
     return {"alert_id": to_ref("al", a["id"]), "opened_at": _iso(_opened_at(conn, a["id"], guardian.id), tz)}
 
 
 # ─── 기다리는 줄 보내기 (알림 스레드) ─────
 
 
-_DUE = """
+_DUE = f"""
 SELECT d.id, d.recipient_id, d.kind, d.priority, d.scheduled_at,
        a.id AS alert_id, a.user_id, a.type, a.severity, a.detected_at,
        EXISTS (SELECT 1 FROM guardian_links l
-                WHERE l.senior_id = a.user_id AND l.guardian_id = d.recipient_id AND l.status = 'active') AS linked
+                WHERE l.senior_id = a.user_id AND l.guardian_id = d.recipient_id AND {_ACTIVE_ALERT_LINK}) AS linked
   FROM notification_deliveries d JOIN alerts a ON a.id = d.subject_id
  WHERE d.subject_type = 'alert' AND d.status = 'queued' AND d.scheduled_at <= %s AND NOT (d.id = ANY(%s::bigint[]))
  ORDER BY d.scheduled_at, d.id

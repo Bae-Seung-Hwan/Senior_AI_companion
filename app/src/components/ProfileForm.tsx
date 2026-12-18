@@ -164,3 +164,6 @@ const styles = StyleSheet.create({
   },
   row: { gap: Spacing.small },
 });
+
+/** 다른 화면의 글자 칸도 같은 모양으로 (보호자 초대·수락, #40) */
+export const inputStyle = styles.input;

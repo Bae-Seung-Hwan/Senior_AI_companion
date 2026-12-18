@@ -4,7 +4,7 @@
 요약은 명세 3으로 받은 것처럼 SQL로 넣고, 보낸 것처럼 발송 줄을 sent로 바꿈 (보내기는 #52).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from conftest import KST
 
@@ -88,6 +88,27 @@ def test_연결이_끊기면_목록이_비고_상세는_404(client, db):
     assert listing(client) == []
     assert error(detail(client, rid)) == (404, "NOT_FOUND")
     assert error(opened(client, rid)) == (404, "NOT_FOUND")
+
+
+def test_지금_연결되기_전과_끊긴_동안_받은_요약은_안_보임(client, db):
+    # 긴급 알림(alerts._ACTIVE_ALERT_LINK)과 같은 규칙: 다시 이어도 연결 전·끊긴 동안 것은 안 보임 (PR #140 리뷰)
+    t0 = datetime(2026, 11, 1, 9, tzinfo=KST)
+    db.execute("UPDATE guardian_links SET linked_at = %s, status = 'revoked', revoked_at = %s",
+               (t0, t0 + timedelta(days=1)))
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id, relation, linked_at) VALUES (123, 789, '딸', %s)",
+               (t0 + timedelta(days=2),))
+    rids = {}
+    for day, at in (("2026-10-31", t0 - timedelta(days=1)), ("2026-11-01", t0 + timedelta(hours=12)),
+                    ("2026-11-02", t0 + timedelta(hours=36)), ("2026-11-03", t0 + timedelta(days=2, hours=1))):
+        rids[day] = report(db, day)
+        db.execute("UPDATE notification_deliveries SET created_at = %s WHERE subject_id = %s",
+                   (at, int(rids[day][2:])))
+    visible = rids.pop("2026-11-03")
+    assert [r["report_id"] for r in listing(client)] == [visible]
+    assert detail(client, visible).status_code == 200
+    for rid in rids.values():
+        assert error(detail(client, rid)) == (404, "NOT_FOUND")
+        assert error(opened(client, rid)) == (404, "NOT_FOUND")
 
 
 def test_없는_어르신이나_이상한_id는_빈_목록(client):
