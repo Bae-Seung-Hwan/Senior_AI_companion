@@ -34,7 +34,7 @@ A 서버(`server/`)와는 [연결 지점 명세](../docs/api-contracts.md)대로
 | `GET /guardian/seniors/{senior_id}/reports?user_id=` | 앱 (G1·G2) | 그 보호자가 받은 하루 요약, 최근 날짜부터. 날짜·`brief`·`opened_at`만 |
 | `GET /guardian/reports/{report_id}?user_id=` | 앱 (G3) | 요약 상세, 공유한 항목만. **아무것도 바꾸지 않음** |
 | `POST /guardian/reports/{report_id}/opened` | 앱 (G3) | 보호자가 G3을 봄 → 그 보호자의 안 보낸 줄 취소, 처음 연 시각 `opened_at` |
-| `GET /health` | Render | 살아 있는지 |
+| `GET /health` | 배포 확인 | 살아 있는지 |
 | `GET /docs` | 사람 | FastAPI가 만드는 API 문서 |
 
 - 날짜·시각은 **그 어르신의 시간대**(`users.timezone`)로 셈하고, 응답 시각에도 그 시간대 오프셋을 붙입니다 (`2026-12-03T15:30:00+09:00`)
@@ -310,5 +310,5 @@ server-b/
 - [x] 명세 6·7 대화 사용량·사용자 조회
 - [x] 명세 3 하루 요약 받기 (#48)
 - [x] 하루 요약 발송 스케줄 (#52), 보호자 G2·G3 요약 API
-- [ ] Supabase 프로젝트에 붙이기, Render 배포 (`render.yaml`, tech-stack 7장 4번)
+- [ ] Supabase 프로젝트에 붙이기, 동아 클라우드 VM 배포 (systemd, tech-stack 3장·7장 4번)
 - [x] 스키마를 바꿀 때는 `server-b/migrations/`에 SQL 파일을 차례로 쌓기 (tech-stack 4장, 첫 파일 001)
