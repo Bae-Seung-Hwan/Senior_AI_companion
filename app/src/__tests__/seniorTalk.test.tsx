@@ -393,6 +393,19 @@ describe('위험 경고 화면 (#27)', () => {
     expect(screen.getByText('날씨가 좋네요.')).toBeTruthy();
   });
 
+  it('같은 경고가 다시 오면 지난 경고 말풍선은 대화에 남기고, 이번 경고 말만 카드로 옮김', async () => {
+    mockSendTurn
+      .mockResolvedValueOnce(FRAUD_WARNING)
+      .mockResolvedValueOnce(reply({ reply: '다행이에요.', handledBy: 'safety' }))
+      .mockResolvedValueOnce(FRAUD_WARNING);
+    await render(<SeniorTalk />);
+    await talk({ kind: 'text', text: '아들이라는데 돈 보내 달래' });
+    await talk({ kind: 'text', text: '아니야 괜찮아' });
+    await talk({ kind: 'text', text: '또 돈 보내 달래' });
+    expect(screen.getByText('잠깐만요, 확인이 필요해요')).toBeTruthy();
+    expect(screen.getAllByText(FRAUD_WARNING.reply)).toHaveLength(2); // 지난 말풍선 + 경고 카드
+  });
+
   it('다시 누른 버튼은 대화에 또 쌓지 않음', async () => {
     mockSendTurn.mockResolvedValueOnce(FALL_WARNING);
     await render(<SeniorTalk />);

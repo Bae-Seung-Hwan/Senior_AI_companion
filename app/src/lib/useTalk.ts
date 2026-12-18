@@ -73,6 +73,8 @@ export function useTalk(userId: string) {
    * A가 경고를 처음 하거나 다시 알릴 때(handled_by safety)만 바꿈
    */
   const [warningSaid, setWarningSaid] = useState<string | null>(null);
+  /** 그 경고 말을 쌓은 대화 줄 id. 화면이 이 줄만 말풍선에서 뺌 (같은 글자의 다른 줄은 그대로) */
+  const [warningTurnId, setWarningTurnId] = useState<number | null>(null);
   /** 응답을 못 받은 버튼 선택. 같은 버튼을 다시 누르면 같은 message_id로 (A가 두 번 보내지 않고 앞서 정한 action을 줌) */
   const unsentChoice = useRef<{ choice: SafetyChoice; messageId: string } | null>(null);
   /** 대답을 기다리는 할 일 확인 카드. 결과가 오면 이 카드의 내용으로 결과 줄을 만듦 */
@@ -85,10 +87,15 @@ export function useTalk(userId: string) {
   const unsentAnswer = useRef<{ cardId: string; answer: TodoAnswer; messageId: string; turnId: number } | null>(null);
 
   /** A의 답에 따라 경고 화면을 맞춤 */
-  const showWarning = useCallback((answer: TurnReply) => {
+  const showWarning = useCallback((answer: TurnReply, turnId: number | null) => {
     setWarning(answer.warning);
-    if (!answer.warning) setWarningSaid(null);
-    else if (answer.handledBy === 'safety' && answer.reply) setWarningSaid(answer.reply);
+    if (!answer.warning) {
+      setWarningSaid(null);
+      setWarningTurnId(null);
+    } else if (answer.handledBy === 'safety' && answer.reply) {
+      setWarningSaid(answer.reply);
+      setWarningTurnId(turnId);
+    }
   }, []);
 
   const alive = useRef(true);
@@ -189,9 +196,9 @@ export function useTalk(userId: string) {
       }
       busy.current = false;
       if (!alive.current) return;
-      addTurn('ai', answer.reply);
+      const aiTurn = addTurn('ai', answer.reply);
       setCall(answer.action);
-      showWarning(answer);
+      showWarning(answer, aiTurn);
       showTodo(answer);
       const pending = unsentAnswer.current;
       if (pending) dropTurn(pending.turnId);
@@ -288,6 +295,7 @@ export function useTalk(userId: string) {
         // 기다리는 경고가 없거나 바뀜 (이미 말로 고르셨거나 대화가 끝남). 그래도 전화를 고르셨으면 엶
         setWarning(null);
         setWarningSaid(null);
+        setWarningTurnId(null);
         setPhase('idle');
         const action = CHOICE_CALL[choice];
         if (action) {
@@ -296,9 +304,9 @@ export function useTalk(userId: string) {
         }
         return;
       }
-      if (answer.reply) addTurn('ai', answer.reply);
+      const aiTurn = answer.reply ? addTurn('ai', answer.reply) : null;
       setCall(answer.action);
-      showWarning(answer);
+      showWarning(answer, aiTurn);
       showTodo(answer);
       let heardAll = true;
       if (answer.reply) heardAll = await say(answer.reply);
@@ -356,9 +364,9 @@ export function useTalk(userId: string) {
         setPhase('idle');
         return;
       }
-      addTurn('ai', reply.reply);
+      const aiTurn = addTurn('ai', reply.reply);
       setCall(reply.action);
-      showWarning(reply);
+      showWarning(reply, aiTurn);
       showTodo(reply);
       await say(reply.reply);
     },
@@ -397,6 +405,7 @@ export function useTalk(userId: string) {
     call,
     warning,
     warningSaid,
+    warningTurnId,
     choose,
     todoCard,
     answerCard,

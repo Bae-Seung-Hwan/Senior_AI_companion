@@ -62,7 +62,7 @@ export default function SeniorTalk() {
       >
         {t.turns.map((turn) =>
           // 경고 중에는 그 경고 말을 경고 카드 안에서 보여 주므로 말풍선으로 또 쌓지 않음
-          turn.who === 'ai' && danger && turn.text === t.warningSaid ? null : turn.who === 'todo' ? (
+          danger && turn.id === t.warningTurnId ? null : turn.who === 'todo' ? (
             <TodoOutcomeCard key={turn.id} card={turn.card} result={turn.result} today={today} />
           ) : (
             <Bubble key={turn.id} mine={turn.who === 'senior'} text={turn.text} />
