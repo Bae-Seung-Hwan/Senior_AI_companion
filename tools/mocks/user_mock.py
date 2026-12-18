@@ -16,6 +16,11 @@ A가 B의 실제 서버를 기다리지 않고 대화 호칭·공유 범위 안�
     GET   /senior/guardians?user_id=     어르신 앱: 보호자 목록 + 번호 (#103, 명세 7이 아닌 B 앱 API. 실제 B와 같은 모양)
     GET   /senior/sharing?user_id=       어르신 앱: 공유 범위 (#41, 실제 B와 같은 모양. share_*는 sharing과 같은 값)
     PATCH /senior/sharing                {user_id, sharing: {share_mood: true, emergency_alert: false, …}}
+    POST  /senior/signup                 어르신 가입 (#39) {name, display_name, birth_year, region_code} → 201 + 프로필.
+                                         mock은 토큰을 보지 않고 새 user_id("u_" + 8자리)를 만듦
+    GET   /senior/profile?user_id=       내 프로필: 이름·호칭·생년·동네 (#39, 실제 B와 같은 모양)
+    PUT   /senior/profile                {user_id, name, display_name, birth_year, region_code}. 네 칸을 통째로 바꿈
+    GET   /regions?q=                    동네 찾기 (#39). mock은 아래 REGIONS 세 곳만 앎
     GET   /guardian/seniors?user_id=     보호자 앱 G1: 어르신 목록 + 호칭·번호 (#51, 실제 B와 같은 모양)
     PATCH /mock/users/{user_id}          사용자 정보 바꾸기 (mock 전용: plan, display_name, area_name, sharing,
                                          phone: {"phone": "+821012345678"} 또는 null)
@@ -41,6 +46,7 @@ Windows에는 시간대 데이터(tzdata)가 없을 수 있어서, 그때 Asia/S
 import copy
 import re
 import threading
+import uuid
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -66,6 +72,20 @@ DEFAULT_TIMEZONE = "Asia/Seoul"
 SEED_DECIDED_AT = "2026-11-20T19:05:00+09:00"
 DEFAULT_TTS_SPEED = 1.0  # DB user_preferences.tts_speed 기본값
 GUARDIAN_QUIET_HOURS = {"start": "22:00", "end": "07:00"}  # 보호자 기본값 (임시, 회의에서 정할 것)
+# 동네 찾기용 행정동 (실제 B는 regions 표)
+REGIONS = {"1168064000": "서울 강남구 역삼1동", "1168065000": "서울 강남구 역삼2동", "2635051000": "부산 해운대구 우1동"}
+MAX_NAME_LENGTH = 20  # 실제 B와 같음
+
+
+def area_name(region_name):
+    """실제 B profile.area_name과 같음: 마지막 행정동을 뗀 시·구."""
+    parts = region_name.split()
+    return " ".join(parts[:-1] if len(parts) >= 2 else parts)
+
+
+def seed_profiles():
+    return {"u_123": {"name": "김영자", "birth_year": 1948, "region_code": "1168064000"},
+            "u_456": {"name": "박정호", "birth_year": 1952, "region_code": "2635051000"}}
 
 
 def tz(name):
@@ -135,6 +155,7 @@ class Store:
         self.conversations = {}  # request_id → {"user_id", "date", "response"}
         self.emergency_alerts = {}
         self.phones = {}  # user_id → 번호 (E.164). 명세 7 응답에는 넣지 않고 /senior/guardians·/guardian/seniors에만
+        self.profiles = seed_profiles()  # user_id → 실명·생년·동네. 호칭은 users의 display_name
 
     # --- 7. 사용자 ---
 
@@ -200,12 +221,76 @@ class Store:
                             "phone": self.phones.get(g["guardian_id"])})
             return 200, {"guardians": out}
 
+    # --- 어르신 앱: 가입·프로필 (#39) ---
+
+    def _profile_fields(self, body):
+        """실제 B senior_profile._fields와 같은 검사."""
+        if not isinstance(body, dict):
+            raise invalid("요청 본문은 JSON 객체여야 합니다")
+        out = {}
+        for field in ("name", "display_name"):
+            value = body.get(field)
+            if value is not None and not isinstance(value, str):
+                raise invalid(f"{field}는 글자여야 합니다")
+            value = (value or "").strip() or None
+            if value is None and field == "name":
+                raise invalid("name가 필요합니다")
+            default_call = field == "display_name" and value == f"{out['name']} 님"
+            if value is not None and len(value) > MAX_NAME_LENGTH and not default_call:
+                raise invalid(f"{field}는 {MAX_NAME_LENGTH}자 이하여야 합니다")
+            out[field] = value
+        year = body.get("birth_year")
+        if year is not None and (type(year) is not int or not 1900 <= year <= self.clock().year):
+            raise invalid(f"birth_year는 1900~{self.clock().year} 사이의 숫자여야 합니다")
+        code = body.get("region_code")
+        if code is not None and code not in REGIONS:
+            raise invalid("없는 동네입니다. /regions에서 고른 region_code를 보내 주세요")
+        return {**out, "birth_year": year, "region_code": code}
+
+    def _profile_view(self, user):
+        p = self.profiles.get(user["user_id"], {"name": "어르신", "birth_year": None, "region_code": None})
+        return {"user_id": user["user_id"], "name": p["name"], "display_name": user["display_name"],
+                "birth_year": p["birth_year"], "region_code": p["region_code"],
+                "region_name": REGIONS.get(p["region_code"])}
+
+    def _save_profile(self, user, f):
+        self.profiles[user["user_id"]] = {k: f[k] for k in ("name", "birth_year", "region_code")}
+        user["display_name"] = f["display_name"]
+        user["area_name"] = area_name(REGIONS[f["region_code"]]) if f["region_code"] else None
+        user["updated_at"] = self.clock().isoformat()
+
+    def signup(self, body):
+        with self.lock:
+            f = self._profile_fields(body)
+            user_id = f"u_{uuid.uuid4().hex[:8]}"
+            user = self.users[user_id] = _senior(user_id, guardians=[])
+            self._save_profile(user, f)
+            return 201, self._profile_view(user)
+
+    def senior_profile(self, user_id):
+        with self.lock:
+            return 200, self._profile_view(self._senior_only(user_id, "어르신 계정만 프로필을 볼 수 있습니다"))
+
+    def set_senior_profile(self, body):
+        with self.lock:
+            user_id = body.get("user_id") if isinstance(body, dict) else None
+            user = self._senior_only(user_id, "어르신 계정만 프로필을 바꿀 수 있습니다")
+            self._save_profile(user, self._profile_fields(body))
+            return 200, self._profile_view(user)
+
+    def regions(self, q):
+        q = (q or "").strip()
+        if not 1 <= len(q) <= 20:
+            raise invalid("q는 1~20자여야 합니다")
+        return 200, {"regions": [{"code": c, "name": n} for c, n in sorted(REGIONS.items(), key=lambda r: r[1])
+                                 if q in n]}
+
     # --- 어르신 앱: 공유 범위 (#41) ---
 
-    def _senior_only(self, user_id):
+    def _senior_only(self, user_id, message="어르신 계정만 공유 범위를 바꿀 수 있습니다"):
         user = self._user(user_id)
         if user["role"] != "senior":
-            raise ApiError(403, "NOT_SENIOR", "어르신 계정만 공유 범위를 바꿀 수 있습니다")
+            raise ApiError(403, "NOT_SENIOR", message)
         return user
 
     def _sharing_view(self, user):
@@ -326,7 +411,7 @@ class Store:
 def make_handler(store):
     class Handler(MockHandler):
         log_name = "user-mock"
-        allowed_methods = ("GET", "POST", "PATCH")
+        allowed_methods = ("GET", "POST", "PATCH", "PUT")
 
         def route(self, method, path, query, body):
             parts = path.strip("/").split("/")
@@ -342,6 +427,14 @@ def make_handler(store):
                 return store.senior_sharing(query.get("user_id", [None])[0])
             if method == "PATCH" and path == "/senior/sharing":
                 return store.set_senior_sharing(body)
+            if method == "POST" and path == "/senior/signup":
+                return store.signup(body)
+            if method == "GET" and path == "/senior/profile":
+                return store.senior_profile(query.get("user_id", [None])[0])
+            if method == "PUT" and path == "/senior/profile":
+                return store.set_senior_profile(body)
+            if method == "GET" and path == "/regions":
+                return store.regions(query.get("q", [None])[0])
             if method == "GET" and path == "/guardian/seniors":
                 return store.guardian_seniors(query.get("user_id", [None])[0])
             if method == "PATCH" and len(parts) == 3 and parts[:2] == ["mock", "users"]:

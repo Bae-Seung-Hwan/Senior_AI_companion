@@ -9,9 +9,9 @@ mock(tools/mocks/user_mock.py)과 같은 모양. 꼭 필요한 필드만 (실명
   기간이 지나도 유료
 - sharing: consent_events의 share_* 최신 값. 한 번도 정하지 않았으면 granted: false, decided_at: null
 - preferences: user_preferences (행이 없으면 schema.sql 기본값)
-- updated_at: 이 응답에 담긴 것들(설정·공유 범위·연결·보호자 탈퇴·구독)이 마지막으로 바뀐 시각.
-  users의 호칭(display_name)·지역(region_code → area_name)·시간대(timezone)는 바뀐 시각을 두는 칸이 없어서
-  가입 시각까지만 봄. 지금은 이 셋을 바꾸는 API가 없음
+- updated_at: 이 응답에 담긴 것들(설정·공유 범위·연결·보호자 탈퇴·구독·호칭·지역)이 마지막으로 바뀐 시각.
+  호칭·지역은 어르신 프로필 수정(#39 PUT /senior/profile)이 남기는 users.profile_updated_at으로 봄.
+  시간대(timezone)는 바꾸는 API가 없어서 가입 시각까지만 봄
 """
 
 from datetime import datetime
@@ -64,7 +64,7 @@ def get(conn, user: User, now: datetime) -> dict:
     tz = user.tz
     row = conn.execute(
         """
-        SELECT u.display_name, u.timezone, u.created_at, r.name AS region_name,
+        SELECT u.display_name, u.timezone, u.created_at, u.profile_updated_at, r.name AS region_name,
                p.user_id IS NOT NULL AS has_prefs, p.quiet_start, p.quiet_end, p.report_send_time, p.tts_speed,
                p.updated_at AS prefs_updated_at
           FROM users u
@@ -74,7 +74,7 @@ def get(conn, user: User, now: datetime) -> dict:
         """,
         (user.id,),
     ).fetchone()
-    changed = [row["created_at"], row["prefs_updated_at"]]
+    changed = [row["created_at"], row["profile_updated_at"], row["prefs_updated_at"]]
 
     if row["has_prefs"]:
         quiet = (row["quiet_start"], row["quiet_end"])

@@ -32,6 +32,10 @@
     POST   /usage/conversations                            명세 6-2 대화 1회 기록 (A → B, 서버 키)
     GET    /users/{user_id}                                명세 7 사용자·공유 범위 (A → B, 서버 키)
     POST   /interests                                      명세 2 관심사 반영 (A → B, 서버 키)
+    POST   /senior/signup                                  어르신 가입 (#39, 앱)
+    GET    /senior/profile?user_id=…                       내 프로필: 이름·호칭·생년·동네 (#39, 앱)
+    PUT    /senior/profile                                 프로필 고치기 (#39, 앱)
+    GET    /regions?q=…                                    동네(행정동) 찾기 (#39, 앱)
     GET    /senior/interests?user_id=…                     내 관심사 (본인만, 앱)
     DELETE /senior/interests?user_id=…&name=…              관심사 지우기 (본인, 앱)
     GET    /health                                         살아 있는지
@@ -66,6 +70,7 @@ from . import (
     reminders,
     report_delivery,
     reports,
+    senior_profile,
     senior_reports,
     sharing,
     todos,
@@ -273,6 +278,25 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         # 응급 때 앱이 "보호자분께 전화하기"로 여는 번호 (#103). 명세 7이 아니라 앱 API로만 줌
         user = require_senior(load_user(conn, app_user_ref(conn, subject, user_id)), "어르신 계정만 보호자 목록을 볼 수 있습니다")
         return guardians.for_senior(conn, user)
+
+    # ─── 가입·프로필 (#39) ───
+
+    @app.post("/senior/signup")
+    def senior_signup(body: Body, subject: AppSubject, conn: Db, now: Now):
+        # 토큰이 없으면(dev) auth_identities 없이 users만 만듦. 본문의 user_id는 쓰지 않음
+        return JSONResponse(senior_profile.signup(conn, subject, body, now), status_code=201)
+
+    @app.get("/senior/profile")
+    def get_senior_profile(subject: AppSubject, conn: Db, user_id: str | None = None):
+        return senior_profile.get(conn, senior(conn, user_id, subject).id)
+
+    @app.put("/senior/profile")
+    def put_senior_profile(body: Body, subject: AppSubject, conn: Db, now: Now):
+        return senior_profile.update(conn, senior(conn, body.get("user_id"), subject), body, now)
+
+    @app.get("/regions")
+    def search_regions(subject: AppSubject, conn: Db, q: str | None = None):
+        return senior_profile.search_regions(conn, q)
 
     # ─── 관심사 (명세 2, #53) ───
 

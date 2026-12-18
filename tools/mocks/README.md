@@ -256,6 +256,22 @@ curl "http://127.0.0.1:8057/meetups/recommendations?user_id=u_123&hobby=%EC%88%9
 > - 관심사 반영은 모두 `200` (새로 저장한 것이 있어도)
 > - 관심사와 모임 취미는 글자가 같을 때만 맞음 (표준 취미 목록은 회의 후)
 
+### 어르신 앱 관심사: `GET`·`DELETE /senior/interests` (#53)
+
+**B 어르신 앱 API**입니다. 실제 B 서버와 같은 경로·모양이라 어르신 프로필 화면이 여기서 관심사를 보고 지웁니다.
+
+```bash
+curl "http://127.0.0.1:8057/senior/interests?user_id=u_123"
+curl -X DELETE "http://127.0.0.1:8057/senior/interests?user_id=u_123&name=%EC%84%9C%EC%98%88"   # 서예
+```
+
+```json
+{ "user_id": "u_123", "interests": [{ "name": "서예", "source": "manual", "added_at": "2026-11-20T19:10:00+09:00", "original_text": null }] }
+```
+
+- `original_text`는 대화에서 나온 관심사의 원문 (손으로 넣은 것은 `null`). 본인 화면에만 줌
+- 지우면 `200` + 남은 목록. 지금 목록에 없는 이름이면 `404 NOT_FOUND`, `name`이 없으면 `400`. 지운 관심사는 대화로 다시 보내도 `recently_removed`
+
 ### 확인·테스트용 (mock 전용, 실제 서버에는 없음)
 
 - `GET /mock/interests/{user_id}`: 관심사 전체 (지운 것과 `removed_at` 포함)
@@ -617,6 +633,27 @@ curl "http://127.0.0.1:8042/senior/guardians?user_id=u_123"
 
 - 사람·순서는 `GET /users/{user_id}`의 `guardians`와 같음. 보호자 계정이면 `403 NOT_SENIOR`
 - 보호자 번호는 처음엔 없음(`null`). 전화 앱 열기를 확인할 때 `PATCH /mock/users/u_789` `{"phone": "+821012345678"}`로 넣음 (E.164만). 명세 7 응답에는 나오지 않음
+
+### 어르신 가입·프로필 (#39)
+
+**B 어르신 앱 API**입니다. 실제 B 서버와 같은 경로·모양입니다 (`server-b/README.md` "어르신 가입·프로필").
+
+```bash
+curl -X POST http://127.0.0.1:8042/senior/signup -H "Content-Type: application/json" \
+  -d '{"name": "이순자", "display_name": "순자 님", "birth_year": 1948, "region_code": "1168064000"}'
+curl "http://127.0.0.1:8042/senior/profile?user_id=u_123"
+curl "http://127.0.0.1:8042/regions?q=%EC%97%AD%EC%82%BC"   # 역삼
+```
+
+```json
+{ "user_id": "u_123", "name": "김영자", "display_name": "김영자 님", "birth_year": 1948,
+  "region_code": "1168064000", "region_name": "서울 강남구 역삼1동" }
+```
+
+- 가입은 `201` + 프로필. mock은 로그인 토큰을 보지 않고 새 `user_id`를 만들어 돌려줌 (보호자 없음)
+- `PUT /senior/profile` `{user_id, name, display_name, birth_year, region_code}`: 네 칸을 통째로 바꿈 (안 보낸 칸은 `null`). 명세 7의 `display_name`·`area_name`에도 바로 반영
+- `name`(필수)·`display_name`은 20자까지. 기본 호칭(`name` + " 님")은 22자까지. `birth_year`는 1900~올해, `region_code`는 `GET /regions`에서 고른 값. 틀리면 `400 INVALID_REQUEST`, 보호자 계정이면 `403 NOT_SENIOR`
+- mock이 아는 동네는 역삼1동·역삼2동·해운대구 우1동 셋뿐
 
 ### 보호자 앱 어르신 호칭·번호: `GET /guardian/seniors?user_id=` (#51)
 

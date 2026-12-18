@@ -253,6 +253,19 @@ class HttpTest(unittest.TestCase):
         _, listed = self.call("GET", "/mock/interests/u_rm")
         self.assertIsNotNone(listed["interests"][0]["removed_at"])
 
+    def test_어르신_앱_관심사_보기와_지우기(self):
+        self.call("POST", "/interests", req("탁구", user_id="u_app"))
+        status, resp = self.call("GET", "/senior/interests?user_id=u_app")
+        self.assertEqual(status, 200)
+        self.assertEqual([(i["name"], i["source"], i["original_text"]) for i in resp["interests"]],
+                         [("탁구", "voice", req("탁구")["interests"][0]["original_text"])])
+        status, resp = self.call("DELETE", "/senior/interests?user_id=u_app&name=%ED%83%81%EA%B5%AC")  # 탁구
+        self.assertEqual((status, resp), (200, {"user_id": "u_app", "interests": []}))
+        status, resp = self.call("DELETE", "/senior/interests?user_id=u_app&name=%ED%83%81%EA%B5%AC")
+        self.assertEqual((status, resp["error"]["code"]), (404, "NOT_FOUND"))
+        status, resp = self.call("DELETE", "/senior/interests?user_id=u_app")
+        self.assertEqual((status, resp["error"]["code"]), (400, "INVALID_REQUEST"))
+
     def test_가짜_장애_헤더(self):
         status, resp = self.call("GET", "/meetups/recommendations?user_id=u_123", headers={"X-Mock-Fail": "503"})
         self.assertEqual((status, resp["error"]["code"]), (503, "MOCK_FAILURE"))

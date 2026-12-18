@@ -39,6 +39,7 @@ EXPO_PUBLIC_TODO_URL=http://192.168.0.10:8045
 EXPO_PUBLIC_REPORT_URL=http://192.168.0.10:8048
 EXPO_PUBLIC_ALERT_URL=http://192.168.0.10:8049
 EXPO_PUBLIC_USER_URL=http://192.168.0.10:8042
+EXPO_PUBLIC_INTEREST_URL=http://192.168.0.10:8057   # 내 관심사 (관심사·모임 mock)
 EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API (A는 --host 0.0.0.0)
 ```
 
@@ -49,6 +50,7 @@ EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_ALERT_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_REPORT_URL=http://127.0.0.1:8100
 EXPO_PUBLIC_USER_URL=http://127.0.0.1:8100
+EXPO_PUBLIC_INTEREST_URL=http://127.0.0.1:8100
 ```
 
 어르신 하루 요약(R1·R2, #30)도 `EXPO_PUBLIC_REPORT_URL`을 따라갑니다. B(8100)와 report mock(8048) 모두 `/senior/reports`를 줍니다 (#121, #48).
@@ -78,12 +80,12 @@ mock·서버를 컴퓨터에 띄운 채로, 폰의 `127.0.0.1:포트`를 컴퓨�
 
 ```powershell
 # PowerShell
-8040,8042,8045,8048,8049,8100 | ForEach-Object { adb reverse "tcp:$_" "tcp:$_" }
+8040,8042,8045,8048,8049,8057,8100 | ForEach-Object { adb reverse "tcp:$_" "tcp:$_" }
 ```
 
 ```bash
 # Git Bash·macOS·Linux
-for p in 8040 8042 8045 8048 8049 8100; do adb reverse tcp:$p tcp:$p; done
+for p in 8040 8042 8045 8048 8049 8057 8100; do adb reverse tcp:$p tcp:$p; done
 ```
 
 ```bash
@@ -95,13 +97,13 @@ npx expo run:android   # 처음엔 몇 분 걸림. 설치 뒤 Metro에 붙어서
 ```powershell
 adb devices                                   # 예: R3CN90ABCDE  device / emulator-5554  device
 $s = "R3CN90ABCDE"
-8040,8042,8045,8048,8049,8100 | ForEach-Object { adb -s $s reverse "tcp:$_" "tcp:$_" }
+8040,8042,8045,8048,8049,8057,8100 | ForEach-Object { adb -s $s reverse "tcp:$_" "tcp:$_" }
 npx expo run:android --device   # 값 없이: 연결된 기기 목록에서 위 $s와 같은 기기를 고름
 ```
 
 ```bash
 s=R3CN90ABCDE
-for p in 8040 8042 8045 8048 8049 8100; do adb -s $s reverse tcp:$p tcp:$p; done
+for p in 8040 8042 8045 8048 8049 8057 8100; do adb -s $s reverse tcp:$p tcp:$p; done
 npx expo run:android --device   # 값 없이: 연결된 기기 목록에서 위 $s와 같은 기기를 고름
 ```
 
@@ -147,6 +149,7 @@ EXPO_PUBLIC_TODO_URL=http://192.168.0.10:8100
 EXPO_PUBLIC_ALERT_URL=http://192.168.0.10:8100
 EXPO_PUBLIC_REPORT_URL=http://192.168.0.10:8100
 EXPO_PUBLIC_USER_URL=http://192.168.0.10:8100
+EXPO_PUBLIC_INTEREST_URL=http://192.168.0.10:8100
 EXPO_PUBLIC_COMPANION_URL=http://192.168.0.10:8040   # A 대화 API
 ```
 
