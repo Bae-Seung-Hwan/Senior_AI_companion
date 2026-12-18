@@ -13,7 +13,8 @@ export const Colors = {
   textTertiary: '#6B7684', // 꺼진 탭 라벨. 흰 탭 바 4.62:1
   background: '#F2F4F6',
   card: '#FFFFFF',
-  border: '#E5E8EB', // 탭 바 윗선, 카드 안 구분선 (장식용, 글자 없음)
+  border: '#E5E8EB', // 탭 바 윗선, 카드 안 구분선 (장식용, 글자 없음). 입력 칸에는 쓰지 않음
+  inputBorder: '#7E8794', // 입력 칸 테두리 (WCAG 1.4.11 3:1 이상). 흰 바탕 3.63:1, 회색 바탕 3.30:1
   primary: '#1B64DA', // 흰 글자 5.41:1, 흰 바탕 위 파랑 글자 5.41:1, 회색 바탕 위 4.91:1
   onPrimary: '#FFFFFF',
   primarySoft: '#E8F3FF', // 칩·아이콘 바탕. 파랑 글자 4.82:1
