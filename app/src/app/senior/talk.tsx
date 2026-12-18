@@ -24,6 +24,9 @@ const STATUS: Record<Phase, string> = {
   speaking: '말하고 있어요…',
 };
 
+/** 맨 아래에서 이만큼(px) 안이면 맨 아래를 보는 것으로 침 */
+const NEAR_BOTTOM = 80;
+
 /** 듣는 중 파형 막대 높이 (꾸밈) */
 const WAVE = [14, 26, 40, 30, 52, 34, 44, 22, 30, 14];
 
@@ -39,6 +42,8 @@ export default function SeniorTalk() {
   const today = todayIn();
   const insets = useSafeAreaInsets();
   const scroll = useRef<ScrollViewInstance>(null);
+  const atBottom = useRef(true);
+  const shownTurns = useRef(0);
   const danger = !!t.warning;
   const close = () => (router.canGoBack() ? router.back() : router.replace('/senior'));
 
@@ -55,10 +60,19 @@ export default function SeniorTalk() {
 
       <ScrollView
         ref={scroll}
+        testID="chat"
         style={styles.chat}
         contentContainerStyle={styles.chatContent}
-        // 새 말·카드가 생기면 맨 아래(방금 말)를 보여 줌
-        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
+        // 새 대화 줄이 생기거나 이미 맨 아래 근처를 보고 있을 때만 맨 아래(방금 말)로. 위로 올려 지난 말을 읽는 중에는
+        // 듣는 중 글자(partial)가 바뀌어도 튀지 않게
+        onScroll={({ nativeEvent: { contentOffset, layoutMeasurement, contentSize } }) => {
+          atBottom.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - NEAR_BOTTOM;
+        }}
+        scrollEventThrottle={100}
+        onContentSizeChange={() => {
+          if (atBottom.current || t.turns.length !== shownTurns.current) scroll.current?.scrollToEnd({ animated: true });
+          shownTurns.current = t.turns.length;
+        }}
       >
         {t.turns.map((turn) =>
           // 경고 중에는 그 경고 말을 경고 카드 안에서 보여 주므로 말풍선으로 또 쌓지 않음

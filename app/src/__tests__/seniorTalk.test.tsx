@@ -1,5 +1,5 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native';
-import { AccessibilityInfo } from 'react-native';
+import { AccessibilityInfo, ScrollView } from 'react-native';
 
 import type { SafetyChoice, TodoAnswer, TodoCard, TurnReply } from '@/api/companion';
 import { ApiError } from '@/api/http';
@@ -116,6 +116,33 @@ it('말하기 → 들은 글자를 A에 보내고 → 답을 글자로 보여 �
   expect(mockSpeak).toHaveBeenCalledWith('손주가 와서 좋으셨겠어요.', SPEECH_RATE);
   expect(SPEECH_RATE).toBeLessThan(1); // 느린 속도 기본값 (#20)
   expect(screen.getByText('말하기를 누르고 말씀해 주세요')).toBeTruthy();
+});
+
+it('위로 올려 지난 말을 읽는 중에는 듣는 글자가 바뀌어도 맨 아래로 튀지 않고, 새 대화 줄이 생기면 내림', async () => {
+  mockSendTurn.mockResolvedValue(reply());
+  await render(<SeniorTalk />);
+  const chat = screen.getByTestId('chat');
+  const toEnd = jest.mocked(ScrollView.prototype.scrollToEnd);
+  toEnd.mockClear();
+  const resized = () => act(() => chat.props.onContentSizeChange(400, 2000));
+  const scrolled = (y: number) =>
+    act(() => chat.props.onScroll({ nativeEvent: { contentOffset: { y }, layoutMeasurement: { height: 600 }, contentSize: { height: 2000 } } }));
+
+  await fireEvent.press(screen.getByRole('button', { name: '말하기' }));
+  await scrolled(200); // 위로 올림
+  await act(async () => mockListens[0].partial('오늘 손주가'));
+  await resized();
+  expect(toEnd).not.toHaveBeenCalled();
+
+  await scrolled(1380); // 맨 아래 근처
+  await act(async () => mockListens[0].partial('오늘 손주가 다녀'));
+  await resized();
+  expect(toEnd).toHaveBeenCalledTimes(1);
+
+  await scrolled(200);
+  await act(async () => mockListens[0].finish({ kind: 'text', text: '오늘 손주가 다녀갔어요' }));
+  await resized();
+  expect(toEnd).toHaveBeenCalledTimes(2); // 새 말이 생김
 });
 
 it('"다 말했어요"를 누르면 기기에 듣기를 끝내라고 함', async () => {
