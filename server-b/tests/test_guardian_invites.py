@@ -48,7 +48,7 @@ def test_수락하면_보호자_가입하고_초대한_어르신과_연결(clien
     assert res.status_code == 201, res.text
     body = res.json()
     assert body == {"guardian_id": body["guardian_id"], "senior_id": "u_123", "senior_name": "김영자 님",
-                    "relation": "아들", "linked_at": body["linked_at"]}
+                    "relation": "아들", "linked_at": clock.now.isoformat()}  # 어르신 시간대 (+09:00)
     gid = int(body["guardian_id"].removeprefix("u_"))
     assert db.execute("SELECT role, name, phone FROM users WHERE id = %s", (gid,)).fetchone() == (
         "guardian", "김민수", "+821011112222")

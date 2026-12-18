@@ -19,9 +19,10 @@ from datetime import datetime, timedelta
 import psycopg
 
 from . import guardians
+from .alerts import tz_of
 from .errors import ApiError, invalid
 from .ids import from_ref, to_ref
-from .senior_profile import _text
+from .senior_profile import text_field
 from .users import User
 
 INVITE_TTL = timedelta(hours=72)  # 정할 것: 초대 유효 기간 (PR 본문)
@@ -87,8 +88,8 @@ def create(conn, senior: User, body: dict, now: datetime) -> dict:
 
 def _guardian_fields(body: dict) -> dict:
     return {
-        "name": _text(body.get("name"), "name", required=True),
-        "display_name": _text(body.get("display_name"), "display_name"),
+        "name": text_field(body.get("name"), "name", required=True),
+        "display_name": text_field(body.get("display_name"), "display_name"),
         "phone": normalize_phone(body.get("phone")),
     }
 
@@ -126,10 +127,11 @@ def accept(conn, subject: str | None, user_id: str | None, body: dict, now: date
             (guardian_id, now, invite["id"]),
         )
     senior = conn.execute("SELECT name, display_name FROM users WHERE id = %s", (invite["senior_id"],)).fetchone()
+    linked_at = link["linked_at"].astimezone(tz_of(conn, invite["senior_id"]))  # expires_at처럼 어르신 시간대
     return {"guardian_id": to_ref("u", guardian_id), "senior_id": to_ref("u", invite["senior_id"]),
             # 보호자 앱 G1과 같은 호칭 규칙 (guardians.for_guardian)
-            "senior_name": guardians._text(senior["display_name"]) or guardians._honorific(senior["name"]),
-            "relation": invite["relation"], "linked_at": link["linked_at"].isoformat()}
+            "senior_name": guardians.optional_text(senior["display_name"]) or guardians.honorific(senior["name"]),
+            "relation": invite["relation"], "linked_at": linked_at.isoformat()}
 
 
 def _guardian(conn, subject: str | None, user_id: str | None, body: dict, now: datetime) -> int:

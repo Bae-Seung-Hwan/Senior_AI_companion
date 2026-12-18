@@ -222,7 +222,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     rid = _uuid(body.get("request_id"))
     alert = _alert_for_update(conn, alert_ref)
     if alert["response_request_id"] is not None and str(alert["response_request_id"]) == rid:
-        return _response(conn, alert, _tz_of(conn, alert["user_id"]))
+        return _response(conn, alert, tz_of(conn, alert["user_id"]))
     other = conn.execute("SELECT id FROM alerts WHERE response_request_id = %s", (rid,)).fetchone()
     if other is not None:
         raise invalid(f"request_id가 이미 다른 알림({to_ref('al', other['id'])})에 쓰였습니다")
@@ -260,7 +260,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     if choice == "dismissed":
         for g in guardians:
             _deliver(conn, delivery, alert, g, "follow_up", "normal", now, deadline=deadline)
-    return _response(conn, alert, _tz_of(conn, alert["user_id"]))
+    return _response(conn, alert, tz_of(conn, alert["user_id"]))
 
 
 def _alert_for_update(conn, alert_ref: str) -> dict:
@@ -320,7 +320,7 @@ def _senior_name(conn, senior_id: int) -> str:
     return r["display_name"] or f"{r['name']} 님"
 
 
-def _tz_of(conn, user_id: int) -> ZoneInfo:
+def tz_of(conn, user_id: int) -> ZoneInfo:
     r = conn.execute("SELECT timezone FROM users WHERE id = %s", (user_id,)).fetchone()
     try:
         return ZoneInfo(r["timezone"]) if r else SEOUL
@@ -381,7 +381,7 @@ def _build(conn, sender: Sender, alert: dict, guardian_id: int, kind: str, prior
                  else "이전 알림에 안심 소식이 있어요")
     elif again:
         title = f"{title} · 다시 알림"
-    detected = alert["detected_at"].astimezone(_tz_of(conn, guardian_id))  # 받는 보호자의 현지 시각
+    detected = alert["detected_at"].astimezone(tz_of(conn, guardian_id))  # 받는 보호자의 현지 시각
     body = f"감지 시각 {detected.month}월 {detected.day}일 {korean_time(detected.time())}"
     return Push(guardian_id, tokens, f"{_senior_name(conn, alert['user_id'])} · {title}", body, {
         "type": "guardian_alert",  # 앱이 G5를 엶
@@ -527,7 +527,7 @@ def guardian_detail(conn, guardian: User, alert_ref: str) -> dict:
     """
     a = _linked_alert(conn, guardian, alert_ref)
     senior = conn.execute("SELECT phone, timezone FROM users WHERE id = %s", (a["user_id"],)).fetchone()
-    tz = _tz_of(conn, a["user_id"])
+    tz = tz_of(conn, a["user_id"])
     consent = _consents_to_evidence(conn, a["user_id"])
     return {
         "alert_id": to_ref("al", a["id"]),
@@ -578,7 +578,7 @@ def guardian_list(conn, guardian: User, senior_ref: str | None = None, limit: in
     ).fetchall()
     out = []
     for r in rows:
-        tz = _tz_of(conn, r["user_id"])
+        tz = tz_of(conn, r["user_id"])
         out.append({"alert_id": to_ref("al", r["id"]), "senior_id": to_ref("u", r["user_id"]), "type": r["type"],
                     "severity": r["severity"], "user_response": r["user_response"],
                     "detected_at": _iso(r["detected_at"], tz), "received_at": _iso(r["created_at"], tz),
@@ -605,7 +605,7 @@ def guardian_opened(conn, guardian: User, alert_ref: str, now: datetime) -> dict
         "   AND status NOT IN ('queued', 'scheduled')",
         (now, a["id"], guardian.id),
     )
-    tz = _tz_of(conn, a["user_id"])
+    tz = tz_of(conn, a["user_id"])
     return {"alert_id": to_ref("al", a["id"]), "opened_at": _iso(_opened_at(conn, a["id"], guardian.id), tz)}
 
 
