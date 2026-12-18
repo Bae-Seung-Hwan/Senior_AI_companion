@@ -148,7 +148,7 @@ def create(conn, user: User, body: dict, now: datetime) -> dict:
             "SELECT id FROM meetups WHERE host_id = %s AND request_id = %s", (user.id, request_id),
         ).fetchone()
         if existing:
-            return {"meetup_id": to_ref("mt", existing["id"]), "joined_count": 1}
+            return {"meetup_id": to_ref("mt", existing["id"]), "joined_count": _joined(conn, existing["id"])}
     if region is None:
         raise bad("NO_REGION", "동네를 먼저 정해 주세요")
     hobby = _hobby(body.get("hobby"))

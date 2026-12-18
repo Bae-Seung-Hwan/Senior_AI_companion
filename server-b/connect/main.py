@@ -361,20 +361,20 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
         return meetups.recommend(conn, user, now, limit, hobby)
 
     @app.get("/senior/meetups")
-    def senior_meetups(conn: Db, now: Now, settings: Conf, user_id: str | None = None, limit: str | None = None):
-        return meetups.recommend(conn, senior(conn, user_id, settings), now, limit)
+    def senior_meetups(subject: AppSubject, conn: Db, now: Now, user_id: str | None = None, limit: str | None = None):
+        return meetups.recommend(conn, senior(conn, user_id, subject), now, limit)
 
     @app.post("/senior/meetups")
-    def create_meetup(body: Body, conn: Db, now: Now, settings: Conf):
-        return JSONResponse(meetups.create(conn, senior(conn, body.get("user_id"), settings), body, now), 201)
+    def create_meetup(body: Body, subject: AppSubject, conn: Db, now: Now):
+        return JSONResponse(meetups.create(conn, senior(conn, body.get("user_id"), subject), body, now), 201)
 
     @app.post("/senior/meetups/{meetup_id}/join")
-    def join_meetup(meetup_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        return meetups.join(conn, senior(conn, body.get("user_id"), settings), meetup_id, now)
+    def join_meetup(meetup_id: str, body: Body, subject: AppSubject, conn: Db, now: Now):
+        return meetups.join(conn, senior(conn, body.get("user_id"), subject), meetup_id, now)
 
     @app.post("/senior/meetups/{meetup_id}/leave")
-    def leave_meetup(meetup_id: str, body: Body, conn: Db, now: Now, settings: Conf):
-        return meetups.leave(conn, senior(conn, body.get("user_id"), settings), meetup_id, now)
+    def leave_meetup(meetup_id: str, body: Body, subject: AppSubject, conn: Db, now: Now):
+        return meetups.leave(conn, senior(conn, body.get("user_id"), subject), meetup_id, now)
 
     # ─── 긴급 알림 (명세 4, #49) ───
 

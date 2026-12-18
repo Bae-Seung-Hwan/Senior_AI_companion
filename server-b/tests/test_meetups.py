@@ -226,9 +226,11 @@ def test_모임_만들기_재시도(client, town, clock):
            "request_id": "069671ee-cedd-4bed-9fd6-dd57fb15d9ff"}
     first = client.post("/senior/meetups", json=new)
     assert first.status_code == 201
+    mid = first.json()["meetup_id"]
+    assert client.post(f"/senior/meetups/{mid}/join", json={"user_id": "u_123"}).json()["joined_count"] == 2
     clock.set(2026, 12, 9, 10)
     retry = client.post("/senior/meetups", json=new)
     assert retry.status_code == 201
-    assert retry.json() == first.json()
+    assert retry.json() == {"meetup_id": mid, "joined_count": 2}  # 처음 1이 아니라 지금 인원
     assert town.execute("SELECT description FROM meetups").fetchall() == [("안내",)]
-    assert town.execute("SELECT count(*) FROM meetup_members").fetchone() == (1,)
+    assert town.execute("SELECT count(*) FROM meetup_members").fetchone() == (2,)
