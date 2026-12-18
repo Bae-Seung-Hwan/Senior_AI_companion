@@ -200,7 +200,7 @@ def test_사용자_시간대의_오늘(client, db, clock):
 
 
 def test_배포_모드에서는_앱_API를_막음(db, db_url, clock):
-    # 로그인(#4) 전에는 user_id를 믿을 수 없어서
+    # 배포에서는 user_id를 믿지 않음. 토큰으로 여는 것은 test_auth.py
     with make_client(db_url, clock, dev=False) as c:
         assert error(c.get("/senior/todos", params={"user_id": "u_123"})) == (401, "UNAUTHORIZED")
         assert c.get("/health").json() == {"ok": True}

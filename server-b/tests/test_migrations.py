@@ -22,6 +22,12 @@ ALTER TABLE alerts ADD CONSTRAINT alerts_user_response_check CHECK (user_respons
     'pending', 'call_119_requested', 'guardian_call_requested', 'guardian_check_requested', 'dismissed', 'no_response'));
 """
 
+# 005 전 docs/db/schema.sql (auth_identities.provider에 supabase가 없음)
+BEFORE_005 = """
+ALTER TABLE auth_identities DROP CONSTRAINT auth_identities_provider_check;
+ALTER TABLE auth_identities ADD CONSTRAINT auth_identities_provider_check CHECK (provider IN ('kakao', 'apple', 'google', 'phone'));
+"""
+
 
 def checks(db, table):
     rows = db.execute("SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
@@ -78,6 +84,16 @@ def test_003_옛_DB에_보호자_시각과_발송_범위_컬럼을_추가(db):
     assert db.execute(
         "SELECT guardian_report_receive_time FROM user_preferences WHERE user_id = 789",
     ).fetchone() == (None,)
+
+
+def test_005_옛_DB에_넣으면_새로_만든_DB와_같은_CHECK(db):
+    fresh = checks(db, "auth_identities")
+    db.execute(BEFORE_005)
+    assert checks(db, "auth_identities") != fresh
+    migrate(db, "005_auth_identities_supabase.sql")
+    assert checks(db, "auth_identities") == fresh
+    migrate(db, "005_auth_identities_supabase.sql")  # 두 번 넣어도 같음
+    assert checks(db, "auth_identities") == fresh
 
 
 def test_006_기존_DB에_푸시_영수증_테이블을_추가(db):
