@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Share } from 'react-native';
 
 import type { AcceptedInvite, GuardianInvite, GuardianSignup, SeniorGuardian } from '@/api/b';
@@ -8,9 +8,10 @@ import SeniorGuardians, { DISCONNECT_FAILED, inviteMessage, NO_GUARDIANS, untilL
 
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn() };
 let mockParams: Record<string, string> = {};
+let mockFocused = true;
 jest.mock('expo-router', () => ({
-  useFocusEffect: (run: () => void) => {
-    jest.requireActual('react').useEffect(run, []);
+  useFocusEffect: (run: () => () => void) => {
+    jest.requireActual('react').useEffect(() => (mockFocused ? run() : undefined), [run, mockFocused]);
   },
   useLocalSearchParams: () => mockParams,
   get router() {
@@ -45,6 +46,7 @@ const INVITE: GuardianInvite = { code: 'ABCD2345', relation: '아들', expiresAt
 
 beforeEach(() => {
   mockParams = {};
+  mockFocused = true;
   Object.values(mockApi).forEach((m) => m.mockReset());
   Object.values(mockRouter).forEach((m) => m.mockReset());
 });
@@ -73,7 +75,7 @@ test('내 보호자: 초대 코드를 만들어 공유 창으로 보냄', async 
 
 test('내 보호자: 한 번 더 묻고 연결을 끊음, 실패하면 그대로', async () => {
   mockParams = { user_id: 'u_new' };
-  mockApi.fetchSeniorGuardians.mockResolvedValue([DAUGHTER]);
+  mockApi.fetchSeniorGuardians.mockResolvedValueOnce([DAUGHTER]).mockResolvedValue([]);
   mockApi.disconnectGuardian.mockRejectedValueOnce(new ApiError(0, 'NETWORK', 'x')).mockResolvedValueOnce([]);
   await render(<SeniorGuardians />);
   await fireEvent.press(await screen.findByRole('button', { name: '연결 끊기' }));
@@ -84,6 +86,32 @@ test('내 보호자: 한 번 더 묻고 연결을 끊음, 실패하면 그대로
   expect(mockApi.disconnectGuardian).toHaveBeenLastCalledWith('u_new', 'u_789');
   await waitFor(() => expect(screen.queryByText('지은 님')).toBeNull());
   expect(screen.getByText(NO_GUARDIANS)).toBeTruthy();
+});
+
+test('내 보호자: 연결을 끊기 전에 시작한 조회가 늦게 와도 끊은 보호자가 다시 보이지 않음', async () => {
+  let resolveOld!: (guardians: SeniorGuardian[]) => void;
+  let resolveNew!: (guardians: SeniorGuardian[]) => void;
+  const oldList = new Promise<SeniorGuardian[]>((resolve) => { resolveOld = resolve; });
+  const newList = new Promise<SeniorGuardian[]>((resolve) => { resolveNew = resolve; });
+  mockApi.fetchSeniorGuardians.mockResolvedValueOnce([DAUGHTER])
+    .mockReturnValueOnce(oldList).mockReturnValueOnce(newList);
+  mockApi.disconnectGuardian.mockResolvedValueOnce([]);
+  const { rerender } = await render(<SeniorGuardians />);
+  expect(await screen.findByText('지은 님')).toBeTruthy();
+  mockFocused = false;
+  await rerender(<SeniorGuardians />);
+  mockFocused = true;
+  await rerender(<SeniorGuardians />);
+  expect(mockApi.fetchSeniorGuardians).toHaveBeenCalledTimes(2);
+
+  await fireEvent.press(screen.getByRole('button', { name: '연결 끊기' }));
+  await fireEvent.press(screen.getByRole('button', { name: '네, 끊을게요' }));
+  expect(await screen.findByText(NO_GUARDIANS)).toBeTruthy();
+  await act(async () => resolveOld([DAUGHTER]));
+  expect(screen.queryByText('지은 님')).toBeNull();
+
+  await act(async () => resolveNew([{ ...DAUGHTER, guardianId: 'u_790', displayName: '민수 님' }]));
+  expect(screen.getByText('민수 님')).toBeTruthy();
 });
 
 test('수락: 링크의 코드가 채워져 있고 이름을 적으면 연결', async () => {

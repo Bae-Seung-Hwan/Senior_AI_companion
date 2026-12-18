@@ -73,6 +73,8 @@ export default function SeniorGuardians() {
     setMessage(null);
     try {
       setLeft(await disconnectGuardian(userId, g.guardianId));
+      // reload가 해제 전에 시작된 조회를 무효화합니다.
+      reload();
       setAsking(null);
     } catch {
       setMessage(DISCONNECT_FAILED);

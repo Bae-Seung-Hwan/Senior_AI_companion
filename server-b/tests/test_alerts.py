@@ -410,6 +410,44 @@ def test_연결된_보호자만_볼_수_있음(push_client, db):
     assert error(guardian_get(push_client, r["alert_id"])) == (404, "NOT_FOUND")
 
 
+def test_현재_연결_기간에_발송_대상인_알림만_보임(push_client, db):
+    before_link = created(push_client)["alert_id"]
+    db.execute("INSERT INTO users (id, role, name) OVERRIDING SYSTEM VALUE VALUES (790, 'guardian', '아들')")
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id) VALUES (123, 790)")
+    db.execute("UPDATE guardian_links SET status = 'revoked', revoked_at = now() WHERE guardian_id = 789")
+    during_gap = created(push_client)["alert_id"]
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id) VALUES (123, 789)")
+    visible = created(push_client)["alert_id"]
+    not_addressed = created(push_client)["alert_id"]
+    db.execute("DELETE FROM notification_deliveries WHERE subject_type = 'alert' AND subject_id = %s AND recipient_id = 789",
+               (from_ref("al", not_addressed),))
+
+    for user, hidden, expected in (
+        ("u_789", [before_link, during_gap, not_addressed], [visible]),
+        ("u_790", [before_link], [not_addressed, visible, during_gap]),
+    ):
+        for path in ("/guardian/alerts", "/guardian/seniors/u_123/alerts"):
+            res = push_client.get(path, params={"user_id": user})
+            assert res.status_code == 200
+            assert [row["alert_id"] for row in res.json()["alerts"]] == expected
+        for aid in hidden:
+            assert error(guardian_get(push_client, aid, user)) == (404, "NOT_FOUND")
+            assert error(opened(push_client, aid, user)) == (404, "NOT_FOUND")
+        assert guardian_get(push_client, visible, user).status_code == 200
+        assert opened(push_client, visible, user).status_code == 200
+
+
+def test_다시_연결해도_지난_알림의_재알림과_후속_푸시를_보내지_않음(push_client, db, db_url, sender):
+    aid = created(push_client)["alert_id"]
+    db.execute("UPDATE guardian_links SET status = 'revoked', revoked_at = now() WHERE guardian_id = 789")
+    db.execute("INSERT INTO guardian_links (senior_id, guardian_id) VALUES (123, 789)")
+    assert Notifier(db_url, sender).run_once(at(2026, 12, 3, 10, 5, 10))["alert_sent"] == 0
+    res = patch(push_client, aid, "dismissed")
+    assert res.status_code == 200
+    assert [d["kind"] for d in res.json()["deliveries"]] == ["alert", "re_alert"]
+    assert len(sender.pushes) == 1
+
+
 def test_열어_보면_재알림을_취소하고_처음_연_시각을_남김(push_client, sender, clock, db_url):
     r = created(push_client)
     clock.set(2026, 12, 3, 10, 2)
