@@ -32,11 +32,11 @@ def token(sub="sb-123", *, key=KEY, kid="k1", aud="authenticated", exp=None, iat
 @pytest.fixture(autouse=True)
 def fake_jwks(monkeypatch):
     """Auth 서버의 JWKS 대신 테스트 키. 진짜 PyJWKClient가 kid로 키를 고르는 길은 그대로 탐."""
-    auth.jwks.cache_clear()
+    auth._cached_jwks.cache_clear()
     keys = {"keys": [jwk(KEY, "k1")]}
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: keys)
     yield keys
-    auth.jwks.cache_clear()
+    auth._cached_jwks.cache_clear()
 
 
 def bearer(t):
@@ -155,7 +155,8 @@ def test_key_rotation_after_refresh_interval(prod, fake_jwks, monkeypatch):
     assert error(prod.get("/senior/todos", headers=bearer(token()))) == (401, "UNAUTHORIZED")
 
 
-def test_concurrent_requests_with_known_key_wait_for_expired_jwks_refresh(prod, fake_jwks, monkeypatch):
+@pytest.mark.parametrize("scenario", ["cold", "rotated", "expired"])
+def test_concurrent_requests_wait_for_jwks_refresh(prod, fake_jwks, monkeypatch, scenario):
     now = 100.0
     refresh_started = Event()
     finish_refresh = Event()
@@ -165,7 +166,7 @@ def test_concurrent_requests_with_known_key_wait_for_expired_jwks_refresh(prod, 
     def fetch(self):
         nonlocal fetches
         fetches += 1
-        if fetches == 2:
+        if fetches == (1 if scenario == "cold" else 2):
             refresh_started.set()
             assert finish_refresh.wait(timeout=5)
         return fake_jwks
@@ -178,8 +179,14 @@ def test_concurrent_requests_with_known_key_wait_for_expired_jwks_refresh(prod, 
     monkeypatch.setattr(auth, "monotonic", lookup_time)
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", fetch)
     headers = bearer(token())
-    assert prod.get("/senior/todos", headers=headers).status_code == 200
-    now += auth.JWKS_TTL
+    if scenario != "cold":
+        assert prod.get("/senior/todos", headers=headers).status_code == 200
+        if scenario == "rotated":
+            now += auth.JWKS_REFRESH_INTERVAL
+            fake_jwks["keys"] = [jwk(OTHER, "k2")]
+            headers = bearer(token(key=OTHER, kid="k2"))
+        else:
+            now += auth.JWKS_TTL
 
     with ThreadPoolExecutor(max_workers=2) as requests:
         refreshing = requests.submit(prod.get, "/senior/todos", headers=headers)
@@ -193,7 +200,49 @@ def test_concurrent_requests_with_known_key_wait_for_expired_jwks_refresh(prod, 
             finish_refresh.set()
         assert refreshing.result(timeout=5).status_code == 200
         assert concurrent.result(timeout=5).status_code == 200
+    assert fetches == (1 if scenario == "cold" else 2)
+
+
+def test_expired_jwks_remains_usable_for_known_keys_during_refresh_failure(prod, fake_jwks, monkeypatch):
+    now = 100.0
+    healthy = True
+    fetches = 0
+
+    def fetch(self):
+        nonlocal fetches
+        fetches += 1
+        if not healthy:
+            raise jwt.PyJWKClientConnectionError("down")
+        return fake_jwks
+
+    monkeypatch.setattr(auth, "monotonic", lambda: now)
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", fetch)
+    headers = bearer(token())
+    assert prod.get("/senior/todos", headers=headers).status_code == 200
+
+    healthy = False
+    now += auth.JWKS_TTL
+    assert prod.get("/senior/todos", headers=headers).status_code == 200
+    assert prod.get("/senior/todos", headers=headers).status_code == 200
+    assert error(prod.get("/senior/todos", headers=bearer(token(key=OTHER)))) == (401, "UNAUTHORIZED")
+    unknown = bearer(token(kid="unknown"))
+    assert error(prod.get("/senior/todos", headers=unknown)) == (503, "AUTH_UNAVAILABLE")
     assert fetches == 2
+
+    now += auth.JWKS_STALE_TTL - 1
+    assert prod.get("/senior/todos", headers=headers).status_code == 200
+    assert fetches == 3
+    now += 1
+    assert error(prod.get("/senior/todos", headers=headers)) == (503, "AUTH_UNAVAILABLE")
+    assert fetches == 3
+
+    healthy = True
+    fake_jwks["keys"] = [jwk(OTHER, "k2")]
+    now += auth.JWKS_REFRESH_INTERVAL
+    rotated = bearer(token(key=OTHER, kid="k2"))
+    assert prod.get("/senior/todos", headers=rotated).status_code == 200
+    assert error(prod.get("/senior/todos", headers=headers)) == (401, "UNAUTHORIZED")
+    assert fetches == 4
 
 
 def test_small_clock_skew_is_allowed(prod):

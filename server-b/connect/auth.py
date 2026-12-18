@@ -16,6 +16,7 @@ from .errors import ApiError
 
 PROVIDER = "supabase"
 JWKS_TTL = 300
+JWKS_STALE_TTL = 300
 JWKS_REFRESH_INTERVAL = 30
 JWKS_FETCH_TIMEOUT = 5
 JWT_LEEWAY = 30
@@ -41,10 +42,8 @@ class JwksClient(jwt.PyJWKClient):
         expires_at, keys = self._snapshot
         if monotonic() < expires_at and kid in keys:
             return keys[kid]
-        # Only one request fetches keys. Requests for an expired cached key can
-        # wait for the refresh while unknown kids still take the nonblocking path.
-        wait = JWKS_FETCH_TIMEOUT if kid in keys else 0
-        if not self._lock.acquire(timeout=wait):
+        # Cache misses share an in-flight refresh, including on startup and after rotation.
+        if not self._lock.acquire(timeout=JWKS_FETCH_TIMEOUT):
             raise auth_unavailable()
         try:
             now = monotonic()
@@ -53,19 +52,24 @@ class JwksClient(jwt.PyJWKClient):
                 return keys[kid]
             if now >= self._retry_at:
                 try:
-                    keys = {key.key_id: key for key in self.get_signing_keys(refresh=True)
-                            if key.algorithm_name == "ES256" and isinstance(key.key_id, str) and key.key_id}
-                    if not keys:
+                    refreshed_keys = {
+                        key.key_id: key for key in self.get_signing_keys(refresh=True)
+                        if key.algorithm_name == "ES256" and isinstance(key.key_id, str) and key.key_id
+                    }
+                    if not refreshed_keys:
                         raise jwt.PyJWKClientError("No ES256 signing keys")
                 except (jwt.PyJWTError, OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError, OverflowError):
                     self._refresh_failed = True
-                    raise auth_unavailable() from None
+                else:
+                    self._snapshot = (monotonic() + JWKS_TTL, refreshed_keys)
+                    self._refresh_failed = False
+                    keys = refreshed_keys
                 finally:
                     self._retry_at = monotonic() + JWKS_REFRESH_INTERVAL
-                expires_at = monotonic() + JWKS_TTL
-                self._snapshot = (expires_at, keys)
-                self._refresh_failed = False
-            if self._refresh_failed or now >= expires_at:
+            if self._refresh_failed:
+                # Failed refreshes never extend the lifetime of the last good key set.
+                if kid in keys and monotonic() < expires_at + JWKS_STALE_TTL:
+                    return keys[kid]
                 raise auth_unavailable()
             if kid not in keys:
                 raise unauthorized()
@@ -74,9 +78,18 @@ class JwksClient(jwt.PyJWKClient):
             self._lock.release()
 
 
+_jwks_clients_lock = Lock()
+
+
 @lru_cache
-def jwks(url: str) -> JwksClient:
+def _cached_jwks(url: str) -> JwksClient:
     return JwksClient(url)
+
+
+def jwks(url: str) -> JwksClient:
+    # Concurrent first calls must share the same client and refresh lock.
+    with _jwks_clients_lock:
+        return _cached_jwks(url)
 
 
 def verified_subject(token: str, settings: Settings) -> str:
