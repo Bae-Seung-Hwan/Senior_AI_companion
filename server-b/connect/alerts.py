@@ -190,7 +190,7 @@ def create(conn, senior: User, body: dict, now: datetime, delivery: Delivery) ->
     ).fetchone()
     if row is None:  # 같은 request_id가 동시에 와서 다른 요청이 먼저 넣음 (그 요청이 커밋된 뒤라 보임)
         return _same_request(conn, _by_request_id(conn, rid), senior)
-    for guardian in _guardians(conn, row["id"], initial=True):
+    for guardian in _alert_guardians(conn, row["id"], initial=True):
         _deliver(conn, delivery, row, guardian, "alert", _priority(severity), now, deadline=deadline)
     return 202, _response(conn, row, senior.tz)
 
@@ -249,7 +249,7 @@ def respond(conn, alert_ref: str, body: dict, now: datetime, delivery: Delivery)
     except pg_errors.UniqueViolation:  # 같은 request_id가 동시에 다른 알림에 쓰임
         raise invalid("request_id가 이미 다른 알림에 쓰였습니다") from None
 
-    guardians = _guardians(conn, alert["id"])
+    guardians = _alert_guardians(conn, alert["id"])
     if before == "medium" and after == "high":
         _cancel_unsent(conn, alert["id"], kinds=("alert",))
         for g in guardians:
@@ -279,10 +279,18 @@ def _priority(severity: str) -> str:
     return "urgent" if severity == "high" else "normal"
 
 
-def _guardians(conn, alert_id: int, *, initial: bool = False) -> list[User]:
+def _guardians(conn, senior_id: int) -> list[User]:
+    """요약 발송에 쓰는 활성 보호자 목록을 연결한 순서로 반환."""
+    rows = conn.execute(
+        "SELECT guardian_id FROM guardian_links WHERE senior_id = %s AND status = 'active' ORDER BY linked_at, id",
+        (senior_id,),
+    ).fetchall()
+    return _load_guardians(conn, rows)
+
+
+def _alert_guardians(conn, alert_id: int, *, initial: bool = False) -> list[User]:
     """알림 생성 때부터 연결된 보호자. 후속 발송은 기존 발송 대상에게만 보냄."""
-    out = []
-    for r in conn.execute(
+    rows = conn.execute(
         f"""
         SELECT l.guardian_id
           FROM alerts a JOIN guardian_links l ON l.senior_id = a.user_id AND {_ACTIVE_ALERT_LINK}
@@ -290,7 +298,13 @@ def _guardians(conn, alert_id: int, *, initial: bool = False) -> list[User]:
          ORDER BY l.linked_at, l.id
         """,
         (alert_id, initial),
-    ).fetchall():
+    ).fetchall()
+    return _load_guardians(conn, rows)
+
+
+def _load_guardians(conn, rows: list[dict]) -> list[User]:
+    out = []
+    for r in rows:
         try:
             out.append(load_user(conn, to_ref("u", r["guardian_id"])))
         except ApiError:
