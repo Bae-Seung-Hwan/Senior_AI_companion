@@ -275,6 +275,7 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/003_report_delivery.sql    
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/004_interest_response_snapshot.sql  # 관심사 응답 스냅샷 이전 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/005_auth_identities_supabase.sql   # JWT 인증 이전 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/006_expo_push_receipts.sql  # #50 전에 만든 DB
+psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/007_meetups_request_id.sql  # #54 전에 만든 DB
 psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/008_users_profile_updated_at.sql  # #39 전에 만든 DB
 ```
 
@@ -286,9 +287,9 @@ psql -d connect_dev -v ON_ERROR_STOP=1 -f migrations/008_users_profile_updated_a
 | `004_interest_response_snapshot.sql` | 관심사 요청 재시도 시 최초 응답을 재현할 수 있도록 목록 스냅샷을 저장 (#53) |
 | `005_auth_identities_supabase.sql` | 앱 JWT의 Supabase 계정을 연결할 수 있도록 `auth_identities.provider`에 `supabase`를 추가 (#4) |
 | `006_expo_push_receipts.sql` | Expo ticket과 기기별 발송 영수증 저장 (#50) |
+| `007_meetups_request_id.sql` | 모임 만들기 재시도 중복 방지용 `meetups.request_id`와 `(host_id, request_id)` 유니크 인덱스 (#54) |
 | `008_users_profile_updated_at.sql` | 어르신 프로필을 바꾼 시각 `users.profile_updated_at` 추가 (#39). 안 넣으면 `PUT /senior/profile`과 명세 7이 500 |
 
-`007`은 모임(#133)이 씁니다. 그 PR이 먼저 병합되지 않아도 `008`은 `007`과 상관없이 넣을 수 있습니다.
 보호자 초대·연결(#40)은 원래 스키마의 `guardian_invites`·`guardian_links`를 써서 더 넣을 것이 없습니다.
 
 - 앱: `app/.env.local`에 `EXPO_PUBLIC_TODO_URL=http://127.0.0.1:8100` (나머지는 mock 그대로). 웹 앱을 8081이 아닌 포트로 띄우면 `CORS_ORIGINS`에 그 주소를 넣습니다

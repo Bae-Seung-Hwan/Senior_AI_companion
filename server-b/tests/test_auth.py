@@ -78,6 +78,7 @@ def test_POST_본문의_user_id도_무시(prod):
     ("/senior/sharing", "sb-123", "u_789"),
     ("/guardian/preferences", "sb-789", "u_123"),
     ("/senior/reports", "sb-123", "u_789"),
+    ("/senior/meetups", "sb-123", "u_789"),
     ("/guardian/seniors/u_123/reports", "sb-789", "u_123"),
 ])
 def test_app_routes_use_token_identity(prod, path, subject, other_user):
@@ -85,6 +86,15 @@ def test_app_routes_use_token_identity(prod, path, subject, other_user):
     assert error(prod.get(path, params=params)) == (401, "UNAUTHORIZED")
     res = prod.get(path, params=params, headers=bearer(token(subject)))
     assert res.status_code == 200, res.text
+
+
+@pytest.mark.parametrize("path", ["/senior/meetups", "/senior/meetups/mt_999/join", "/senior/meetups/mt_999/leave"])
+def test_모임_POST도_토큰의_어르신으로(prod, path):
+    # 보호자 u_789를 넣어도 토큰 주인(어르신 u_123)으로 봄 → 403이 아니라 다음 검사까지 감
+    body = {"user_id": "u_789"}
+    assert error(prod.post(path, json=body)) == (401, "UNAUTHORIZED")
+    res = prod.post(path, json=body, headers=bearer(token()))
+    assert res.status_code in (400, 404), res.text
 
 
 def test_어르신_요약_상세도_토큰의_사용자로(prod, db):

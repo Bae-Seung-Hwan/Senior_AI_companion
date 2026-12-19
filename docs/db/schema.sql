@@ -348,6 +348,7 @@ CREATE TABLE interest_requests (
 CREATE TABLE meetups (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     host_id         bigint      NOT NULL REFERENCES users(id),
+    request_id      uuid,
     hobby           text        NOT NULL,
     title           text        NOT NULL,
     description     text,
@@ -359,6 +360,7 @@ CREATE TABLE meetups (
     created_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX meetups_match ON meetups (region_code, hobby, starts_at) WHERE status = 'open';
+CREATE UNIQUE INDEX meetups_host_request ON meetups (host_id, request_id);
 
 -- 참여자. 주최자도 모임을 만들 때 한 줄 넣는다 (명세 5 joined_count는 주최자 포함, left_at IS NULL만 셈)
 CREATE TABLE meetup_members (
