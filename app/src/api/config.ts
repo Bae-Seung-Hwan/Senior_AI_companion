@@ -16,6 +16,8 @@ export const Api = {
   user: process.env.EXPO_PUBLIC_USER_URL ?? local(8042),
   /** 내 관심사 보기·지우기 (#53). mock은 관심사·모임 mock(8057), 실제 B는 8100 */
   interest: process.env.EXPO_PUBLIC_INTEREST_URL ?? local(8057),
+  /** 동네 모임 (#55). mock에는 앱용 모임 API가 없어서 기본값도 실제 B 서버(8100) */
+  meetup: process.env.EXPO_PUBLIC_MEETUP_URL ?? local(8100),
   /** 토큰 등록은 실제 B에서만 지원합니다. 시연용 mock을 쓸 때는 비워 둡니다. */
   push: process.env.EXPO_PUBLIC_PUSH_URL,
   /** A 대화 API (`python -m companion.api_server`, #21) */
