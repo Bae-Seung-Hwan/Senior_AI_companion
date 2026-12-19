@@ -12,7 +12,7 @@ import { useReadAloud } from '@/lib/useReadAloud';
 /**
  * 추천 상세 (#34). 활동을 권하는 말 + 근처 모임 안내(B가 준 날짜·장소·자리 그대로) + 돈 이야기 안내.
  * 관심 있으면 "할 일로 적어 두기"로 T3 손으로 추가를 이름·종류를 채워 엶 (날짜·시각은 어르신이 고름).
- * 모임 참여 신청은 모임 화면(#55)이 생기면 거기서 합니다 (명세 5: 앱에서 어르신이 직접).
+ * 모임 참여는 모임 상세(#55)에서 합니다 (명세 5: 앱에서 어르신이 직접).
  */
 export default function RecommendationDetail() {
   const { index: raw } = useLocalSearchParams<{ index: string | string[] }>();
@@ -33,6 +33,7 @@ export default function RecommendationDetail() {
 
   const seats = seatsLeft(rec);
   const draft = todoDraft(rec);
+  const meetupId = rec.meetup?.meetupId;
   return (
     <>
       <Stack.Screen options={{ title: rec.activity }} />
@@ -56,6 +57,13 @@ export default function RecommendationDetail() {
           </Card>
         )}
         {rec.notice && <Txt>{rec.notice}</Txt>}
+        {meetupId && (
+          <LinkButton
+            label="이 모임 자세히 보기"
+            hint="모임을 보고 참여할 수 있습니다"
+            onPress={() => router.push({ pathname: '/senior/meetups/[id]', params: { id: meetupId } })}
+          />
+        )}
         <BigButton
           label="할 일로 적어 두기"
           hint={`${draft.title}${josa(draft.title, '을', '를')} 할 일에 넣습니다. 날짜와 시각은 다음 화면에서 고릅니다`}

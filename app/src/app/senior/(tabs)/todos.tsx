@@ -47,6 +47,7 @@ export default function SeniorTodos() {
     <>
       <LinkButton label="손으로 추가하기" hint="할 일을 하나씩 골라서 넣습니다" onPress={() => router.push('/senior/todos/new')} />
       <LinkButton label="오늘의 추천 보기" hint="오늘 해 볼 만한 활동을 봅니다" onPress={() => router.push('/senior/recommendations')} />
+      <LinkButton label="동네 모임 보기" hint="근처에서 같이 할 모임을 봅니다" onPress={() => router.push('/senior/meetups')} />
     </>
   );
 

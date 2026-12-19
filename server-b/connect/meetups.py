@@ -2,6 +2,7 @@
 
 - recommend: 명세 5 GET /meetups/recommendations (A → B). 앱의 "내 동네 모임" 목록도 같은 걸 씀
 - create / join / leave: 앱에서 모임 만들기·참여·나가기 (#54)
+- joined / detail: 앱의 "참여한 모임"과 모임 상세 (#55)
 
 응답 모양과 고르는 조건은 mock tools/mocks/meetup_mock.py와 같음. 위치는 행정동 코드(regions)만 맞춤.
 shortcut: 같은 행정동만 매칭, 이웃 동·거리 계산은 명세 5 회의(#68) 뒤에.
@@ -20,6 +21,7 @@ MAX_HOBBY = 20
 MAX_DESCRIPTION = 500
 WINDOW_START = timedelta(hours=1)   # 임시 (명세 5): 1시간 뒤 ~ 14일 안
 WINDOW_END = timedelta(days=14)
+JOINED_KEEP = timedelta(hours=3)    # 임시: 시작하고 이만큼은 "참여한 모임"에 남김 (가는 길에 장소를 다시 보게)
 
 # 차단 관계(#56): 어느 쪽이 막았든
 _BLOCKED = """EXISTS (SELECT 1 FROM user_blocks b
@@ -54,6 +56,16 @@ def _hobby(value: object) -> str:
     if isinstance(value, str):
         value = unicodedata.normalize("NFC", value)
     return _text(value, "hobby", MAX_HOBBY)
+
+
+def _card(r: dict, user: User) -> dict:
+    """명세 5 모임 한 칸. 주최자·참여자·모임 설명은 내보내지 않음."""
+    return {
+        "meetup_id": to_ref("mt", r["id"]), "title": r["title"], "hobby": r["hobby"],
+        "place_name": r["place_name"], "region_name": r["region_name"],
+        "starts_at": r["starts_at"].astimezone(user.tz).isoformat(), "capacity": r["capacity"],
+        "joined_count": r["joined"],
+    }
 
 
 def recommend(conn, user: User, now: datetime, limit: str | None = None, hobby: str | None = None) -> dict:
@@ -106,14 +118,51 @@ def recommend(conn, user: User, now: datetime, limit: str | None = None, hobby: 
     return {
         "user_id": user.ref,
         "meetups": [{
-            "meetup_id": to_ref("mt", r["id"]), "title": r["title"], "hobby": r["hobby"],
-            "place_name": r["place_name"], "region_name": r["region_name"],
-            "starts_at": r["starts_at"].astimezone(user.tz).isoformat(), "capacity": r["capacity"],
-            "joined_count": r["joined"],
+            **_card(r, user),
             "match_reason": f"대화에서 나온 활동: {hobby}" if hobby else f"관심사: {r['hobby']}",
         } for r in rows],
         "empty_reason": None,
     }
+
+
+_MINE = """SELECT m.id, m.title, normalize(m.hobby) AS hobby, m.place_name, r.name AS region_name, m.starts_at,
+                  m.capacity, m.status, m.host_id, m.region_code, h.suspended_at, h.deleted_at,
+                  (SELECT count(*) FROM meetup_members x WHERE x.meetup_id = m.id AND x.left_at IS NULL) AS joined,
+                  EXISTS (SELECT 1 FROM meetup_members x WHERE x.meetup_id = m.id AND x.left_at IS NULL
+                             AND x.user_id = %(me)s) AS is_member
+             FROM meetups m JOIN regions r ON r.code = m.region_code JOIN users h ON h.id = m.host_id"""
+
+
+def _host_active(m: dict) -> bool:
+    """정지·탈퇴한 주최자가 아닌지. 이미 참여한 분께 모르고 가시지 않게 알린다."""
+    return m["suspended_at"] is None and m["deleted_at"] is None
+
+
+def joined(conn, user: User, now: datetime) -> dict:
+    """참여 중인 모임(내가 연 것 포함), 시작 빠른 순. 추천 목록에는 안 나와서 여기서 보고 취소한다.
+
+    차단·동네 변경이 있어도 보여 준다. 나가기는 할 수 있어야 하므로.
+    """
+    rows = conn.execute(
+        f"""SELECT * FROM ({_MINE} WHERE m.status <> 'canceled' AND m.starts_at > %(from)s) t
+             WHERE is_member ORDER BY starts_at, id""", {"me": user.id, "from": now - JOINED_KEEP}).fetchall()
+    return {"user_id": user.ref, "meetups": [{**_card(r, user), "is_host": r["host_id"] == user.id,
+                                              "host_active": _host_active(r)} for r in rows]}
+
+
+def detail(conn, user: User, meetup_id: str, now: datetime) -> dict:
+    """모임 하나. 참여 중이 아니면 새로 참여할 때와 같은 조건으로 숨긴다 (차단·다른 동네·정지된 주최자)."""
+    mid = from_ref("mt", meetup_id)
+    m = mid and conn.execute(f"{_MINE} WHERE m.id = %(mid)s", {"me": user.id, "mid": mid}).fetchone()
+    if not m or m["status"] == "canceled":
+        raise ApiError(404, "MEETUP_NOT_FOUND", "모임을 찾을 수 없습니다")
+    if not m["is_member"]:
+        if not _host_active(m) or m["region_code"] != _region(conn, user):
+            raise ApiError(404, "MEETUP_NOT_FOUND", "모임을 찾을 수 없습니다")
+        _check_blocks(conn, user, m)
+    return {**_card(m, user), "is_member": m["is_member"], "is_host": m["host_id"] == user.id,
+            "host_active": _host_active(m),
+            "is_open": m["status"] == "open" and m["starts_at"] > now and _host_active(m)}
 
 
 def _starts_at(value, now: datetime) -> datetime:

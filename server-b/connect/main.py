@@ -43,6 +43,8 @@
     DELETE /senior/interests?user_id=…&name=…              관심사 지우기 (본인, 앱)
     GET    /meetups/recommendations?user_id=…              명세 5 모임 목록 조회 (A → B, 서버 키)
     GET    /senior/meetups?user_id=…                       내 동네·관심사 모임 (#54, 앱. 명세 5와 같은 모양)
+    GET    /senior/meetups/joined?user_id=…                참여한 모임 (#55, 앱)
+    GET    /senior/meetups/{meetup_id}?user_id=…           모임 상세 (#55, 앱)
     POST   /senior/meetups                                 모임 만들기 (#54, 앱)
     POST   /senior/meetups/{meetup_id}/join|leave          참여·나가기 (#54, 앱)
     GET    /health                                         살아 있는지
@@ -363,6 +365,14 @@ def create_app(settings: Settings | None = None, *, sender: Sender | None = None
     @app.get("/senior/meetups")
     def senior_meetups(subject: AppSubject, conn: Db, now: Now, user_id: str | None = None, limit: str | None = None):
         return meetups.recommend(conn, senior(conn, user_id, subject), now, limit)
+
+    @app.get("/senior/meetups/joined")
+    def joined_meetups(subject: AppSubject, conn: Db, now: Now, user_id: str | None = None):
+        return meetups.joined(conn, senior(conn, user_id, subject), now)
+
+    @app.get("/senior/meetups/{meetup_id}")
+    def meetup_detail(meetup_id: str, subject: AppSubject, conn: Db, now: Now, user_id: str | None = None):
+        return meetups.detail(conn, senior(conn, user_id, subject), meetup_id, now)
 
     @app.post("/senior/meetups")
     def create_meetup(body: Body, subject: AppSubject, conn: Db, now: Now):

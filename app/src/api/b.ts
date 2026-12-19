@@ -4,6 +4,7 @@
  * 실제 B 앱 API(`GET /guardian/seniors` 등, #76·#77 구성안)가 생기면
  * 이 파일만 바꾸고 화면은 그대로 둡니다.
  */
+import type { Meetup } from '@/api/companion';
 import { Api } from '@/api/config';
 import { ApiError, getJson, sendJson } from '@/api/http';
 
@@ -663,4 +664,83 @@ export async function acceptGuardianInvite(code: string, signup: GuardianSignup)
     },
   );
   return { guardianId: r.guardian_id, seniorId: r.senior_id, seniorName: r.senior_name, relation: r.relation };
+}
+
+// ─── 동네 모임 (#55, `docs/meetups-api.md`). B 서버에만 있음 (`Api.meetup`) ───
+
+type MeetupRow = {
+  meetup_id: string;
+  title: string;
+  hobby: string;
+  place_name: string;
+  region_name: string;
+  starts_at: string;
+  capacity: number;
+  joined_count: number;
+};
+const toMeetup = (m: MeetupRow): Meetup => ({
+  meetupId: m.meetup_id,
+  title: m.title,
+  hobby: m.hobby,
+  placeName: m.place_name,
+  regionName: m.region_name,
+  startsAt: m.starts_at,
+  capacity: m.capacity,
+  joinedCount: m.joined_count,
+});
+
+/** 목록이 빈 이유: 동네를 안 정함 / 관심사 없음 / 맞는 모임 없음 (명세 5) */
+export type MeetupEmptyReason = 'no_region' | 'no_interest' | 'no_match';
+export type MeetupList = { meetups: Meetup[]; emptyReason: MeetupEmptyReason | null };
+
+/** 내 동네·관심사에 맞는 모임, 시작 빠른 순. 이미 참여한 모임은 빠짐. B `GET /senior/meetups` */
+export async function fetchMeetups(userId: string): Promise<MeetupList> {
+  const d = await getJson<{ meetups: MeetupRow[]; empty_reason: MeetupEmptyReason | null }>(
+    `${Api.meetup}/senior/meetups?${seniorQuery(userId)}&limit=10`,
+  );
+  return { meetups: d.meetups.map(toMeetup), emptyReason: d.empty_reason };
+}
+
+/** hostActive: 주최자가 정지·탈퇴하지 않음. false면 가시기 전에 알려 드려야 함 */
+export type JoinedMeetup = Meetup & { hostActive: boolean };
+
+/** 참여 중인 모임 (내가 연 것 포함). B `GET /senior/meetups/joined` */
+export async function fetchJoinedMeetups(userId: string): Promise<JoinedMeetup[]> {
+  const d = await getJson<{ meetups: (MeetupRow & { host_active: boolean })[] }>(`${Api.meetup}/senior/meetups/joined?${seniorQuery(userId)}`);
+  return d.meetups.map((m) => ({ ...toMeetup(m), hostActive: m.host_active }));
+}
+
+/** isOpen: 모집 중이고 아직 시작 전 (자리가 찼는지는 capacity·joinedCount로) */
+export type MeetupDetail = JoinedMeetup & { isMember: boolean; isHost: boolean; isOpen: boolean };
+
+/** 모임 하나. 없거나 나에게 보이지 않는 모임이면 null. B `GET /senior/meetups/{id}` */
+export async function fetchMeetup(userId: string, meetupId: string): Promise<MeetupDetail | null> {
+  try {
+    const m = await getJson<MeetupRow & { host_active: boolean; is_member: boolean; is_host: boolean; is_open: boolean }>(
+      `${Api.meetup}/senior/meetups/${encodeURIComponent(meetupId)}?${seniorQuery(userId)}`,
+    );
+    return { ...toMeetup(m), hostActive: m.host_active, isMember: m.is_member, isHost: m.is_host, isOpen: m.is_open };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404 && e.code === 'MEETUP_NOT_FOUND') return null;
+    throw e;
+  }
+}
+
+/** 참여. 다시 눌러도 한 번만 들어감. 돌려주는 값: 지금 인원. 오류 code: MEETUP_FULL · MEETUP_CLOSED · MEETUP_NOT_FOUND */
+export async function joinMeetup(userId: string, meetupId: string): Promise<number> {
+  return changeMeetup(userId, meetupId, 'join');
+}
+
+/** 참여 취소. 돌려주는 값: 지금 인원. 이미 나갔으면 404 MEETUP_NOT_FOUND */
+export async function leaveMeetup(userId: string, meetupId: string): Promise<number> {
+  return changeMeetup(userId, meetupId, 'leave');
+}
+
+async function changeMeetup(userId: string, meetupId: string, action: 'join' | 'leave'): Promise<number> {
+  const d = await sendJson<{ joined_count: number }>(
+    'POST',
+    `${Api.meetup}/senior/meetups/${encodeURIComponent(meetupId)}/${action}`,
+    { user_id: userId },
+  );
+  return d.joined_count;
 }

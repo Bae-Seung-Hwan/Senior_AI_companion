@@ -234,3 +234,67 @@ def test_모임_만들기_재시도(client, town, clock):
     assert retry.json() == {"meetup_id": mid, "joined_count": 2}  # 처음 1이 아니라 지금 인원
     assert town.execute("SELECT description FROM meetups").fetchall() == [("안내",)]
     assert town.execute("SELECT count(*) FROM meetup_members").fetchone() == (2,)
+
+
+def mine(client, path="joined", user="u_123"):
+    return client.get(f"/senior/meetups/{path}", params={"user_id": user})
+
+
+def test_참여한_모임은_시작_빠른_순으로(client, town, clock):
+    meetup(town, 12, 201, "등산", ts(10, 9), members=(123, 202))
+    meetup(town, 13, 123, "서예", ts(5, 14))                                  # 내가 연 모임
+    meetup(town, 14, 201, "등산", ts(6, 9))                                   # 참여 안 함
+    meetup(town, 15, 201, "등산", ts(6, 9), members=(123,), status="canceled")
+    meetup(town, 16, 201, "등산", ts(7, 9), members=(123,))
+    assert client.post("/senior/meetups/mt_16/leave", json={"user_id": "u_123"}).status_code == 200
+    town.execute("INSERT INTO user_blocks VALUES (201, 123)")                 # 차단돼도 나갈 수 있게 보임
+    body = mine(client).json()
+    assert [(m["meetup_id"], m["is_host"], m["joined_count"]) for m in body["meetups"]] == [
+        ("mt_13", True, 1), ("mt_12", False, 3)]
+    assert body["meetups"][0]["starts_at"] == ts(5, 14)
+    clock.set(2026, 12, 5, 16, 59)  # 시작하고 3시간까지는 남음
+    assert len(mine(client).json()["meetups"]) == 2
+    clock.set(2026, 12, 5, 17)
+    assert [m["meetup_id"] for m in mine(client).json()["meetups"]] == ["mt_12"]
+
+
+def test_모임_상세(client, town, clock):
+    meetup(town, 12, 201, "바둑", ts(7, 9), members=(202,))                   # 관심사가 아니어도 열림
+    assert mine(client, "mt_12").json() == {
+        "meetup_id": "mt_12", "title": "모임12", "hobby": "바둑", "place_name": "역삼1동 주민센터 앞",
+        "region_name": "서울 강남구 역삼1동", "starts_at": ts(7, 9), "capacity": 8, "joined_count": 2,
+        "is_member": False, "is_host": False, "host_active": True, "is_open": True}
+    assert client.post("/senior/meetups/mt_12/join", json={"user_id": "u_123"}).status_code == 200
+    assert mine(client, "mt_12").json()["is_member"] is True
+    assert mine(client, "mt_12", "u_201").json()["is_host"] is True
+    clock.set(2026, 12, 7, 9)
+    assert mine(client, "mt_12").json()["is_open"] is False
+
+
+def test_모임_상세_숨김은_참여와_같은_조건(client, town):
+    meetup(town, 21, 555, "등산", ts(7, 10))                                  # 정지된 주최자
+    meetup(town, 22, 215, "등산", ts(8, 9), members=(666,))                   # 차단한 사람이 참여
+    meetup(town, 23, 216, "등산", ts(7, 9), region=OTHER)
+    meetup(town, 24, 217, "등산", ts(7, 9), status="canceled")
+    for mid in ("mt_21", "mt_22", "mt_23", "mt_24", "mt_999", "x"):
+        res = mine(client, mid)
+        assert (res.status_code, res.json()["error"]["code"]) == (404, "MEETUP_NOT_FOUND"), mid
+    # 이미 참여 중이면 차단돼도 열어서 나갈 수 있음
+    town.execute("INSERT INTO meetup_members (meetup_id, user_id) VALUES (22, 123)")
+    assert mine(client, "mt_22").json()["is_member"] is True
+
+
+@pytest.mark.parametrize("path", ["joined", "mt_12"])
+def test_참여한_모임과_상세는_어르신만(client, town, path):
+    assert mine(client, path, "u_789").json()["error"]["code"] == "NOT_SENIOR"
+
+
+@pytest.mark.parametrize("column", ["suspended_at", "deleted_at"])
+def test_주최자가_정지_탈퇴하면_참여자에게_알림(client, town, column):
+    meetup(town, 12, 201, "등산", ts(7, 9), members=(123,))
+    assert mine(client).json()["meetups"][0]["host_active"] is True
+    town.execute(f"UPDATE users SET {column} = now() WHERE id = 201")
+    assert mine(client).json()["meetups"][0]["host_active"] is False
+    body = mine(client, "mt_12").json()
+    assert (body["is_member"], body["host_active"], body["is_open"]) == (True, False, False)
+    assert client.post("/senior/meetups/mt_12/leave", json={"user_id": "u_123"}).status_code == 200
