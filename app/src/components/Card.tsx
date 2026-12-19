@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
-import { Colors, Spacing } from '@/constants/theme';
+import { Colors, Radius, Spacing } from '@/constants/theme';
 
 type Props = {
   children: ReactNode;
@@ -12,7 +12,7 @@ type Props = {
   label?: string;
 };
 
-/** 할 일 한 줄, 요약 한 개 같은 묶음. tone="urgent"는 긴급 알림 배너 */
+/** 할 일 한 줄, 요약 한 개 같은 묶음: 흰 바탕, 둥근 모서리, 그림자 없음. tone="urgent"는 긴급 알림 배너 */
 export function Card({ children, tone = 'normal', onPress, label }: Props) {
   const style = [styles.card, tone === 'urgent' && styles.urgent];
   if (!onPress) return <View style={style}>{children}</View>;
@@ -31,12 +31,11 @@ export function Card({ children, tone = 'normal', onPress, label }: Props) {
 const styles = StyleSheet.create({
   card: {
     backgroundColor: Colors.card,
-    borderColor: Colors.border,
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: Spacing.large,
-    gap: Spacing.small,
+    borderRadius: Radius.card,
+    padding: Spacing.card,
+    gap: Spacing.medium,
   },
-  urgent: { backgroundColor: '#FDECEA', borderColor: Colors.urgent, borderWidth: 2 },
+  // 색만으로 구분하지 않게 3pt 테두리도 함께
+  urgent: { backgroundColor: Colors.urgentSoft, borderColor: Colors.urgent, borderWidth: 3 },
   pressed: { opacity: 0.7 },
 });

@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import type { TodoAnswer, TodoCard, TodoResult } from '@/api/companion';
 import { BigButton } from '@/components/BigButton';
@@ -28,22 +28,25 @@ export function TodoConfirmCard({
     <Card>
       <View accessibilityLiveRegion="polite" style={{ gap: Spacing.small }}>
         {card.more && <Txt variant="secondary">하나 더 있어요</Txt>}
-        <Txt variant="large">{STAGE_QUESTION[card.stage]}</Txt>
+        <Txt variant="secondary">{STAGE_QUESTION[card.stage]}</Txt>
         {cardLines(card).map((line, i) => (
           <Txt key={i} variant="title">
             {line}
           </Txt>
         ))}
       </View>
-      <View style={{ gap: Spacing.medium, marginTop: Spacing.small }}>
-        {STAGE_ANSWERS[card.stage].map((answer) => (
-          <BigButton
-            key={answer}
-            label={TODO_ANSWER_LABEL[answer]}
-            hint={card.stage === 'confirm' ? `${card.title}${josa(card.title, '을', '를')} 등록할지 대답합니다` : '알려 드릴 때를 고릅니다'}
-            disabled={disabled}
-            onPress={() => onAnswer(answer)}
-          />
+      {/* 네·아니요는 한 줄에 (시안: 회색 "아니요" + 파랑 "네"), 때 고르기는 여러 개라 세로로 */}
+      <View style={card.stage === 'confirm' ? styles.row : styles.column}>
+        {(card.stage === 'confirm' ? [...STAGE_ANSWERS.confirm].reverse() : STAGE_ANSWERS[card.stage]).map((answer) => (
+          <View key={answer} style={card.stage === 'confirm' && { flex: answer === 'yes' ? 3 : 2 }}>
+            <BigButton
+              label={TODO_ANSWER_LABEL[answer]}
+              tone={answer === 'no' ? 'soft' : 'primary'}
+              hint={card.stage === 'confirm' ? `${card.title}${josa(card.title, '을', '를')} 등록할지 대답합니다` : '알려 드릴 때를 고릅니다'}
+              disabled={disabled}
+              onPress={() => onAnswer(answer)}
+            />
+          </View>
         ))}
       </View>
     </Card>
@@ -68,10 +71,15 @@ export function TodoOutcomeCard({ card, result, today }: { card: TodoCard; resul
           onPress={() =>
             link.todoId
               ? router.push({ pathname: '/senior/todos/[id]', params: { id: link.todoId } })
-              : router.push('/senior')
+              : router.push('/senior/todos')
           }
         />
       )}
     </Card>
   );
 }
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', gap: Spacing.medium, marginTop: Spacing.small },
+  column: { gap: Spacing.medium, marginTop: Spacing.small },
+});

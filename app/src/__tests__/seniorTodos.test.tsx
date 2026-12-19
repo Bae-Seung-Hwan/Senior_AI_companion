@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 import type { Todo } from '@/api/b';
-import SeniorTodos from '@/app/senior/index';
+import SeniorTodos from '@/app/senior/(tabs)/todos';
 
 // 화면이 보일 때 불러오기 → 테스트에서는 처음 그릴 때 한 번
 const mockPush = jest.fn();

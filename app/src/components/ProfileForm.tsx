@@ -156,7 +156,7 @@ const styles = StyleSheet.create({
   input: {
     minHeight: MinTouch,
     borderWidth: 2,
-    borderColor: Colors.border,
+    borderColor: Colors.inputBorder,
     borderRadius: 16,
     paddingHorizontal: Spacing.medium,
     fontSize: FontSize.large,

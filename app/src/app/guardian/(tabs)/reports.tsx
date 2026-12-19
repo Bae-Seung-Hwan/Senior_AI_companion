@@ -21,7 +21,7 @@ export default function GuardianReportsScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: `${seniorName(profile?.seniorName ?? null)} 하루 요약` }} />
+      <Stack.Screen options={{ headerTitle: `${seniorName(profile?.seniorName ?? null)} 하루 요약` }} />
       <Screen>
         {state.status === 'loading' && <Loading />}
         {state.status === 'error' && <LoadFailed onRetry={reload} />}

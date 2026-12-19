@@ -33,7 +33,7 @@ export function CallButton({ label, number, hint }: Props) {
 
   return (
     <View style={{ gap: 8 }}>
-      <BigButton label={label} hint={hint} onPress={onPress} />
+      <BigButton label={label} hint={hint} icon="call" onPress={onPress} />
       {notice && <Txt>{notice}</Txt>}
     </View>
   );

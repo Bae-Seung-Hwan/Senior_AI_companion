@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
     minWidth: MinTouch,
     minHeight: MinTouch,
     paddingHorizontal: Spacing.medium,
-    borderColor: Colors.border,
+    borderColor: Colors.inputBorder,
     borderWidth: 1,
     borderRadius: 12,
     color: Colors.text,

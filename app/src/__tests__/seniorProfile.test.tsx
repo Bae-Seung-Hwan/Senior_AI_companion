@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 
 import type { Interest, Profile, ProfileFields } from '@/api/b';
 import { ApiError } from '@/api/http';
-import SeniorProfile, { INTERESTS_FAILED, NO_INTERESTS, REMOVE_FAILED, SAVE_FAILED } from '@/app/senior/profile';
+import SeniorProfile, { INTERESTS_FAILED, NO_INTERESTS, REMOVE_FAILED, SAVE_FAILED } from '@/app/senior/(tabs)/profile';
 import SeniorSignup, { ALREADY, SIGNUP_FAILED } from '@/app/senior/signup';
 import { BAD_YEAR, checkProfile, NEED_NAME, NO_REGION } from '@/components/ProfileForm';
 
@@ -121,6 +121,15 @@ test('내 정보: 가입 화면이 넘긴 user_id로 보고, 고쳐서 저장', 
   expect(await screen.findByText('부르는 말: 영자 씨')).toBeTruthy();
 });
 
+test('내 정보 탭에서 보호자 관리·보여 줄 것 설정으로 감', async () => {
+  mockApi.fetchProfile.mockResolvedValue(KIM);
+  await render(<SeniorProfile />);
+  await fireEvent.press(await screen.findByRole('button', { name: '내 보호자' }));
+  expect(mockRouter.push).toHaveBeenCalledWith('/senior/guardians');
+  await fireEvent.press(screen.getByRole('button', { name: '보호자에게 보여 줄 것' }));
+  expect(mockRouter.push).toHaveBeenCalledWith('/senior/sharing');
+});
+
 test('내 정보: 동네를 지우고 저장, 실패하면 고치던 칸을 그대로 둠', async () => {
   mockApi.fetchProfile.mockResolvedValue(KIM);
   mockApi.saveProfile.mockRejectedValue(new Error('x'));
@@ -167,6 +176,17 @@ test('API는 B 모양을 앱 값으로 바꿈', async () => {
   spy.mockResolvedValue({ ok: true, status: 200, json: async () => ({ regions: [YEOKSAM] }) } as Response);
   expect(await real.searchRegions('역삼')).toEqual([YEOKSAM]);
   expect(String(spy.mock.calls[2][0])).toMatch(/\/regions\?q=%EC%97%AD%EC%82%BC$/);
+  spy.mockRestore();
+});
+
+test('홈 호칭은 앱 토큰 경로 GET /senior/profile에서 (서버 키가 필요한 /users/{id} 아님)', async () => {
+  const real = jest.requireActual('@/api/b') as typeof import('@/api/b');
+  const row = { user_id: 'u_1', name: '이순자', display_name: '순자 씨', birth_year: null, region_code: null, region_name: null };
+  const spy = jest.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, status: 200, json: async () => row } as Response);
+  expect(await real.fetchMyName('u_1')).toBe('순자 씨');
+  expect(String(spy.mock.calls[0][0])).toMatch(/\/senior\/profile\?user_id=u_1$/);
+  spy.mockResolvedValue({ ok: true, status: 200, json: async () => ({ ...row, display_name: null }) } as Response);
+  expect(await real.fetchMyName('u_1')).toBe('이순자 님');
   spy.mockRestore();
 });
 

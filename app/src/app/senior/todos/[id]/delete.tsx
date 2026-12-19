@@ -37,7 +37,7 @@ export default function TodoDeleteScreen() {
           ) : (
             <>
               <Txt variant="large">이 할 일은 이미 지워졌어요.</Txt>
-              <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior')} />
+              <BigButton label="오늘 할 일로" onPress={() => router.dismissTo('/senior/todos')} />
             </>
           ))}
       </Screen>
@@ -56,7 +56,7 @@ function Confirm({ todo, userId }: { todo: TodoDetail; userId: string }) {
     try {
       await deleteTodo(userId, todo.todoId);
       AccessibilityInfo.announceForAccessibility(`${todo.title}, 지웠어요.`);
-      router.dismissTo('/senior');
+      router.dismissTo('/senior/todos');
     } catch {
       setFailed(true);
       setBusy(false);

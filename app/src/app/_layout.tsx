@@ -27,9 +27,9 @@ export default function RootLayout() {
         }}
       >
         <Stack.Screen name="index" options={{ title: '시니어 AI 동반자' }} />
-        <Stack.Screen name="senior/index" options={{ title: '오늘 할 일' }} />
-        <Stack.Screen name="senior/talk" options={{ title: '말벗과 이야기' }} />
-        <Stack.Screen name="guardian/index" options={{ title: '보호자 홈' }} />
+        {/* 어르신·보호자 영역은 각자 스택(+아래 탭 바)이 머리를 그림 */}
+        <Stack.Screen name="senior" options={{ headerShown: false }} />
+        <Stack.Screen name="guardian" options={{ headerShown: false }} />
       </Stack>
     </>
   );
